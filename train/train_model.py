@@ -226,7 +226,7 @@ if __name__ == "__main__":
     if prompts:
       with (a.out / "samples.txt").open("a", encoding="utf-8") as f:
         f.write(f"=== step {pas}, {faits / 1e6:.1f} M tokens\n")
-        for p in prompts[:6]:
+        for p in prompts:
           ids = tok.encode(p, add_special_tokens=False).ids
           suite = model.generate([BOS] + ids, 110)
           f.write(p + tok.decode(suite, skip_special_tokens=True) + "\n---\n")

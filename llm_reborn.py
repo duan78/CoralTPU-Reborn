@@ -43,6 +43,16 @@ def calib_text_for(path:pathlib.Path, calib_text:str|pathlib.Path|None=None) -> 
   if not parts: raise ValueError(f"{calib_text}: no passage to calibrate with")
   return "|".join(parts)
 
+def use_compiler():
+  """what tinygrad needs to build the kernels that run on the processor: clang, from the PATH or from LLVM's folder on
+  Windows, and tinygrad (with tinycoral's examples) on the path"""
+  if not os.environ.get("CC") and not any(os.path.isfile(os.path.join(d, "clang.exe")) for d in os.environ.get("PATH", "").split(os.pathsep) if d):
+    llvm = pathlib.Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "LLVM" / "bin"
+    if (llvm / "clang.exe").is_file(): os.environ["PATH"] = str(llvm) + os.pathsep + os.environ["PATH"]
+  os.environ.setdefault("CC", "clang")
+  for p in (TINYCORAL / "tinygrad-src", TINYCORAL / "examples"):
+    if str(p) not in sys.path: sys.path.insert(0, str(p))
+
 def use_stick(clock:str):
   """the stick as tinygrad's device, at `clock`, with a compiler for the kernels that stay on the PC. coral.device reads
   CORAL_CLOCK when it is imported, so this comes first; tinygrad may have been imported before (by something else, without
@@ -50,12 +60,7 @@ def use_stick(clock:str):
   os.environ["CORAL_CLOCK"] = clock
   os.environ["DEV"] = "CORAL"
   os.environ.setdefault("WQKV", "1")
-  if not os.environ.get("CC") and not any(os.path.isfile(os.path.join(d, "clang.exe")) for d in os.environ.get("PATH", "").split(os.pathsep) if d):
-    llvm = pathlib.Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "LLVM" / "bin"
-    if (llvm / "clang.exe").is_file(): os.environ["PATH"] = str(llvm) + os.pathsep + os.environ["PATH"]
-  os.environ.setdefault("CC", "clang")
-  for p in (TINYCORAL / "tinygrad-src", TINYCORAL / "examples"):
-    if str(p) not in sys.path: sys.path.insert(0, str(p))
+  use_compiler()
   from tinygrad import Device
   from tinygrad.helpers import DEV
   if Device.DEFAULT != "CORAL": DEV.value = "CORAL"     # tinygrad read DEV when it was imported, maybe before this call (here: OpenCL)

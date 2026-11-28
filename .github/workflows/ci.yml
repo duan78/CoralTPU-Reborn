@@ -1,0 +1,38 @@
+# What can be checked without the stick, on any machine: that every Python file compiles, the trainer's model and its
+# llama2.c export against tinygrad, the stick's tokenizer against Hugging Face's, the calibration text
+# (train\check_model.py). The rest needs the hardware: it is measured by hand and written up in the README and in docs\.
+name: ci
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+jobs:
+  without-the-stick:
+    name: "Without the stick, ${{ matrix.os }}"
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: tinygrad, at the commit tinycoral wants
+        run: |
+          git init -q tinycoral/tinygrad-src
+          git -C tinycoral/tinygrad-src remote add origin https://github.com/tinygrad/tinygrad
+          git -C tinycoral/tinygrad-src fetch -q --depth 1 origin d2892164e20e9c53350abaa7e7a8cc7b7376f8d4
+          git -C tinycoral/tinygrad-src checkout -q FETCH_HEAD
+      - name: packages
+        run: |
+          python -m pip install -q --upgrade pip
+          python -m pip install -q numpy tokenizers
+          python -m pip install -q torch --index-url https://download.pytorch.org/whl/cpu
+      - name: every Python file compiles
+        run: python -m compileall -q boot_coral.py coral_reborn.py llm_reborn.py get_models.py examples train bench
+      - name: TinyStories-15M and its vocabulary
+        run: python get_models.py
+      - name: the checks without the stick
+        run: python train/check_model.py

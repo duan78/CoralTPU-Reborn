@@ -1,10 +1,13 @@
-# the model and the llama2.c export of train\train_model.py, against two references:
+# the model and the llama2.c export of train\train_model.py, against two references, all of it on the processor: no stick
+# is needed, this runs anywhere (GitHub Actions runs it at every push):
 #   - tinygrad running the same weights (what runs on the stick, through llm_reborn): the logits must agree;
 #   - the checkpoint in llama2.c's .pt form, when stories15M.pt is next to the repository: the same logits as the .bin.
+#   The stick's tokenizer against Hugging Face's, and the calibration text, are checked too.
 #   .venv\Scripts\python train\check_model.py
-import pathlib, sys, tempfile, importlib.util
+import os, pathlib, sys, tempfile, importlib.util
 HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE)); sys.path.insert(0, str(HERE / "tinycoral" / "tinygrad-src"))
+os.environ["DEV"] = "CPU"                                         # the reference runs on the processor, whatever the machine defaults to
 import numpy as np, torch
 import llm_reborn as lr
 import train_model as tm
@@ -30,10 +33,30 @@ if __name__ == "__main__":
   check("the TinyStories checkpoint, read by this code, goes on like TinyStories", tok.decode(toks[-1], int(dernieres(modele, toks).argmax())) in (" to", " outside", " playing", " play"),
         f"after {tok.decode(toks[-3], toks[-1])!r} it proposes {tok.decode(toks[-1], int(dernieres(modele, toks).argmax()))!r}")
   from tinygrad import nn, Tensor
-  lr.use_stick("high")
+  lr.use_compiler()
   ref = lr.build(cfg, w, nn.Linear, jit=False)(Tensor([toks]), 0, float("nan"), 0, 0.8, 0.0, 0.0).numpy()[0, -1]
   ecart = float(np.abs(dernieres(modele, toks) - ref).max())
   check("against tinygrad on the same weights: the same logits", ecart < 0.05, f"largest gap {ecart:.4f} over {len(toks)} tokens")
+  # the tokenizer the stick reads, against the Llama-2 tokenizer of Hugging Face on the same texts: encode() is llama2.c's
+  # algorithm, and decode() must give the text back, accents, byte tokens and all
+  textes = ["Once upon a time, there was a little girl named Lily. She loved to play outside.",
+            "Elle adorait jouer dehors, près du vieux chêne ; l'été, ça sentait la lavande…",
+            "Où sont les échelles ? « Ici », répondit-il — sèchement.",
+            "Découvrez la sélection de sandales à lanières, du 36 au 45 !",
+            "Chapô : des bottines en cuir à 79,99 € — livraison gratuite dès 60 € d'achat.",
+            "The quick brown fox jumps over 123,456 lazy dogs (twice).",
+            "Tabs\tand\nnewlines   and  double spaces.",
+            "œuf, cœur, àge, île, Être, günter, señior, naïve, čaj, Пушкин, 日本語, 🎉🥿"]
+  tjs = HERE / "tinycoral" / "models" / "llama2-tokenizer.json"
+  if tjs.exists():
+    from tokenizers import Tokenizer
+    ht = Tokenizer.from_file(str(tjs))
+    memes = sum(tok.encode(t) == [1] + ht.encode(t, add_special_tokens=False).ids for t in textes)
+    recoures = sum("".join(tok.decode(a, b) for a, b in zip(tok.encode(t)[:-1], tok.encode(t)[1:])) == t for t in textes)
+    check("the stick's tokenizer against Hugging Face's Llama-2, on English and French", memes == len(textes),
+          f"{memes} of {len(textes)} texts give the same tokens, {sum(len(tok.encode(t)) for t in textes)} tokens")
+    check("decoded again, the same texts", recoures == len(textes), f"{recoures} of {len(textes)}")
+  else: print("INFO  no llama2-tokenizer.json: the tokenizer not compared (get_models.py brings it)")
   with tempfile.TemporaryDirectory() as d:
     out = pathlib.Path(d) / "export.bin"
     tm.ecrire_bin(out, modele)
