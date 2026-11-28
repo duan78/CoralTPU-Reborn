@@ -1,0 +1,209 @@
+# Coral reborn
+
+Rendre la clé **Google Coral USB Accelerator** (Edge TPU, 2019) utile en 2026 sous Windows, sans la pile logicielle abandonnée de Google.
+
+La pile officielle est figée : Python 3.9 maximum, pilote `edgetpu.dll` de 2021, libusb patchée à la main, compilateur fermé et dépôt abandonné.
+Ici, tout passe par [tinycoral](https://github.com/FrederikRogalski/tinycoral) : un pilote USB en Python pur, un générateur de programmes pour la puce écrit depuis le jeu d'instructions reconstruit, et [tinygrad](https://github.com/tinygrad/tinygrad) comme cadre de calcul. Ce projet ajoute ce qui manquait pour Windows, et d'abord un pilote USB sur WinUSB, intégré à Windows : plus de libusb du tout.
+
+## État, en un coup d'œil
+
+Mesuré le 28 novembre 2026 sur une clé et un PC (Windows 11, Ryzen AI, USB 3).
+
+| Ce qui marche | Résultat |
+|---|---|
+| Démarrer la clé : firmware envoyé par le nouveau pilote, relu, puis port redémarré | 10 783 octets en 44 blocs, 0,03 s, relecture identique, mode application en 0,8 s |
+| Vos 16 modèles compilés en août, tels quels, en Python 3.12 | tous tournent ; à 500 MHz, 1,6 à 2,2 fois plus vite qu'avec la pile de Google, et 40 fois sur le DeepLab v3 |
+| Les 8 qui ne sont qu'un programme de puce | sorties identiques à l'octet près à celles de la pile de Google |
+| Matrices entières générées par tinycoral, 25 formes (jusqu'à 1024 × 4096) | identiques au bit près, 0,3 s |
+| Programmes de référence, convolutions natives, softmax, L2, somme, moyenne | écart nul |
+| TinyStories-15M : toutes les matrices sur la puce | texte cohérent, 52 mots/s par séquence, 1 471 à 256 séquences |
+| TinyStories-15M : **le transformeur entier sur la puce**, un appel par mot | **186 mots/s** |
+| En continu | 20 s à 250 MHz et 30 s à 500 MHz sans dérive, sorties identiques du premier au dernier appel |
+
+| Ce qui reste bloqué ou à vérifier | Pourquoi |
+|---|---|
+| Démarrer la clé après un rebranchement **sans** administrateur | le firmware est en RAM et ne démarre qu'après une réinitialisation du port USB ; le hub de ce PC la refuse aux programmes ordinaires |
+| Modèles plus gros que la puce, aux activations renvoyées au PC | `deeplab_cityscapes` a bloqué la clé ; `bench\catalog.py` les refuse désormais |
+| Les opérations qui entourent le programme de puce dans 8 de vos modèles | le nouveau runtime exécute le programme seul : décodage de détection, de pose, de segmentation restent à écrire pour le PC |
+| Modèles en plusieurs programmes (plusieurs opérations Edge TPU avec des opérations de PC entre elles) | le runtime n'enchaîne qu'un programme ; `bench\anatomy.py --list` les signale |
+| Comparaisons avec le compilateur de Google (programmes identiques à l'octet) | exigent Docker et le compilateur x86-64 ; non lancées ici |
+| Tests des couches et de l'attention sur la clé, endurance au-delà d'une minute | non lancés |
+| Un seul processus à la fois sur la clé | deux pilotes sur les mêmes points de terminaison la bloquent |
+
+## Installer
+
+Prérequis : Python 3.12 (`py -3.12`), `git`, et LLVM avec `clang` dans `C:\Program Files\LLVM\bin` (tinygrad compile avec clang les noyaux qui tournent sur le PC ; pas de lieur Microsoft nécessaire).
+
+```
+git clone https://github.com/duan78/CoralTPU-Reborn reborn
+cd reborn
+setup.cmd
+```
+
+Le script crée `.venv`, clone tinycoral et lui applique `patches\tinycoral-windows.patch`, récupère tinygrad au commit exact voulu, clone les deux dépôts de référence (firmware, modèles compilés par Google) et installe le greffon. Chaque étape est sautée si son résultat existe déjà. Validé deux fois depuis rien dans un dossier vide, la seconde avec des tests.
+
+## Utiliser
+
+**Brancher la clé.** À chaque mise sous tension elle revient en chargeur de démarrage :
+
+```
+.venv\Scripts\python boot_coral.py --elevated
+```
+
+Le firmware est envoyé et relu, puis le port est réinitialisé. Sur ce PC cela passe par une invite administrateur (`pnputil /restart-device`) : acceptez-la. Sans `--elevated`, le script tente la réinitialisation sans droits et s'arrête si le hub la refuse. `--cycle` laisse le firmware en place et ne redémarre que le port.
+
+**Travailler.** Ouvrez une console, lancez `env.cmd` (ou `source env.sh` sous Git Bash), puis tapez les commandes dans `tinycoral\` :
+
+```
+python test\test_hw_fc.py                      matrices sur la clé, comparées au modèle numpy
+python bench\hw_session.py mobilenet fc select la série de tests, un processus chacun
+python bench\ours.py max ref\edgetpu\test_data\mobilenet_v1_1.0_224_quant_edgetpu.tflite
+python examples\stories.py --prompt "Once upon a time"
+python examples\stories_chip.py --steps 200    transformeur entier sur la puce
+```
+
+- `MOCKCORAL=1` remplace la clé par son modèle numpy : tout se teste sans la clé.
+- `CORAL_CLOCK=max` passe la puce de 250 à 500 MHz.
+- Le texte : `models\stories15M.bin` et `models\tokenizer.bin` de [karpathy/llama2.c](https://github.com/karpathy/llama2.c) vont dans `tinycoral\models\` (le vocabulaire se prend sur le dépôt GitHub ; Hugging Face demande un compte).
+
+**Un dossier de modèles compilés.** Depuis la racine du dépôt, sans la clé :
+
+```
+.venv\Scripts\python bench\anatomy.py --list ..\pycoral\test_data    ce que chaque modèle demande
+```
+
+Avec la clé, chronométré, aux deux fréquences, puis comparé à l'ancienne pile :
+
+```
+.venv\Scripts\python bench\catalog.py high ..\pycoral\test_data > results\catalog_250MHz.txt
+.venv\Scripts\python bench\catalog.py max  ..\pycoral\test_data > results\catalog_500MHz.txt
+.venv\Scripts\python bench\compare.py results
+```
+
+La troisième commande lit aussi `results\catalog_google_py39.txt`, les lignes que donne `py39\python.exe bench\native_py39.py modèle` pour chaque modèle (l'environnement de août). `bench\endurance.py` suit un modèle en continu, `bench\samesign.py` compare les octets de sortie de deux exécutions.
+
+## Résultats
+
+### Contre la pile de Google, même modèle, mêmes octets
+
+MobileNet v1 224 compilé par Google, 300 inférences, entrée identique, sorties identiques dans les cinq cas.
+
+| Pile | Fréquence | Minimum | Médiane |
+|---|---|---|---|
+| Google : Python 3.9, pycoral, pilote 2021 | 250 MHz | 3,55 ms | 3,66 ms |
+| tinycoral, libusb | 250 MHz | 3,53 ms | 3,66 ms |
+| tinycoral, libusb | 500 MHz | 2,09 ms | 2,17 ms |
+| tinycoral, **WinUSB natif** | 250 MHz | 3,49 ms | 3,62 ms |
+| tinycoral, **WinUSB natif** | 500 MHz | **2,05 ms** | **2,14 ms** |
+
+À fréquence égale, les deux piles se valent sur ce PC. Le gain vient de la fréquence : 1,69 fois plus rapide.
+
+### Vos 16 modèles compilés en août
+
+Médiane, et minimum entre parenthèses, de 100 inférences. « Hors puce » : ce que le modèle contient après son programme de puce. L'interpréteur de Google l'exécute sur le processeur ; le nouveau runtime laisse ça au programme appelant, donc son temps est celui de la puce seule (\*). « Sorties identiques » ne se juge que là où les deux piles produisent le même tenseur.
+
+| Modèle | Hors puce | Google 250 MHz | Nouveau 250 MHz | Nouveau 500 MHz | Rapport à 500 MHz | Sorties identiques |
+|---|---|---|---|---|---:|---|
+| DeepLab v3 (MobileNet v2, Pascal VOC) | 3 redimensionnements, 2 convolutions, argmax | 795,68 (650,13) | 30,80 (30,04) * | 19,89 (19,45) * | 40,00 | — |
+| EfficientDet-Lite0 320 | concaténation, sigmoïde, post-traitement de détection | 103,21 (100,38) | 67,23 (60,42) * | 59,83 (53,28) * | 1,73 | — |
+| MoveNet Thunder (pose) | décodage de la pose (27 opérations) | 36,73 (34,26) | 20,21 (18,07) * | 16,54 (13,60) * | 2,22 | — |
+| MobileDet SSD 320 (COCO) | post-traitement de détection | 19,22 (18,77) | 15,01 (13,53) * | 10,97 (9,71) * | 1,75 | — |
+| MoveNet Lightning (pose) | décodage de la pose (27 opérations) | 19,09 (17,99) | 9,72 (8,31) * | 8,58 (7,20) * | 2,22 | — |
+| SSD MobileNet v2 (COCO) | post-traitement de détection | 16,84 (16,58) | 13,79 (12,63) * | 10,20 (8,99) * | 1,65 | — |
+| EfficientNet-EdgeTPU-M | rien | 12,56 (12,49) | 12,97 (12,84) | 7,74 (7,58) | 1,62 | oui |
+| MobileNet v1 224, L2-norm | L2-norm, convolution, softmax | 10,09 (9,56) | 3,52 (3,45) * | 2,14 (2,09) * | 4,72 | — |
+| EfficientNet-EdgeTPU-S | rien | 8,65 (8,57) | 8,63 (8,52) | 4,83 (4,75) | 1,79 | oui |
+| SSD MobileNet v2 (visages) | post-traitement de détection | 8,55 (8,41) | 8,36 (8,13) * | 5,03 (4,81) * | 1,70 | — |
+| MobileNet v2 224 (iNat oiseaux) | rien | 4,40 (4,27) | 4,31 (4,23) | 2,75 (2,68) | 1,60 | oui |
+| MobileNet v2 224 | rien | 4,36 (4,27) | 4,35 (4,25) | 2,76 (2,69) | 1,58 | oui |
+| MobileNet v2 224 (iNat insectes) | rien | 4,16 (4,01) | 4,02 (3,95) | 2,53 (2,45) | 1,65 | oui |
+| `custom_compiled` (MobileNet v2 224) | rien | 4,10 (4,01) | 4,04 (3,95) | 2,48 (2,42) | 1,65 | oui |
+| MobileNet v2 224 (iNat plantes) | rien | 4,06 (3,98) | 4,02 (3,94) | 2,52 (2,44) | 1,61 | oui |
+| MobileNet v1 224 (empreinte) | rien | 3,63 (3,47) | 3,49 (3,41) | 2,14 (2,08) | 1,70 | oui |
+
+Temps en millisecondes.
+
+- **Sur les modèles qui ne sont que de la puce**, les deux piles se valent à 250 MHz, et les sorties sont identiques à l'octet près.
+- **L'EfficientDet-Lite0 ne gagne que 12 % à 500 MHz** : ses 1,8 Mo de sortie reviennent par USB à 55 Mo/s, soit un tiers du temps.
+- **Le DeepLab v3 à 796 ms sous Google** : trois redimensionnements, deux convolutions et un argmax exécutés sur le processeur par le vieil interpréteur. Sur la puce, le programme prend 20 ms ; ces opérations restent à réécrire côté PC pour avoir une image segmentée.
+- **La variation d'une passe à l'autre** atteint 10 à 15 % sur les modèles à grosse sortie (fluctuations de l'hôte et du bus) ; les minimums sont stables à 4 % près.
+- Les six autres de vos 22 fichiers : trois débordent de la puce et sont refusés (DeepLab Cityscapes, EfficientDet-Lite1 et Lite3x), deux ont plusieurs tenseurs d'entrée, et `aiy_food_v1` ne contient aucun programme Edge TPU : c'est un modèle de processeur malgré son nom.
+
+Les journaux bruts sont dans `results\2026-11-28\`, le détail par modèle dans `results\2026-11-28\comparaison_modeles.md`.
+
+### Un transformeur de langage sur la puce
+
+TinyStories-15M, six couches, chaque matrice en uint8 sur la clé. Décodage de B séquences en parallèle.
+
+| Séquences | PC, flottant, un cœur | Clé, sur ce PC | Clé, sur le Mac de l'auteur |
+|---|---|---|---|
+| 1 | 61,8 mots/s | 52 | 61 |
+| 8 | 252 | 275 | 333 |
+| 32 | 471 | 564 | 666 |
+| 128 | 554 | 1 070 | 1 308 |
+| 256 | 620 | **1 471** | 1 815 |
+
+Le transformeur entier en un seul programme par mot, ce que le compilateur de Google ne sait pas produire : **186,1 mots/s** à une séquence (4,33 ms d'appel à la puce, transport USB compris, et 0,82 ms sur le PC), contre 176,7 sur le Mac de l'auteur.
+
+Extrait obtenu :
+
+> Once upon a time, there was a little girl named Lily. She loved to play outside and pick flowers. One day, she saw a big, red strawberry in the garden. She wanted to eat it, but her mom told her not to touch it because it might be poison.
+
+À une seule séquence, la clé ne bat pas un processeur récent en flottant : c'est aussi le constat de l'auteur. Son intérêt est dans le traitement en parallèle et sur un petit hôte.
+
+### Le blocage du 28 novembre
+
+`bench\catalog.py` a lancé `deeplab_cityscapes` : ses activations ne tiennent pas sur la puce, le compilateur les fait ressortir (1,4 Mo) et rentrer, avec six points de synchronisation, et 9 Mo d'entrée à chaque image. Le runtime de tinycoral ne prend ce cas qu'en envoyant les transferts un par un, et une lecture n'est jamais arrivée. La clé a cessé de répondre aux transferts de contrôle ; la pile de Google n'a plus pu charger son délégué non plus. C'est le blocage que documente l'auteur, où seul un rebranchement aide. La clé s'est ensuite annoncée en mode démarrage.
+
+Trois leçons. `bench\catalog.py` refuse désormais ces modèles sans y toucher, et il s'arrête au premier échec. Le chemin « un transfert à la fois » du runtime ne pose pas le marqueur de blocage : une erreur dedans ne dit pas que la clé est bloquée. Sur le chemin libusb ou sur Mac, le même modèle bloquerait-il aussi ? Pas essayé. Après rebranchement et redémarrage, le pilote a réinitialisé la puce et son programme témoin est revenu exact.
+
+## Ce que contient le dépôt
+
+| Fichier | Rôle |
+|---|---|
+| `README.md`, `setup.cmd`, `env.cmd`, `env.sh` | ce document, l'installation, l'environnement de travail |
+| `boot_coral.py` | démarrer la clé : envoi et relecture du firmware, redémarrage du port |
+| `patches\tinycoral-windows.patch` | le portage Windows de tinycoral (5 fichiers, +286 / −14), applicable tel quel sur un clone neuf, version 6079494 |
+| `bench\anatomy.py` | ce qu'un modèle compilé demande à la clé, et ses opérations, sans la toucher |
+| `bench\catalog.py` | chronométrer un dossier de modèles compilés sur la clé |
+| `bench\native_py39.py` | l'ancienne pile, mêmes entrées et mêmes empreintes de sortie |
+| `bench\compare.py` | les trois journaux en une table |
+| `bench\endurance.py`, `bench\samesign.py` | un modèle en continu ; comparer des octets de sortie |
+| `results\` | les mesures du 28 novembre 2026 |
+
+Le portage, dans `patches\tinycoral-windows.patch` :
+
+| Fichier de tinycoral | Changement |
+|---|---|
+| `coral/usbwin.py` (nouveau) | le pilote sur WinUSB : plus de libusb, plus de DLL à trouver. Lectures d'un lot toutes en attente avant le premier envoi, comme sous libusb ; transferts de contrôle, dont ceux du démarrage |
+| `coral/usbdev.py` | sous Windows, fournit les mêmes noms depuis `usbwin.py` |
+| `coral/device.py` | le verrou d'accès exclusif utilisait `fcntl`, propre à Unix : verrou par plage d'octets sous Windows |
+| `coral/install.py` | le lien symbolique vers tinygrad exige un privilège : copie à la place |
+| `bench/hw_session.py` | trouve l'interpréteur quand l'environnement virtuel est ailleurs |
+
+### La réinitialisation du port
+
+Le firmware reste en RAM : il lui faut une réinitialisation du port USB pour démarrer. Trois voies examinées, aucune n'en sort sans administrateur sur ce PC :
+
+- `IOCTL_USB_HUB_CYCLE_PORT` : la requête du hub qui fait ce que fait `pnputil /restart-device`. Les en-têtes du SDK lui donnent le code `0x220444`. Le hub racine la refuse (« périphérique ne fonctionne pas »), quel que soit le mode d'ouverture de son handle. En août, un essai avait utilisé `0x220421`, qui n'est pas cette requête.
+- Les requêtes « utilisateur » du pilote USB (`USBUSER_OP_RAW_RESET_PORT`) : le SDK les dit « actives seulement quand le hub racine est désactivé ». Cela coupe tous les périphériques de ce hub. Non tenté.
+- `libusb_reset_device` sous WinUSB : ne réinitialise que les tuyaux. La pile de Google s'en sort d'habitude par UsbDk, installé sur ce PC mais muet sur cette version de Windows.
+
+## Règles d'emploi de la clé
+
+- **Un seul processus à la fois.** Un fichier `.coral.lock` dans `tinycoral\` signale le propriétaire.
+- **Ne réinitialisez jamais le port USB** pendant que la clé répond : une clé bloquée disparaît alors jusqu'au rebranchement.
+- Après un programme bloqué, le pilote réinitialise la puce et la vérifie avec un programme témoin ; si `.coral.hung` reste, débranchez et rebranchez.
+- Les poids restent sur la puce entre deux appels. Un modèle tient entièrement si ses poids pèsent moins d'environ 8 Mo ; au-delà, ils sont renvoyés à chaque appel.
+
+## Suite
+
+1. **Côté PC, les opérations qui entourent la puce** : décodage des détections pour les trois SSD, de la pose pour MoveNet, de la segmentation pour DeepLab v3. C'est ce qui rendra ces modèles utilisables tels quels sur la nouvelle pile.
+2. **Détection avec des modèles récents** (YOLO11n, YOLO26n). Un YOLO écrit dans tinygrad demande de garder les activations sur la puce entre une convolution et son activation, sinon elles font l'aller-retour par USB à 55 Mo/s.
+3. **Démarrage automatique** après rebranchement : une tâche planifiée créée une seule fois en administrateur.
+4. **Le chemin « un transfert à la fois »** du runtime : signaler le blocage, comprendre pourquoi `deeplab_cityscapes` décroche.
+5. **Paquet installable**, et proposer le portage en amont.
+
+## Licences
+
+tinycoral et tinygrad : MIT. Firmware et registres : [libedgetpu](https://github.com/google-coral/libedgetpu), Apache 2.0. Modèles de test : [edgetpu](https://github.com/google-coral/edgetpu), Apache 2.0. TinyStories : [llama2.c](https://github.com/karpathy/llama2.c), MIT.
