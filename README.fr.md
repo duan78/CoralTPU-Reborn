@@ -1,0 +1,192 @@
+# Coral reborn
+
+[English](README.md) | **Français**
+
+[![CI](https://github.com/duan78/CoralTPU-Reborn/actions/workflows/ci.yml/badge.svg)](https://github.com/duan78/CoralTPU-Reborn/actions/workflows/ci.yml)
+[![Windows 11](https://img.shields.io/badge/Windows-11%20test%C3%A9-0078D6?logo=windows&logoColor=white)](#démarrage-rapide)
+[![Python 3.12](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)](#démarrage-rapide)
+[![bâti sur tinycoral et tinygrad](https://img.shields.io/badge/b%C3%A2ti%20sur-tinycoral%20%2B%20tinygrad-8A2BE2)](#crédits-et-licences)
+
+**Donner une seconde vie à une clé Google Coral USB Accelerator.** Faire tourner un modèle de langage de 15 millions de paramètres à 300 jetons/s, le servir par une API au format OpenAI, entraîner votre propre mini modèle sur un processeur, et relancer les modèles compilés il y a des années — depuis Python 3.12 sous Windows, sur une chaîne entièrement ouverte, sans libusb ni pilote de 2021.
+
+![Le chat sur la clé, et le serveur au format OpenAI interrogé par le client officiel openai](docs/images/demo.png)
+
+*Sortie réelle, rien retouché : TinyStories-15M, toutes les matrices sur la puce, écrit une histoire dans un terminal ; la même clé répond au client officiel `openai` par `examples\llm_server.py`.*
+
+## Pourquoi
+
+La clé Coral USB Accelerator (2019) est un Edge TPU sur une clé USB. Sa pile officielle est figée : Python 3.9 au maximum, un `edgetpu.dll` de 2021, une libusb patchée à la main, un compilateur fermé et un dépôt abandonné.
+
+[tinycoral](https://github.com/FrederikRogalski/tinycoral) a tout reconstruit : un pilote USB en Python pur, un générateur de programmes écrit depuis le jeu d'instructions reconstruit, et [tinygrad](https://github.com/tinygrad/tinygrad) comme cadre de calcul. Ce dépôt en est la partie Windows, et ce qui rend la clé utilisable au quotidien :
+
+- un **pilote natif sur WinUSB** : plus de libusb, plus de DLL à chercher ;
+- un **outil de démarrage** qui envoie le firmware, le relit et redémarre le port ;
+- **la vision, de bout en bout** : détection d'objets et classification d'images avec les modèles compilés de Google ;
+- **le langage** : `TinyLM`, un point de contrôle llama2.c sur la clé (de 260K à 42M de paramètres), un chat dans le terminal, un serveur au format OpenAI ;
+- **l'entraînement sans GPU** : adapter TinyStories-15M à un corpus qui vous appartient, sur un processeur, et l'exporter pour la clé ;
+- **des mesures** : chaque nombre de ce document a été chronométré, comparé à la pile de Google, et écrit.
+
+## Démarrage rapide
+
+**Il faut** une clé Coral USB Accelerator, Windows 10 ou 11 (11 est celui qui a été testé), Python 3.12 (`py -3.12`), `git`, et [LLVM](https://github.com/llvm/llvm-project/releases) avec `clang` dans `C:\Program Files\LLVM\bin` : tinygrad compile avec clang les noyaux qui restent sur le PC. Pas de lieur Microsoft, pas de CUDA, pas de Docker.
+
+**Le pilote, une seule fois.** La clé doit être liée au pilote *WinUSB* intégré à Windows, dans ses deux identités : chargeur de démarrage (`1a6e:089a`) et mode application (`18d1:9302`). Si la pile officielle a déjà été installée sur le PC, c'est déjà le cas (c'était le cas sur le PC où ce projet a été bâti). Sinon, [Zadig](https://zadig.akeo.ie/) le fait : *Options → List All Devices*, choisir *Coral USB Accelerator*, prendre **WinUSB**, *Replace Driver* — puis la même chose pour le chargeur, listé avec *(DFU)*.
+
+```
+git clone https://github.com/duan78/CoralTPU-Reborn reborn
+cd reborn
+setup.cmd
+```
+
+`setup.cmd` crée `.venv`, clone tinycoral et lui applique `patches\tinycoral-windows.patch`, récupère tinygrad au commit exact voulu par tinycoral, clone les deux dépôts de référence (firmware, modèles compilés par Google), installe le greffon, et rapporte TinyStories-15M avec son vocabulaire. Chaque étape est sautée si son résultat existe déjà : le script peut être relancé. Validé trois fois depuis rien, la troisième avec le modèle de langage téléchargé et générant.
+
+```
+.venv\Scripts\python boot_coral.py --elevated
+.venv\Scripts\python examples\chat.py "Once upon a time, there was a dragon"
+.venv\Scripts\python examples\detect.py photo.jpg
+```
+
+À chaque mise sous tension, la clé revient dans son chargeur de démarrage : `boot_coral.py` envoie le firmware, le relit, puis redémarre le port — par une invite administrateur sur ce PC (`pnputil /restart-device`) : acceptez-la. Sans `--elevated`, le script tente le redémarrage sans droits et s'arrête si le hub le refuse.
+
+Aussi : `examples\classify.py image.jpg` dit ce que montre une image ; `examples\llm_server.py` sert une API au format OpenAI sur http://127.0.0.1:8462/v1 ; [docs\llm.fr.md](docs/llm.fr.md) contient tout sur les modèles de langage ; `MOCKCORAL=1` remplace la clé par son modèle numpy, pour essayer sans le matériel.
+
+## Ce qui marche
+
+Mesuré le 28 novembre 2026, sur une clé et un PC (Windows 11, Ryzen AI, USB 3). Le détail, les tableaux et les journaux bruts : [docs\results.fr.md](docs/results.fr.md).
+
+| Ce qui marche | Résultat |
+|---|---|
+| Démarrer la clé : firmware envoyé par le nouveau pilote, relu, puis port redémarré | 10 783 octets en 44 blocs, 0,03 s, relecture identique, mode application en 0,8 s |
+| 16 modèles compilés en août avec le compilateur de Google, tels quels, en Python 3.12 | tous tournent ; à 500 MHz, 1,6 à 2,2 fois plus vite qu'avec la pile de Google, 40 fois sur le DeepLab v3 |
+| Les 8 qui ne sont qu'un programme de puce | sorties identiques à l'octet près à celles de la pile de Google |
+| Détection d'objets et classification d'images en Python 3.12, avec les modèles compilés de Google | SSD COCO : 12 à 14 ms par image à 500 MHz, décodage compris ; MobileNet v2 : 2,4 ms |
+| Détections du SSD, contre l'opération officielle du runtime TFLite actuel | scores égaux, boîtes à 0,018 de la taille de l'image au plus |
+| Matrices entières générées par tinycoral, 25 formes (jusqu'à 1024 × 4096) | identiques au bit près, 0,3 s |
+| TinyStories-15M : toutes les matrices sur la puce | texte cohérent ; de 770 à 885 mots/s cumulés sur 128 histoires en parallèle |
+| TinyStories-15M : **le transformeur entier sur la puce**, un appel par mot | **300 mots/s** (186 sur une histoire de 200 mots) |
+| Un modèle de langage utilisable : bibliothèque, chat dans le terminal, serveur d'API au format OpenAI | vérifié avec le client officiel d'OpenAI ; de 260K à 42M paramètres, en 150 s en continu sans ralentir |
+| En continu | 20 s à 250 MHz et 30 s à 500 MHz sans dérive, sorties identiques du premier au dernier appel |
+
+| Ce qui reste bloqué ou à vérifier | Pourquoi |
+|---|---|
+| Démarrer la clé après un rebranchement **sans** administrateur | le firmware est en RAM et ne démarre qu'après une réinitialisation du port USB ; le hub de ce PC la refuse aux programmes ordinaires |
+| Modèles plus gros que la puce, aux activations renvoyées au PC | `deeplab_cityscapes` a bloqué la clé ; `bench\catalog.py` les refuse désormais |
+| Pose (MoveNet) et segmentation (DeepLab v3, EfficientDet) côté PC | fait pour la détection et la classification ; le décodage de la pose et de la segmentation reste à écrire |
+| Une conversion de MobileDet (août) | elle tourne, mais ses détections sont invérifiables (pas de modèle jumeau) et bizarres sur les images de test, sous l'une comme sous l'autre pile |
+| Modèles en plusieurs programmes (plusieurs opérations Edge TPU avec des opérations de PC entre elles) | le runtime n'enchaîne qu'un programme ; `bench\anatomy.py --list` les signale |
+| Comparaisons avec le compilateur de Google (programmes identiques à l'octet) | exigent Docker et le compilateur x86-64 ; non lancées ici |
+| Tests des couches et de l'attention sur la clé ; endurance au-delà de quelques minutes | non lancés (150 s d'histoires en continu à 500 MHz, sans ralentir) |
+| Un seul processus à la fois sur la clé | deux pilotes sur les mêmes points de terminaison la bloquent |
+
+## Vitesse
+
+| | |
+|---|---|
+| MobileNet v1 224, compilé par Google | 2,14 ms à 500 MHz (3,66 ms avec la pile de Google à 250 MHz) |
+| SSD COCO, de bout en bout | 12 à 16 ms |
+| DeepLab v3, sur la puce | 20 ms (796 ms avec la pile de Google) |
+| TinyStories-15M, un prompt seul, le modèle entier sur la puce | 300 jetons/s |
+| TinyStories-15M, 128 prompts en parallèle | de 770 à 885 jetons/s |
+| TinyStories-42M (25 Mo de couches, poids circulant par USB à chaque pas) | 8,5 jetons/s seul, 135 pour 32 en parallèle |
+
+Sur une seule séquence, la clé ne bat pas un processeur récent en flottant quand chaque matrice a son programme : c'est aussi le constat de l'auteur de tinycoral. Son intérêt est dans le traitement en parallèle, et sur un petit hôte.
+
+## Comment ça marche
+
+```mermaid
+flowchart LR
+  subgraph pc["Votre PC — Python 3.12"]
+    direction TB
+    v["coral_reborn.py<br/>Detector, Classifier"]
+    l["llm_reborn.py<br/>TinyLM"]
+    t["tinygrad<br/>ce qui ne tient pas sur la puce"]
+  end
+  g["tinycoral<br/>écrit les programmes de la puce"]
+  u["coral/usbwin.py<br/>WinUSB : pas de libusb"]
+  e["Edge TPU<br/>uint8, 500 MHz"]
+  v --> u
+  l --> t
+  t --> u
+  g -.-> u
+  u <--> e
+```
+
+Un modèle compilé pour l'Edge TPU est un programme, suivi parfois d'opérations que l'interpréteur de TFLite exécutait sur le PC. Le runtime de tinycoral exécute le programme et s'arrête là. `coral_reborn.py` remet les sorties larges en ordre et fait en numpy ce que l'interpréteur faisait autour : déquantification, boîtes à partir des ancres, suppression des non-maxima, avec les paramètres lus dans le modèle.
+
+Pour le langage, un point de contrôle llama2.c tourne de trois façons, choisies par ce que la puce peut tenir :
+
+| Chemin | Comment | Pour |
+|---|---|---|
+| `chip` | le transformeur entier dans un programme Edge TPU, un appel par jeton | un prompt à la fois, aux dimensions de TinyStories-15M : 300 jetons/s |
+| `fused` | trois programmes par couche, sur des poids qui restent résidents (couches jusqu'à 7,4 Mo) | des dizaines de prompts en parallèle |
+| `matmuls` | un programme par matrice ; les poids qui ne tiennent pas traversent l'USB à chaque pas | tout point de contrôle llama2.c, têtes de requête groupées comprises |
+
+Tout y est détaillé dans [docs\llm.fr.md](docs/llm.fr.md) : les trois chemins, ce que la puce peut tenir, les vérifications.
+
+## Entraîner votre propre modèle
+
+Pas de GPU nécessaire. Découper un corpus de texte en jetons, adapter TinyStories-15M (il sait déjà lire : cela demande bien moins de jetons que des poids au hasard), exporter au format llama2.c, puis lancer le résultat sur la clé avec `examples\chat.py --model mon-modele\model.bin`. Les outils ont été essayés sur un corpus privé, dans une autre langue et un autre domaine que TinyStories.
+
+```
+.venv\Scripts\python train\build_tokens.py --tokenizer tinycoral\models\llama2-tokenizer.json --train corpus.txt --val validation.txt --out donnees
+.venv\Scripts\python train\train_model.py --data donnees --out mon-modele --init tinycoral\models\stories15M.bin --tokens 100e6 --prompts sujets.txt --tokenizer tinycoral\models\llama2-tokenizer.json
+```
+
+Environ 6 000 jetons par seconde sur un processeur de 16 cœurs, en précision mixte : 100 millions de jetons font quatre heures et demie. La recette entière, et à quoi s'attendre : [docs\llm.fr.md](docs/llm.fr.md#entraîner-votre-propre-modèle).
+
+## Ce que contient le dépôt
+
+| Fichier | Rôle |
+|---|---|
+| `README.md`, `README.fr.md`, `setup.cmd`, `env.cmd`, `env.sh` | ce document en deux langues, l'installation, l'environnement de travail |
+| `boot_coral.py` | démarrer la clé : envoi et relecture du firmware, redémarrage du port |
+| `coral_reborn.py` | utiliser un modèle compilé : `Detector`, `Classifier`, remise en ordre des sorties |
+| `examples\detect.py`, `examples\classify.py` | objets et visages sur une image ; ce qu'elle montre |
+| `labels\` | les listes de classes qui vont avec les modèles de Google |
+| `llm_reborn.py`, `get_models.py` | `TinyLM` : un point de contrôle llama2.c sur la clé, seul ou par lots ; rapporter TinyStories et son vocabulaire |
+| `examples\chat.py`, `examples\llm_server.py` | écrire une histoire avec le modèle ; l'API au format OpenAI |
+| `train\build_tokens.py`, `train\train_model.py`, `train\check_model.py` | entraîner, sans GPU, un modèle de la forme du 15M sur votre propre corpus de texte, l'exporter pour la clé, et vérifier tout cela sans la clé |
+| `docs\` | le modèle de langage et les résultats détaillés, en anglais et en français |
+| `patches\tinycoral-windows.patch` | le portage Windows de tinycoral (6 fichiers, +288 / −15), applicable tel quel sur un clone neuf de la version 6079494 |
+| `bench\` | `anatomy.py` (ce qu'un modèle compilé demande à la clé, sans la toucher), `catalog.py` (chronométrer un dossier de modèles), `compare.py`, `endurance.py`, `samesign.py`, `ssd_check.py`, `ssd_reference.py`, `native_py39.py` (l'ancienne pile), `llm_check.py`, `llm_vs_upstream.py`, `llm_endurance.py`, `server_check.py` |
+| `results\` | les mesures du 28 novembre 2026 |
+| `.github\workflows\ci.yml` | ce qui n'a pas besoin de la clé, vérifié à chaque poussée |
+
+Le portage, dans `patches\tinycoral-windows.patch` :
+
+| Fichier de tinycoral | Changement |
+|---|---|
+| `coral/usbwin.py` (nouveau) | le pilote sur WinUSB : plus de libusb, plus de DLL à trouver. Lectures d'un lot toutes en attente avant le premier envoi, comme sous libusb ; transferts de contrôle, dont ceux du démarrage |
+| `coral/usbdev.py` | sous Windows, fournit les mêmes noms depuis `usbwin.py` |
+| `coral/device.py` | le verrou d'accès exclusif utilisait `fcntl`, propre à Unix : verrou par plage d'octets sous Windows |
+| `coral/install.py` | le lien symbolique vers tinygrad exige un privilège : copie à la place |
+| `bench/hw_session.py` | trouve l'interpréteur quand l'environnement virtuel est ailleurs |
+| `README.md` | les lignes sur Windows |
+
+## Règles d'emploi de la clé
+
+- **Un seul processus à la fois.** Un fichier `.coral.lock` dans `tinycoral\` dit à qui elle appartient.
+- **Ne réinitialisez jamais le port USB** pendant que la clé répond : une clé bloquée disparaît alors jusqu'au rebranchement.
+- Après un programme bloqué, le pilote réinitialise la puce et la vérifie avec un programme témoin ; si `.coral.hung` reste, débranchez et rebranchez.
+- Les poids restent sur la puce entre deux appels. Un modèle tient entièrement si ses poids pèsent moins d'environ 8 Mo ; au-delà, ils sont renvoyés à chaque appel.
+
+## Suite
+
+1. **Pose et segmentation côté PC** : décoder MoveNet (27 opérations) et DeepLab v3 (redimensionnements, deux convolutions, argmax) en numpy, comme cela est fait pour les SSD.
+2. **Modèles en plusieurs programmes** : faire enchaîner au runtime les parties de puce, avec les opérations de PC entre elles. C'est le cas des YOLO compilés par Ultralytics.
+3. **Détection avec des modèles récents** (YOLO11n, YOLO26n). Un YOLO écrit dans tinygrad demande de garder les activations sur la puce entre une convolution et son activation, sinon elles font l'aller-retour par USB à 55 Mo/s.
+4. **Démarrage automatique** après rebranchement : une tâche planifiée créée une seule fois en administrateur.
+5. **Le chemin « un transfert à la fois »** du runtime : signaler le blocage, comprendre pourquoi `deeplab_cityscapes` décroche.
+6. **La mémoire de la conversation sur la puce** pour le modèle de langage : aujourd'hui elle revient par USB à chaque mot, d'où 300 mots/s sur une histoire courte et 186 sur une longue.
+7. **Un paquet installable.** Le portage Windows est proposé en amont : [tinycoral#2](https://github.com/FrederikRogalski/tinycoral/pull/2).
+
+## Contribuer
+
+- **Vous l'avez fait tourner ailleurs** — un autre PC, une autre clé, un autre modèle ? Un ticket avec ce que vous avez mesuré aide plus qu'une étoile.
+- **Ce qui n'a pas besoin de la clé est vérifié à chaque poussée** : `.github\workflows\ci.yml` lance `train\check_model.py` sous Linux et sous Windows. Ce qui a besoin de la clé est mesuré par les scripts de `bench\`, un processus à la fois ; leurs journaux sont dans `results\`.
+- **Le portage Windows vit dans `patches\tinycoral-windows.patch`** jusqu'à ce qu'il soit accepté en amont.
+- Questions, résultats, idées : les [Discussions](https://github.com/duan78/CoralTPU-Reborn/discussions) du dépôt.
+
+## Crédits et licences
+
+tinycoral et tinygrad : MIT. Firmware et registres : [libedgetpu](https://github.com/google-coral/libedgetpu), Apache 2.0. Modèles de test : [edgetpu](https://github.com/google-coral/edgetpu), Apache 2.0. TinyStories : [llama2.c](https://github.com/karpathy/llama2.c), MIT.

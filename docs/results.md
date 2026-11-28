@@ -1,0 +1,125 @@
+# Results measured on 28 November 2026
+
+Everything was measured on one stick and one PC (Windows 11, Ryzen AI, USB 3). The raw logs are in `results\2026-11-28\` at the root of the repository. The French version of this document: [results.fr.md](results.fr.md).
+
+## Against Google's stack, same model, same bytes
+
+MobileNet v1 224 compiled by Google, 300 inferences, the same input, identical outputs in all five cases.
+
+| Stack | Clock | Minimum | Median |
+|---|---|---|---|
+| Google: Python 3.9, pycoral, 2021 driver | 250 MHz | 3.55 ms | 3.66 ms |
+| tinycoral, libusb | 250 MHz | 3.53 ms | 3.66 ms |
+| tinycoral, libusb | 500 MHz | 2.09 ms | 2.17 ms |
+| tinycoral, **native WinUSB** | 250 MHz | 3.49 ms | 3.62 ms |
+| tinycoral, **native WinUSB** | 500 MHz | **2.05 ms** | **2.14 ms** |
+
+At the same clock the two stacks are even on this PC. The gain comes from the clock: 1.69 times faster.
+
+## The 16 models compiled in August
+
+Median, and minimum in brackets, of 100 inferences. "Off chip": what the model contains after its chip program. Google's interpreter runs that on the processor; the new runtime leaves it to the calling program, so its time is the chip's alone (\*). "Identical outputs" can only be judged where the two stacks produce the same tensor.
+
+| Model | Off chip | Google 250 MHz | New 250 MHz | New 500 MHz | Times faster at 500 MHz | Identical outputs |
+|---|---|---|---|---|---:|---|
+| DeepLab v3 (MobileNet v2, Pascal VOC) | 3 resizes, 2 convolutions, argmax | 795.68 (650.13) | 30.80 (30.04) * | 19.89 (19.45) * | 40.00 | — |
+| EfficientDet-Lite0 320 | concatenation, sigmoid, detection post-processing | 103.21 (100.38) | 67.23 (60.42) * | 59.83 (53.28) * | 1.73 | — |
+| MoveNet Thunder (pose) | pose decoding (27 operations) | 36.73 (34.26) | 20.21 (18.07) * | 16.54 (13.60) * | 2.22 | — |
+| MobileDet SSD 320 (COCO) | detection post-processing | 19.22 (18.77) | 15.01 (13.53) * | 10.97 (9.71) * | 1.75 | — |
+| MoveNet Lightning (pose) | pose decoding (27 operations) | 19.09 (17.99) | 9.72 (8.31) * | 8.58 (7.20) * | 2.22 | — |
+| SSD MobileNet v2 (COCO) | detection post-processing | 16.84 (16.58) | 13.79 (12.63) * | 10.20 (8.99) * | 1.65 | — |
+| EfficientNet-EdgeTPU-M | nothing | 12.56 (12.49) | 12.97 (12.84) | 7.74 (7.58) | 1.62 | yes |
+| MobileNet v1 224, L2-norm | L2-norm, convolution, softmax | 10.09 (9.56) | 3.52 (3.45) * | 2.14 (2.09) * | 4.72 | — |
+| EfficientNet-EdgeTPU-S | nothing | 8.65 (8.57) | 8.63 (8.52) | 4.83 (4.75) | 1.79 | yes |
+| SSD MobileNet v2 (faces) | detection post-processing | 8.55 (8.41) | 8.36 (8.13) * | 5.03 (4.81) * | 1.70 | — |
+| MobileNet v2 224 (iNat birds) | nothing | 4.40 (4.27) | 4.31 (4.23) | 2.75 (2.68) | 1.60 | yes |
+| MobileNet v2 224 | nothing | 4.36 (4.27) | 4.35 (4.25) | 2.76 (2.69) | 1.58 | yes |
+| MobileNet v2 224 (iNat insects) | nothing | 4.16 (4.01) | 4.02 (3.95) | 2.53 (2.45) | 1.65 | yes |
+| `custom_compiled` (MobileNet v2 224) | nothing | 4.10 (4.01) | 4.04 (3.95) | 2.48 (2.42) | 1.65 | yes |
+| MobileNet v2 224 (iNat plants) | nothing | 4.06 (3.98) | 4.02 (3.94) | 2.52 (2.44) | 1.61 | yes |
+| MobileNet v1 224 (fingerprint) | nothing | 3.63 (3.47) | 3.49 (3.41) | 2.14 (2.08) | 1.70 | yes |
+
+Times in milliseconds.
+
+- **On the models that are only chip**, the two stacks are even at 250 MHz, and the outputs are identical to the byte.
+- **EfficientDet-Lite0 only gains 12 % at 500 MHz**: its 1.8 MB of output come back over USB at 55 MB/s, a third of the time.
+- **DeepLab v3 at 796 ms under Google**: three resizes, two convolutions and an argmax run on the processor by the old interpreter. On the chip the program takes 20 ms; these operations still have to be rewritten on the PC side to get a segmented picture.
+- **The variation from one pass to the next** reaches 10 to 15 % on the models with a large output (host and bus fluctuations); the minimums are stable within 4 %.
+- The six others of these 22 files: three overflow the chip and are refused (DeepLab Cityscapes, EfficientDet-Lite1 and Lite3x), two have several input tensors, and `aiy_food_v1` holds no Edge TPU program: it is a processor model despite its name.
+
+The raw logs are in `results\2026-11-28\`, the per-model detail in `results\2026-11-28\comparaison_modeles.md`.
+
+## Detection and classification, end to end
+
+tinycoral's runtime runs the chip program and stops there. To make something usable out of it, `coral_reborn.py` adds two things:
+
+- **Putting the outputs back in order.** A wide output (1,917 boxes, 1,917 × 91 scores) comes back from the chip laid out tile by tile: 480 positions in the first one, 479 in each of the three others, each position followed by its channels. The tables that describe this layout are in the executable; checked against the same int8 model run on the processor.
+- **Decoding in numpy** what TFLite's interpreter did around: dequantization, boxes from anchors, non-max suppression. The parameters (thresholds, most detections, scales) and the anchors are read from the model. After the published code of the operation.
+
+Two traps found on the way. A signed tensor has its zero point stored in the unsigned convention in the executable (200 for 72): the bytes are always read as unsigned. And this SSD numbers its classes like TensorFlow's COCO label map (90 slots, 10 unused), not like the 80-name `coco_labels.txt` of Google's repository: the right list is in `labels\coco_ssd.txt`.
+
+**Check.** The referee is the `TFLite_Detection_PostProcess` operation of the current TFLite runtime, run on the processor with the same model stripped of its chip part. The two files do not quantize their inner layers in exactly the same way, so agreement is expected to within a few steps, not to the byte.
+
+| Model | Pictures | Clean detections (score ≥ 0.2) | Scores | Boxes |
+|---|---|---|---|---|
+| SSD faces (Google) | 3 | same list, same order | equal | 0.002 at most |
+| SSD COCO (Google) | 5 | 4 identical pictures; on the 5th one detection falls on either side of the threshold | equal | 0.018 at most |
+| SSD COCO (a copy from August) | 5 | 4 identical pictures; on the 5th the same threshold effect | 0.004 at most | 0.018 at most |
+
+**Times at 500 MHz**, inference, decoding and non-max suppression included: SSD COCO 12 to 16 ms, SSD faces 7 to 8.5 ms, MobileNet v2 classification 2.4 to 2.7 ms. With the loading and resizing of a picture: 16 to 21 ms.
+
+| Picture | Result |
+|---|---|
+| `pets.jpg` | two dogs, 0.988 and 0.965 |
+| `cat_720p.jpg` | a cat, 0.965 |
+| `bird.bmp`, `parrot.jpg`, `owl.jpg` | a bird, 0.977 to 0.980 |
+| `grace_hopper.bmp` | a person, 0.789; a tie, 0.789 |
+| `face.jpg` (SSD faces) | four faces, 0.832 to 0.992 |
+| `cat_720p.jpg` (MobileNet v2) | Egyptian cat 77.7 %; `bird.bmp`: tit 98.4 %; `parrot.jpg`: macaw 99.6 % |
+
+The annotated pictures are in `results\2026-11-28\images\`. The command that reproduces the check: `bench\ssd_check.py model picture...`.
+
+**The old stack does not give the same boxes.** On `pets.jpg`, the 2021 driver answers 0.075 / 0.211 / 0.579 / 0.498 for the first dog, where the current runtime's official operation, on the processor, answers 0.040 / 0.206 / 0.693 / 0.500, and this project the same. That closed driver carried its own implementation of the post-processing; its source is not published. A MobileDet conversion done in August has no twin model: it runs, but its detections are not verified, and they are strange on these pictures under both stacks.
+
+## A language transformer on the chip
+
+TinyStories-15M, six layers, every matrix in uint8 on the stick. Decoding of B sequences in parallel.
+
+| Sequences | PC, float, one core | Stick, on this PC | Stick, on the author's Mac |
+|---|---|---|---|
+| 1 | 61.8 words/s | 52 | 61 |
+| 8 | 252 | 275 | 333 |
+| 32 | 471 | 564 | 666 |
+| 128 | 554 | 1 070 | 1 308 |
+| 256 | 620 | **1 471** | 1 815 |
+
+The whole transformer in one program per token, which Google's compiler cannot produce: **186 words/s** over a 200-word story (4.33 ms of call to the chip, USB transport included, against 0.82 ms on the PC), **300** over 80 words, against 176.7 on the author's Mac. The conversation's memory comes back over USB at every token, hence the gap.
+
+An excerpt:
+
+> Once upon a time, there was a little girl named Lily. She loved to play outside and pick flowers. One day, she saw a big, red strawberry in the garden. She wanted to eat it, but her mom told her not to touch it because it might be poison.
+
+On a single sequence the stick does not beat a recent processor in float when every matrix has its own program: that is the author's finding too. Its interest is in parallel processing, and on a small host.
+
+Other models fit as well, behind the same object:
+
+| Model | Weight of the layers | Alone | In parallel |
+|---|---|---|---|
+| TinyStories-260K | 0.23 MB | 76 words/s | 3 850 (128) |
+| TinyStories-42M, weights streamed over USB at every step | 25.3 MB | 8.5 words/s | 135 (32) |
+
+Quality of the 15M on the chip: perplexity 2.22, against 1.94 in float; same word as the float model 85 % of the time. The detail and the checks are in [llm.md](llm.md).
+
+## The hang of 28 November
+
+`bench\catalog.py` launched `deeplab_cityscapes`: its activations do not fit on the chip, the compiler makes them come out (1.4 MB) and go back in, with six synchronization points, and 9 MB of input at every picture. tinycoral's runtime takes this case only by sending the transfers one by one, and one read never came back. The chip stopped answering control transfers; Google's stack could not load its delegate any more either. It is the hang the author documents, where only a replug helps. The stick then announced itself in boot mode.
+
+Three lessons. `bench\catalog.py` now refuses these models without touching them, and stops at the first failure. The runtime's "one transfer at a time" path does not lay the hang marker: an error inside says nothing about the chip being hung. On the libusb path or on a Mac, would the same model hang too? Not tried. After a replug and a restart, the driver reset the chip and its witness program came back exactly.
+
+## The port reset
+
+The firmware stays in RAM: it needs a reset of the USB port to start. Three ways examined, none gets out without an administrator on this PC:
+
+- `IOCTL_USB_HUB_CYCLE_PORT`: the hub's request that does what `pnputil /restart-device` does. The SDK's headers give it the code `0x220444`. The root hub refuses it ("device does not work"), whatever the way its handle is opened. In August, an attempt had used `0x220421`, which is not this request.
+- The USB driver's "user" requests (`USBUSER_OP_RAW_RESET_PORT`): the SDK says they are "active only when the root hub is disabled". That cuts every device on that hub. Not tried.
+- `libusb_reset_device` under WinUSB: only resets the pipes. Google's stack usually gets through with UsbDk, installed on this PC but silent on this version of Windows.

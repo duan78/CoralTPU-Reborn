@@ -1,42 +1,44 @@
-# Un modèle de langage sur la clé Coral
+**English** | [Français](llm.fr.md)
 
-La clé fait tourner de très petits modèles de langage, en Python 3.12 sous Windows, sans rien de la pile Google. Le plus utile est **TinyStories-15M** : il écrit des histoires d'enfants en anglais, à 300 mots par seconde quand ses 6 Mo de poids tiennent sur la puce. Il y a un chat dans le terminal, une bibliothèque, et un serveur d'API au format OpenAI.
+# A language model on the Coral stick
 
-| Ce que ce n'est pas | Pourquoi |
+The stick runs very small language models, from Python 3.12 on Windows, with nothing of Google's stack. The most useful is **TinyStories-15M**: it writes children's stories in English, at 300 words per second when its 6 MB of weights fit on the chip. There is a chat in a terminal, a library, and an API server in OpenAI's format.
+
+| What it is not | Why |
 |---|---|
-| Un assistant qui répond aux questions | ces modèles (llama2.c, TinyStories) *prolongent* un texte, ils n'ont jamais été entraînés à converser |
-| Un modèle en français | leurs données sont des histoires d'enfants en anglais |
-| Une longue mémoire | 256 mots de contexte pour le 15M, 512 pour le 260K, 1 024 pour le 42M |
-| Un modèle plus gros que 42M | ce qui tient sur la puce va vite ; au-delà, les poids passent par le câble à chaque pas |
+| An assistant that answers questions | these models (llama2.c, TinyStories) *continue* a text; they were never trained to converse |
+| A model in French, or in any other language | their data is children's stories in English — until one is trained on a corpus of its own (see below) |
+| A long memory | 256 tokens of context for the 15M, 512 for the 260K, 1,024 for the 42M |
+| A model bigger than 42M | what fits on the chip is fast; beyond, the weights cross the cable at every step |
 
-## Ce que la clé fait, en chiffres
+## What the stick does, in numbers
 
-Mesuré le 28 novembre 2026 sur cette clé et ce PC, à 500 MHz. Mots par seconde : seul, puis plusieurs histoires générées en parallèle.
+Measured on 28 November 2026 on this stick and this PC, at 500 MHz. Words per second: alone, then several stories generated in parallel.
 
-| Modèle | Poids des couches | Comment il tourne | Seul | En parallèle | Contexte |
+| Model | Weight of the layers | How it runs | Alone | In parallel | Context |
 |---|---|---|---|---|---|
-| TinyStories-260K | 0,23 Mo | une matrice par programme | 76 | 3 850 (128) | 512 |
-| **TinyStories-15M** | 5,97 Mo | **tout le transformeur sur la puce** ; blocs fusionnés pour les lots | **300** (80 mots), 186 (200 mots) | de 770 à 885 (128), 1 470 (256) | 256 |
-| TinyStories-42M | 25,3 Mo | une matrice par programme, poids circulant par USB à chaque pas | 8,5 | 135 (32) | 1 024 |
+| TinyStories-260K | 0.23 MB | one matrix per program | 76 | 3,850 (128) | 512 |
+| **TinyStories-15M** | 5.97 MB | **the whole transformer on the chip**; fused blocks for batches | **300** (80 words), 186 (200 words) | 770 to 885 (128), 1,470 (256) | 256 |
+| TinyStories-42M | 25.3 MB | one matrix per program, weights streamed over USB at every step | 8.5 | 135 (32) | 1,024 |
 
-- **Qualité du 15M sur la puce** : sur 2 890 mots de 16 histoires, perplexité 2,22, contre 1,94 pour le modèle en flottant ; il choisit le même mot que le flottant dans 85 % des cas.
-- **Contre le processeur** : le 15M en flottant sur un cœur de ce PC fait 62 mots/s seul et 620 pour 256 textes. La clé ne le bat qu'à partir de 8 textes en parallèle, sauf avec le transformeur entier sur la puce (300 mots/s seul, soit 5 fois le processeur).
-- **La chaleur ne ralentit rien** : 150 s d'histoires en continu à 500 MHz, de 192 à 196 mots/s par tranche de 20 s, du premier au dernier mot.
+- **Quality of the 15M on the chip**: over 2,890 words of 16 stories, perplexity 2.22, against 1.94 for the model in float; it picks the same word as the float model 85 % of the time.
+- **Against the processor**: the 15M in float on one core of this PC does 62 words/s alone and 620 for 256 texts. The stick beats it only from 8 texts in parallel, except with the whole transformer on the chip (300 words/s alone: 5 times the processor).
+- **Heat slows nothing down**: 150 s of stories in a row at 500 MHz, 192 to 196 words/s over every 20 s, from the first word to the last.
 
-## Mise en route
+## Getting started
 
 ```
-setup.cmd                                      installe tout et récupère TinyStories-15M avec son vocabulaire
-.venv\Scripts\python boot_coral.py --elevated   démarre la clé (voir le README)
+setup.cmd                                      installs everything and fetches TinyStories-15M with its vocabulary
+.venv\Scripts\python boot_coral.py --elevated   boots the stick (see the README)
 ```
 
-La première utilisation prépare des choses sur le processeur, une fois, gardées dans `tinycoral\models`. La première histoire demande une minute et demie (89 à 91 s : la calibration de la puce, 34 s, et ses 256 programmes, de 48 à 49 s) ; le premier lot d'histoires, 86 à 87 s de plus (la calibration des blocs fusionnés). Ensuite le modèle est prêt en 7 s. Chronométré deux fois, fichiers de calibration mis de côté à chaque fois (`results\2026-11-28\llm\premier_usage.txt`).
+The first use prepares things on the processor, once, kept in `tinycoral\models`. The first story takes a minute and a half (89 to 91 s: the chip's calibration, 34 s, and its 256 programs, 48 to 49 s); the first batch of stories, 86 to 87 s more (the calibration of the fused blocks). Then the model is ready in 7 s. Timed twice, the calibration files set aside each time (`results\2026-11-28\llm\premier_usage.txt`).
 
-Les deux autres modèles, facultatifs : `.venv\Scripts\python get_models.py --all` (1 Mo et 167 Mo à télécharger).
+The two other models, optional: `.venv\Scripts\python get_models.py --all` (1 MB and 167 MB to download).
 
-## S'en servir
+## Using it
 
-**Dans le terminal.** On tape le début d'une histoire, le modèle écrit la suite mot par mot :
+**In a terminal.** Type the beginning of a story, the model writes the rest word by word:
 
 ```
 .venv\Scripts\python examples\chat.py "Once upon a time, there was a dragon"
@@ -47,12 +49,14 @@ Les deux autres modèles, facultatifs : `.venv\Scripts\python get_models.py --al
 > Once upon a time, there was a tiny boat.
  The boat was very small, but it wanted to go on an adventure. So, it sailed to a faraway land. The boat was very big and had lots of people on it. The boat sailed for a long time and then it stopped. It was very quiet in
   [30 tokens in 0.20 s: 299 tok/s, auto path, cut by the token limit]
-> +                      va plus loin dans la même histoire
-> /t 0.8                 température : 0 donne toujours la même histoire, 0.8 varie
-> /s 120                 le nombre de mots maximum
+> +                      goes on with the same story
+> /t 0.8                 the temperature: 0 always gives the same story, 0.8 varies
+> /s 120                 the most tokens
 ```
 
-**Derrière une API.** Le serveur parle le format d'OpenAI : tout ce qui sait s'adresser à un serveur OpenAI peut utiliser la clé, en lui donnant l'adresse `http://127.0.0.1:8462/v1`.
+A `\n` in the line makes a new line: a beginning that holds on several lines.
+
+**Behind an API.** The server speaks OpenAI's format: anything that can talk to an OpenAI server can use the stick, given the address `http://127.0.0.1:8462/v1`.
 
 ```
 .venv\Scripts\python examples\llm_server.py --warm 4,16,64
@@ -66,105 +70,106 @@ r = client.completions.create(model="tinystories-15m-edge-tpu", prompt="Once upo
 print(r.choices[0].text)
 ```
 
-- Les routes : `/v1/completions`, `/v1/chat/completions` (le contenu des messages devient le texte à prolonger), `/v1/models`, `/health`.
-- `"stream": true` répond au fil de l'eau, comme OpenAI. Plusieurs prompts dans une requête sont générés ensemble.
-- `"seed"` fixe le tirage. `"temperature": 0` donne toujours la même histoire.
-- Une génération à la fois : les autres requêtes attendent. La première requête d'une taille de lot jamais vue compile ses noyaux (une quinzaine de secondes) : `--warm` le fait au démarrage.
+- The routes: `/v1/completions`, `/v1/chat/completions` (the contents of the messages become the text to continue), `/v1/models`, `/health`.
+- `"stream": true` answers as it goes, as OpenAI does. Several prompts in one request are generated together.
+- `"seed"` fixes the draw. `"temperature": 0` always gives the same story.
+- One generation at a time: the other requests wait. The first request of a batch size never seen compiles its kernels (about fifteen seconds): `--warm` does it at start.
 
-**Depuis Python.**
+**From Python.**
 
 ```python
 from llm_reborn import TinyLM
-lm = TinyLM()                                    # TinyStories-15M, 500 MHz ; un seul par programme
-print(lm.generate("Once upon a time"))           # une histoire
+lm = TinyLM()                                    # TinyStories-15M, 500 MHz; one per program
+print(lm.generate("Once upon a time"))           # a story
 print(lm.generate("Once upon a time", 60, temperature=0.8, seed=3))
-for piece in lm.stream("Once upon a time", 100): ...        # morceau par morceau
-stories = lm.generate_batch(["Once upon a time"] * 128)     # 128 histoires en parallèle
-lm = TinyLM("tinystories42m")                    # un autre point de contrôle
+for piece in lm.stream("Once upon a time", 100): ...        # piece by piece
+stories = lm.generate_batch(["Once upon a time"] * 128)     # 128 stories in parallel
+lm = TinyLM("tinystories42m")                    # another checkpoint
 ```
 
-`TinyLM(…, clock="high")` reste à 250 MHz. Sans la clé, `MOCKCORAL=1` exécute sur le processeur le modèle théorique de la puce, à 36 mots/s : de quoi essayer avant de brancher.
+`TinyLM(…, clock="high")` stays at 250 MHz. Without the stick, `MOCKCORAL=1` runs the chip's theoretical model on the processor, at 36 words/s: enough to try before plugging in.
 
-## Les trois chemins
+## The three paths
 
-| Chemin | Ce qui se passe | Pour quels modèles |
+| Path | What happens | For which models |
 |---|---|---|
-| `chip` | les six couches en un seul programme de puce par mot. Le processeur garde l'encodage du mot, la mémoire de la conversation (renvoyée à chaque mot, ce qui ralentit quand l'histoire s'allonge) et le classifieur | TinyStories-15M, et tout modèle de sa forme (288 dimensions, 768 cachées, 6 têtes) |
-| `fused` | trois programmes par couche, les poids des 18 blocs logés dans les 16 tuiles | même forme, couches de moins de 7,4 Mo |
-| `matmuls` | une matrice par programme ; si les poids ne tiennent pas, ils repartent par USB à chaque pas | n'importe quel point de contrôle llama2.c, têtes de mémoire groupées comprises |
+| `chip` | the six layers in one chip program per token. The processor keeps the token's embedding, the conversation's memory (sent back at every token, which slows things down as the story grows) and the classifier | TinyStories-15M, and any model of its shape (288 dimensions, 768 hidden, 6 heads) |
+| `fused` | three programs per layer, the weights of the 18 blocks lodged in the 16 tiles | same shape, layers under 7.4 MB |
+| `matmuls` | one matrix per program; when the weights do not fit, they go back over USB at every step | any llama2.c checkpoint, grouped-query heads included |
 
-`TinyLM` choisit : `chip` seul, `fused` en lot, `matmuls` pour les autres formes. Les deux premiers chemins et le générateur du modèle entier n'ont été écrits que pour la forme du 15M.
+`TinyLM` chooses: `chip` alone, `fused` in a batch, `matmuls` for the other shapes. The first two paths and the whole-model generator were written for the 15M's shape only.
 
-## Quels modèles tiennent
+## Which models fit
 
-Un point de contrôle au format llama2.c, c'est-à-dire sorti de `export_meta_llama_bin.py` de llama2.c, avec son vocabulaire.
+A checkpoint in llama2.c's format — that is, out of llama2.c's `export_meta_llama_bin.py` — with its vocabulary.
 
-| Poids des couches | Résultat |
+| Weight of the layers | Result |
 |---|---|
-| jusqu'à 7,4 Mo | les poids restent sur la puce : pleine vitesse |
-| au-delà | 25 Mo pour le 42M : 8,5 mots/s seul, 135 pour 32 en parallèle. Le passage par le câble est payé une fois par pas, pour toutes les lignes |
-| les suivants de karpathy (110M) | non essayés |
+| up to 7.4 MB | the weights stay on the chip: full speed |
+| beyond | 25 MB for the 42M: 8.5 words/s alone, 135 for 32 in parallel. The crossing of the cable is paid once per step, for every row |
+| karpathy's next ones (110M) | not tried |
 
-Le vocabulaire de 32 000 mots et son classifieur restent sur le processeur ; ils ne comptent pas dans la limite.
+The vocabulary of 32,000 words and its classifier stay on the processor; they do not count in the limit.
 
-## Entraîner votre propre modèle
+## Train your own model
 
-Un modèle de la forme du 15M (288 dimensions, 768 cachées, 6 couches, 6 têtes, 256 de contexte) a les trois chemins de la clé. Le dossier `train\` en produit un depuis un corpus de texte, sans GPU : il a servi à en entraîner un sur un corpus privé, dans une autre langue que l'anglais.
+A model of the 15M's shape (288 dimensions, 768 hidden, 6 layers, 6 heads, 256 of context) has the stick's three paths. The `train\` folder produces one from a text corpus, without a GPU: it was used to train one on a private corpus, in a language other than English.
 
-1. **Le vocabulaire.** `get_models.py` rapporte `llama2-tokenizer.json` en plus de `tokenizer.bin` : même vocabulaire, sous la forme qu'un tokeniseur rapide lit. Les deux donnent les mêmes jetons, vérifié sur 154 textes.
-2. **Le corpus.** Chaque document devient une unité qui commence par son marqueur de début, et que le modèle apprend à terminer de la même façon : sur la clé, il s'arrête alors de lui-même. Des documents de 250 jetons au plus, plus courts que le contexte.
+1. **The vocabulary.** `get_models.py` brings `llama2-tokenizer.json` next to `tokenizer.bin`: the same vocabulary, in the form a fast tokenizer reads. Both give the same tokens, checked on 154 texts — and at every push on eight of them, by `train\check_model.py`.
+2. **The corpus.** Every document becomes a unit that starts with its beginning marker, and that the model learns to end the same way: on the stick, it then stops by itself. Documents of 250 tokens at most, shorter than the context.
 
    ```
    .venv\Scripts\python train\build_tokens.py --tokenizer tinycoral\models\llama2-tokenizer.json --train corpus.txt --val validation.txt --out donnees
    ```
 
-   Un fichier texte met un document par paragraphe, à blanc entre eux ; un fichier `.jsonl`, un document par ligne dans son champ `text`.
-3. **Partir de TinyStories-15M.** Il sait déjà lire. L'adapter à une langue ou à un domaine demande beaucoup moins de jetons que des poids au hasard.
-4. **Entraîner.**
+   A text file puts one document per paragraph, a blank line between them; a `.jsonl` file, one document per line in its `text` field.
+3. **Start from TinyStories-15M.** It already knows how to read. Adapting it to a language or a domain takes far fewer tokens than random weights.
+4. **Train.**
 
    ```
    .venv\Scripts\python train\train_model.py --data donnees --out mon-modele --init tinycoral\models\stories15M.bin --tokens 100e6 --prompts sujets.txt --tokenizer tinycoral\models\llama2-tokenizer.json
    ```
 
-   Environ 6 000 jetons par seconde sur un processeur de 16 cœurs, en précision mixte : 100 millions de jetons font quatre heures et demie. Le dossier de l'entraînement reçoit `model.bin` (au format llama2.c), `ckpt.pt` (pour reprendre avec `--resume`), la perte (`log.txt`, `val.tsv`) et, pour chaque ligne de `sujets.txt`, ce que le modèle écrit après (`samples.txt`). Il reçoit d'abord `model.calib.txt` : six passages du corpus d'entraînement, tirés au sort, qui règlent la quantification sur la clé (voir l'étape 5). Ce sont des extraits du corpus : le dossier reste aussi privé que lui.
-5. **Sur la clé.** Le chat et le serveur lisent `model.bin`, et trouvent seuls `model.calib.txt` à côté :
+   About 6,000 tokens per second on a 16-core processor, in mixed precision: 100 million tokens take four and a half hours. The training folder receives `model.bin` (llama2.c's format), `ckpt.pt` (to resume with `--resume`), the loss (`log.txt`, `val.tsv`) and, for every line of `sujets.txt`, what the model writes after it (`samples.txt`). It receives `model.calib.txt` first: six passages of the training corpus, drawn at random, that set the calibration on the stick (see step 5). They are extracts of the corpus: the folder stays as private as it is.
+5. **On the stick.** The chat and the server read `model.bin`, and find `model.calib.txt` next to it by themselves:
 
    ```
    .venv\Scripts\python examples\chat.py --model mon-modele\model.bin
    .venv\Scripts\python examples\llm_server.py --model mon-modele\model.bin --id mon-modele
    ```
 
-   Sur ces passages, le processeur fait tourner le modèle flottant pour savoir entre quelles bornes ranger chaque résultat en 8 bits : ils doivent donc être écrits dans la langue et le domaine du modèle. Un autre fichier se donne avec `--calib passages.txt` (des passages séparés par des lignes vides). Seul le chemin par lots en a besoin : pour un prompt seul, la quantification ne dépend que des poids.
+   On these passages the processor runs the float model to know between which bounds every 8-bit result goes: they must then be written in the model's language and domain. Another file is given with `--calib passages.txt` (passages separated by blank lines). Only the batch path needs it: for one prompt alone, the calibration depends on the weights only.
 
-`train\check_model.py` vérifie que le modèle de l'entraîneur et son export sont justes : mêmes logits que tinygrad sur les poids de TinyStories-15M, et mêmes logits depuis le `.pt` de llama2.c quand il en trouve un. Il vérifie aussi, sans la clé, que le fichier de calibration est lu comme il faut et que l'entraîneur l'écrit comme il faut.
+`train\check_model.py` checks that the trainer's model and its export are right: the same logits as tinygrad on TinyStories-15M's weights, and the same logits from llama2.c's `.pt` when it finds one. It also checks, without the stick, that the calibration file is read as it should, and that the trainer writes it as it should. GitHub Actions runs it at every push, on Linux and on Windows.
 
-Deux limites à connaître. Le modèle de 15M paramètres reste petit : il produit la tournure du corpus, avec des répétitions et des fautes. Et la quantification en 8 bits de la clé écarte son texte de celui du modèle flottant quand le modèle hésite entre plusieurs mots, ce qui arrive souvent au début de l'entraînement.
+Two limits to know. The 15M-parameter model stays small: it produces the turn of phrase of the corpus, with repetitions and mistakes. And the stick's 8-bit quantization pulls its text away from the float model's when the model hesitates between several words, which happens a lot at the beginning of a training.
 
-## Vérifications faites
+## Checks made
 
-| Ce qui est vérifié | Comment | Résultat |
+| What is checked | How | Result |
 |---|---|---|
-| Le texte du chemin puce est celui du script d'origine de tinycoral | `bench\llm_check.py` | identique, et deux fois de suite, et encore après un passage par lots qui écrase les poids sur la puce |
-| Le chemin par lots est celui de tinycoral | `bench\llm_vs_upstream.py` | 16 histoires sur 16 identiques, avec les plages de calibration de tinycoral |
-| Chaque appel à la puce rend ce que dit le modèle théorique | `python examples\stories_chip.py --check` | 159 appels sur 168 identiques ; les 9 autres partent d'un arrondi de softmax et s'amplifient ensuite |
-| La qualité | `python examples\stories_chip.py --eval 16` | perplexité 2,22 (flottant 1,94), même mot dans 85 % des cas |
-| Le 260K et le 42M, que tinycoral ne connaît pas | `bench\llm_check.py tinystories260k` | l'histoire commence comme celle du modèle en flottant : 179 caractères identiques (260K), 56 (42M), puis un mot diffère |
-| Le serveur | `bench\server_check.py` | 21 vérifications : routes, flux, graines, quatre requêtes à la fois, erreurs 400 et 404, et le client Python officiel d'OpenAI |
-| La durée | `bench\llm_endurance.py` | 167 histoires en 150 s, sans erreur ni ralentissement |
+| The text of the chip path is the one of tinycoral's original script | `bench\llm_check.py` | identical, twice in a row, and again after a batch pass that overwrites the weights on the chip |
+| The batch path is tinycoral's | `bench\llm_vs_upstream.py` | 16 of 16 identical stories, with tinycoral's calibration ranges |
+| Every call to the chip returns what the theoretical model says | `python examples\stories_chip.py --check` | 159 of 168 identical calls; the 9 others start from a softmax rounding and amplify afterwards |
+| The quality | `python examples\stories_chip.py --eval 16` | perplexity 2.22 (float 1.94), same word 85 % of the time |
+| The 260K and the 42M, which tinycoral does not know | `bench\llm_check.py tinystories260k` | the story begins like the float model's: 179 identical characters (260K), 56 (42M), then one word differs |
+| The server | `bench\server_check.py` | 21 checks: routes, streams, seeds, four requests at once, 400 and 404 errors, and OpenAI's official Python client |
+| The duration | `bench\llm_endurance.py` | 167 stories in 150 s, no error, no slowdown |
+| Without the stick, on any machine | `train\check_model.py` | 14 checks: the model, its export, llama2.c's `.pt`, the vocabulary against Hugging Face's, the calibration file |
 
-Deux calibrations du même modèle, en flottant, diffèrent au sixième chiffre : quelques poids s'arrondissent autrement, et le décodage glouton bifurque au premier mot qui change. Avec sa propre calibration, 13 histoires sur 16 commencent comme celles de tinycoral ; c'est pour cela que la comparaison stricte se fait avec les plages de tinycoral.
+Two calibrations of the same model, in float, differ at the sixth digit: a few weights round the other way, and greedy decoding turns at the first token that changes. With its own calibration, 13 of 16 stories begin as tinycoral's; that is why the strict comparison is made with tinycoral's ranges.
 
-## Pièges trouvés en route
+## Traps found on the way
 
-- **tinycoral garde sa calibration sous une clé qui dépend du texte, pas du modèle.** Un second modèle lisait les plages du premier et s'arrêtait à la couche 7. Ici la clé contient le point de contrôle.
-- **tinycoral assemble les poids de l'attention pour une tête de requête par tête de mémoire.** Le 260K en a deux ; l'assemblage général est dans `llm_reborn.py`.
-- **Les blocs fusionnés refusent toute autre forme que 288 et 768.** D'où le chemin `matmuls`.
-- **Sous Windows, les programmes de la puce se construisaient dans une pile de processus**, qui ne marche que depuis un script gardé par `__main__`. Ils se construisent désormais dans le processus courant et se gardent dans un fichier.
-- **tinygrad lit son périphérique par défaut une seule fois, à son import.** Chargé avant que la clé soit désignée, il prenait OpenCL sur ce PC. `llm_reborn` le redésigne.
-- **Le script de tinycoral pour le 42M, en mode pas à pas, fait un quart de mot par seconde.** La même exécution, compilée en un bloc pour ce qui reste sur le processeur, en fait 8,5.
+- **tinycoral keeps its calibration under a key that depends on the text, not on the model.** A second model read the first one's ranges and stopped at layer 7. Here the key contains the checkpoint.
+- **tinycoral lays out the attention's weights for one query head per memory head.** The 260K has two; the general layout is in `llm_reborn.py`.
+- **The fused blocks refuse any shape but 288 and 768.** Hence the `matmuls` path.
+- **Under Windows, the chip's programs were built in a pool of processes**, which only works from a script guarded by `__main__`. They are now built in the current process, and kept in a file.
+- **tinygrad reads its default device once, at import.** Loaded before the stick is designated, it took OpenCL on this PC. `llm_reborn` designates it again.
+- **tinycoral's script for the 42M, in step-by-step mode, does a quarter of a word per second.** The same execution, compiled as one block for what stays on the processor, does 8.5.
 
-## Pistes
+## Leads
 
-- **La mémoire de la conversation sur la puce.** Aujourd'hui elle revient par USB à chaque mot, jusqu'à 886 Ko au 256ᵉ : c'est ce qui fait passer de 300 à 186 mots/s sur une longue histoire. Le projet tinycoral l'a en tête.
-- **Un modèle en français**, ou sur un autre sujet : entraîner un llama2.c de 288 dimensions, puis `TinyLM(chemin, vocabulaire)`.
-- **De la conversation** : un modèle de cette taille ajusté sur des dialogues.
+- **The conversation's memory on the chip.** Today it comes back over USB at every token, up to 886 KB at the 256th: that is what takes 300 words/s down to 186 on a long story. The tinycoral project has it in mind.
+- **A model in another language, or on another subject**: the recipe above. On a private corpus, it gave a model that writes in the turn of phrase of that corpus; its weights and its texts stay private.
+- **Conversation**: a model of this size tuned on dialogues.
