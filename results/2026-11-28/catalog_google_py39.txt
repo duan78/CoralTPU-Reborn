@@ -1,0 +1,18 @@
+custom_compiled_edgetpu.tflite {"min_ms": 4.010599999999087, "median_ms": 4.095350000000941, "out_sha": "a13133577ee3", "x_sha": "b17db608d2f8"}
+deeplabv3_mnv2_pascal_quant_edgetpu.tflite {"min_ms": 650.1263000000038, "median_ms": 795.6766499999972, "out_sha": "c6e7ba3fceb2", "x_sha": "30520a4043d9"}
+efficientdet_lite0_320_ptq_edgetpu.tflite {"min_ms": 100.38270000000082, "median_ms": 103.21040000000093, "out_sha": "68fcd2cac406", "x_sha": "8ee14bcd4d62"}
+efficientnet-edgetpu-M_quant_edgetpu.tflite {"min_ms": 12.491799999999387, "median_ms": 12.562850000000125, "out_sha": "05126a94d5a1", "x_sha": "d8507f4ced62"}
+efficientnet-edgetpu-S_quant_edgetpu.tflite {"min_ms": 8.56739999999867, "median_ms": 8.653950000001132, "out_sha": "bdd909cb8580", "x_sha": "b17db608d2f8"}
+mobilenet_v1_1.0_224_l2norm_quant_edgetpu.tflite {"min_ms": 9.564399999998585, "median_ms": 10.085199999999794, "out_sha": "e3dc9aee7ec9", "x_sha": "b17db608d2f8"}
+mobilenet_v1_1.0_224_quant_embedding_extractor_edgetpu.tfl 
+mobilenet_v2_1.0_224_inat_bird_quant_edgetpu.tflite {"min_ms": 4.268200000000277, "median_ms": 4.402749999999678, "out_sha": "7b6e325c47e3", "x_sha": "b17db608d2f8"}
+mobilenet_v2_1.0_224_inat_insect_quant_edgetpu.tflite {"min_ms": 4.012200000000021, "median_ms": 4.159299999999533, "out_sha": "04b65532de9d", "x_sha": "b17db608d2f8"}
+mobilenet_v2_1.0_224_inat_plant_quant_edgetpu.tflite {"min_ms": 3.9797000000003635, "median_ms": 4.0626499999998344, "out_sha": "17ab8041a57a", "x_sha": "b17db608d2f8"}
+mobilenet_v2_1.0_224_quant_edgetpu.tflite {"min_ms": 4.265999999999437, "median_ms": 4.362200000000094, "out_sha": "a13133577ee3", "x_sha": "b17db608d2f8"}
+movenet_single_pose_lightning_ptq_edgetpu.tflite {"min_ms": 17.991500000000826, "median_ms": 19.094550000000154, "out_sha": "0211f4e8b791", "x_sha": "5ef9a66a1231"}
+movenet_single_pose_thunder_ptq_edgetpu.tflite {"min_ms": 34.256899999999035, "median_ms": 36.73370000000009, "out_sha": "ead2dee838b7", "x_sha": "9e6f95785524"}
+ssd_mobilenet_v2_coco_quant_postprocess_edgetpu.tflite {"min_ms": 16.579500000000635, "median_ms": 16.844949999999415, "out_sha": "d913534ac299", "x_sha": "2bfa7475337b"}
+ssd_mobilenet_v2_face_quant_postprocess_edgetpu.tflite {"min_ms": 8.410200000000145, "median_ms": 8.553499999999659, "out_sha": "2c96a4a47ce9", "x_sha": "8ee14bcd4d62"}
+ssdlite_mobiledet_edgetpu_320x320_coco_full_integer_quant_ 
+mobilenet_v1_1.0_224_quant_embedding_extractor_edgetpu.tflite {"min_ms": 3.4695999999989624, "median_ms": 3.6258500000005967, "out_sha": "f05ab302e226", "x_sha": "b17db608d2f8"}
+ssdlite_mobiledet_edgetpu_320x320_coco_full_integer_quant_edgetpu.tflite {"min_ms": 18.773200000000045, "median_ms": 19.21514999999907, "out_sha": "8afe84aac6e1", "x_sha": "8ee14bcd4d62"}

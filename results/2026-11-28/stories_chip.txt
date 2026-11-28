@@ -1,0 +1,8 @@
+calibration on 8 float stories: 35.5 s (cached in calib_chip_632002aa26da.json)
+205 programs (P = 1..205) generated in 5.3 s, 407 KB of instructions per call on average
+parameters cached on the chip: 6.42 MB in 0.04 s
+--- all 6 layers on the Edge TPU, one call per token
+Once upon a time, there was a little girl named Lily. She loved to play outside and pick flowers. One day, she saw a big, red strawberry in the garden. She wanted to eat it, but her mom told her not to touch it because it might be poison.
+Lily was sad because she really wanted to eat the strawberry. She thought about it and decided to wait until the strawberry was ripe. When her mom saw that she was being patient, she went to the kitchen and picked up the strawberry. She was so happy!
+But then, Lily's little brother came along and wanted to eat the strawberry too. Lily didn't want to share, so she pinched her brother's arm. He started to cry and Lily felt bad. She gave him a hug and said sorry. From that day on, Lily learned to share and be patient with her brother. They both enjoyed the straw
+--- 201 tokens, 176.6 tok/s; per token: TPU call (USB included) 4.50 ms (median), host 0.91 ms

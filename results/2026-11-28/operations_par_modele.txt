@@ -1,0 +1,23 @@
+== ..\pycoral\test_data
+aiy_food_v1_edgetpu.tflite                                 {'DEQUANTIZE': 1, 'CONV_2D': 15, 'DEPTHWISE_CONV_2D': 13, 'AVERAGE_POOL_2D': 1, 'RESHAPE': 1, 'SOFTMAX': 1, 'QUANTIZE': 1}
+custom_compiled_edgetpu.tflite                             {'edgetpu-custom-op': 1}
+deeplab_cityscapes_edgetpu.tflite                          {'edgetpu-custom-op': 1, 'RESIZE_BILINEAR': 1, 'ARG_MAX': 1}
+deeplabv3_mnv2_pascal_quant_edgetpu.tflite                 {'edgetpu-custom-op': 1, 'RESIZE_BILINEAR': 3, 'QUANTIZE': 1, 'CONCATENATION': 1, 'CONV_2D': 2, 'ARG_MAX': 1}
+efficientdet_lite0_320_ptq_edgetpu.tflite                  {'edgetpu-custom-op': 1, 'RESHAPE': 2, 'CONCATENATION': 1, 'LOGISTIC': 1, 'DEQUANTIZE': 2, 'TFLite_Detection_PostProcess': 1}
+efficientdet_lite1_384_ptq_edgetpu.tflite                  {'edgetpu-custom-op': 1, 'RESHAPE': 2, 'CONCATENATION': 1, 'LOGISTIC': 1, 'DEQUANTIZE': 2, 'TFLite_Detection_PostProcess': 1}
+efficientdet_lite3x_640_ptq_edgetpu.tflite                 {'edgetpu-custom-op': 1, 'RESHAPE': 4, 'CONCATENATION': 2, 'LOGISTIC': 1, 'DEQUANTIZE': 2, 'TFLite_Detection_PostProcess': 1}
+efficientnet-edgetpu-M_quant_edgetpu.tflite                {'edgetpu-custom-op': 1}
+efficientnet-edgetpu-S_quant_edgetpu.tflite                {'edgetpu-custom-op': 1}
+keras_lstm_mnist_ptq_edgetpu.tflite                        {'edgetpu-custom-op': 1}
+mobilenet_v1_1.0_224_l2norm_quant_edgetpu.tflite           {'edgetpu-custom-op': 1, 'L2_NORMALIZATION': 1, 'QUANTIZE': 1, 'CONV_2D': 1, 'MUL': 1, 'RESHAPE': 1, 'SOFTMAX': 1}
+mobilenet_v1_1.0_224_quant_embedding_extractor_edgetpu.tfl {'edgetpu-custom-op': 1}
+mobilenet_v2_1.0_224_inat_bird_quant_edgetpu.tflite        {'edgetpu-custom-op': 1}
+mobilenet_v2_1.0_224_inat_insect_quant_edgetpu.tflite      {'edgetpu-custom-op': 1}
+mobilenet_v2_1.0_224_inat_plant_quant_edgetpu.tflite       {'edgetpu-custom-op': 1}
+mobilenet_v2_1.0_224_quant_edgetpu.tflite                  {'edgetpu-custom-op': 1}
+movenet_single_pose_lightning_ptq_edgetpu.tflite           {'CAST': 5, 'QUANTIZE': 7, 'edgetpu-custom-op': 1, 'ARG_MAX': 2, 'FLOOR_DIV': 2, 'RESHAPE': 11, 'MUL': 5, 'SUB': 4, 'PACK': 3, 'DEQUANTIZE': 4, 'GATHER_ND': 4, 'UNPACK': 2, 'ADD': 6, 'SQRT': 1, 'DIV': 1, 'CONCATENATION': 2}
+movenet_single_pose_thunder_ptq_edgetpu.tflite             {'CAST': 5, 'QUANTIZE': 7, 'edgetpu-custom-op': 1, 'ARG_MAX': 2, 'FLOOR_DIV': 2, 'RESHAPE': 11, 'MUL': 5, 'SUB': 4, 'PACK': 3, 'DEQUANTIZE': 4, 'GATHER_ND': 4, 'UNPACK': 2, 'ADD': 6, 'SQRT': 1, 'DIV': 1, 'CONCATENATION': 2}
+ssd_mobilenet_v2_coco_quant_postprocess_edgetpu.tflite     {'edgetpu-custom-op': 1, 'DEQUANTIZE': 2, 'TFLite_Detection_PostProcess': 1}
+ssd_mobilenet_v2_face_quant_postprocess_edgetpu.tflite     {'edgetpu-custom-op': 1, 'DEQUANTIZE': 2, 'TFLite_Detection_PostProcess': 1}
+ssdlite_mobiledet_edgetpu_320x320_coco_full_integer_quant_ {'edgetpu-custom-op': 1, 'DEQUANTIZE': 2, 'TFLite_Detection_PostProcess': 1}
+traffic_model_edgetpu.tflite                               {'edgetpu-custom-op': 1, 'TFLite_Detection_PostProcess': 1}

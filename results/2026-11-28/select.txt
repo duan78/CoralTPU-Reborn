@@ -1,0 +1,13 @@
+M=  1 N= 288 K=288     : CPU == CORAL True  (TPU programs so far: 1)
+M=  1 N= 864 K=288     : CPU == CORAL True  (TPU programs so far: 2)
+M=  1 N= 100 K=300     : CPU == CORAL True  (TPU programs so far: 3)
+M= 16 N= 288 K=288     : CPU == CORAL True  (TPU programs so far: 4)
+M=128 N=1536 K=288     : CPU == CORAL True  (TPU programs so far: 5)
+M=256 N= 288 K=768     : CPU == CORAL True  (TPU programs so far: 6)
+M=256 N= 864 K=288     : CPU == CORAL True  (TPU programs so far: 7)
+M= 64 N= 500 K=333     : CPU == CORAL True  (TPU programs so far: 8)
+M=  1 N= 288 K=288 ties: CPU == CORAL True  (TPU programs so far: 9)
+M=128 N= 288 K=288 ties: CPU == CORAL True  (TPU programs so far: 10)
+PASS 10 shapes, 10 TPU programs
+
+--- stderr ---

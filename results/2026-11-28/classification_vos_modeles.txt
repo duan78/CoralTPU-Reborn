@@ -1,0 +1,23 @@
+== ..\pycoral\test_data
+aiy_food_v1_edgetpu.tflite                                  21.1 Mo  in     0 KB  out    0 KB  params  0.0 MB  no Edge TPU op found
+custom_compiled_edgetpu.tflite                               4.2 Mo  in   151 KB  out    1 KB  params  3.9 MB  run
+deeplab_cityscapes_edgetpu.tflite                            3.1 Mo  in  9153 KB  out 1416 KB  params  2.7 MB  streamed program (fence or scratch hints): refused, stalled the stick
+deeplabv3_mnv2_pascal_quant_edgetpu.tflite                   2.9 Mo  in   819 KB  out  279 KB  params  2.3 MB  run
+efficientdet_lite0_320_ptq_edgetpu.tflite                    6.0 Mo  in   307 KB  out 1812 KB  params  4.7 MB  run
+efficientdet_lite1_384_ptq_edgetpu.tflite                    8.0 Mo  in   525 KB  out 2688 KB  params  6.6 MB  streamed program (fence or scratch hints): refused, stalled the stick
+efficientdet_lite3x_640_ptq_edgetpu.tflite                  20.6 Mo  in 15572 KB  out 11992 KB  params 15.4 MB  streamed program (fence or scratch hints): refused, stalled the stick
+efficientnet-edgetpu-M_quant_edgetpu.tflite                  9.1 Mo  in  1190 KB  out    1 KB  params  8.8 MB  run
+efficientnet-edgetpu-S_quant_edgetpu.tflite                  7.1 Mo  in   151 KB  out    1 KB  params  6.9 MB  run
+keras_lstm_mnist_ptq_edgetpu.tflite                          0.1 Mo  in     1 KB  out    0 KB  params  0.0 MB  several input tensors: not run
+mobilenet_v1_1.0_224_l2norm_quant_edgetpu.tflite             5.6 Mo  in   151 KB  out    1 KB  params  4.4 MB  run
+mobilenet_v1_1.0_224_quant_embedding_extractor_edgetpu.tfl   3.5 Mo  in   151 KB  out    1 KB  params  3.4 MB  run
+mobilenet_v2_1.0_224_inat_bird_quant_edgetpu.tflite          4.3 Mo  in   151 KB  out    1 KB  params  3.9 MB  run
+mobilenet_v2_1.0_224_inat_insect_quant_edgetpu.tflite        4.2 Mo  in   151 KB  out    1 KB  params  4.0 MB  run
+mobilenet_v2_1.0_224_inat_plant_quant_edgetpu.tflite         5.7 Mo  in   151 KB  out    2 KB  params  5.4 MB  run
+mobilenet_v2_1.0_224_quant_edgetpu.tflite                    4.3 Mo  in   151 KB  out    1 KB  params  3.9 MB  run
+movenet_single_pose_lightning_ptq_edgetpu.tflite             3.1 Mo  in   113 KB  out  267 KB  params  2.9 MB  run
+movenet_single_pose_thunder_ptq_edgetpu.tflite               7.5 Mo  in   201 KB  out  475 KB  params  7.3 MB  run
+ssd_mobilenet_v2_coco_quant_postprocess_edgetpu.tflite       6.9 Mo  in   270 KB  out  184 KB  params  6.5 MB  run
+ssd_mobilenet_v2_face_quant_postprocess_edgetpu.tflite       6.7 Mo  in   505 KB  out   16 KB  params  6.3 MB  run
+ssdlite_mobiledet_edgetpu_320x320_coco_full_integer_quant_   5.6 Mo  in   307 KB  out  195 KB  params  5.3 MB  run
+traffic_model_edgetpu.tflite                                 4.5 Mo  in   238 KB  out  256 KB  params  3.5 MB  several input tensors: not run

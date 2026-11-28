@@ -1,0 +1,36 @@
+FC   M=  1    1x1    tile  0 offset      0: max diff 0
+FC   M=  1    1x1    tile 15 offset  25600: max diff 0
+FC   M=  1    7x5    tile  0 offset      0: max diff 0
+FC   M=  1    7x5    tile 15 offset  25600: max diff 0
+FC   M=  1  100x300  tile  0 offset      0: max diff 0
+FC   M=  1  100x300  tile 14 offset  25600: max diff 0
+FC   M=  1  288x288  tile  0 offset      0: max diff 0
+FC   M=  1  288x288  tile 11 offset  25600: max diff 0
+FC   M=  1  864x288  tile  0 offset      0: max diff 0
+FC   M=  1  864x288  tile  2 offset  25600: max diff 0
+FC   M=  1 1536x288  tile  0 offset      0: max diff 0
+FC   M=  1 1536x288  tile  4 offset  25600: max diff 0
+FC   M=  1  288x768  tile  0 offset      0: max diff 0
+FC   M=  1  288x768  tile 11 offset  25600: max diff 0
+FC   M=  1 1500x700  tile  0 offset      0: max diff 0
+FC   M=  1 1500x700  tile  4 offset  25600: max diff 0
+FC   M=  1   64x4096 tile  0 offset      0: max diff 0
+FC   M=  1   64x4096 tile 15 offset  25600: max diff 0
+conv M= 16  864x288  tile  0 offset      0: max diff 0
+conv M= 16  288x288  tile  5 offset  93440: max diff 0
+conv M= 16 1536x288  tile  9 offset  10240: max diff 0
+conv M= 16  288x768  tile 14 offset      0: max diff 0
+conv M= 16   40x30   tile 15 offset    256: max diff 0
+conv M=128  864x288  tile  0 offset      0: max diff 0
+conv M=128  288x288  tile  5 offset  93440: max diff 0
+conv M=128 1536x288  tile  9 offset  10240: max diff 0
+conv M=128  288x768  tile 14 offset      0: max diff 0
+conv M=128   40x30   tile 15 offset    256: max diff 0
+conv M=256  864x288  tile  0 offset      0: max diff 0
+conv M=256  288x288  tile  5 offset  93440: max diff 0
+conv M=256 1536x288  tile  9 offset  10240: max diff 0
+conv M=256  288x768  tile 14 offset      0: max diff 0
+conv M=256   40x30   tile 15 offset    256: max diff 0
+PASS 33 programs, worst 0
+
+--- stderr ---

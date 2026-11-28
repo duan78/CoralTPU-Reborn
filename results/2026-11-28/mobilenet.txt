@@ -1,0 +1,7 @@
+first run (incl. 4.4MB weight upload) 15.5 ms, then 3.54 ms/inference
+edgetpu top5: [(' 286  Egyptian cat', 213), (' 283  tiger cat', 25), (' 282  tabby, tabby cat', 11), (' 812  space heater', 3), (' 540  doormat, welcome mat', 1)]
+cpu    top5: [(' 286  Egyptian cat', 213), (' 283  tiger cat', 25), (' 282  tabby, tabby cat', 11), (' 812  space heater', 3), (' 540  doormat, welcome mat', 1)]
+max abs diff vs cpu: 0, repeat-identical: True
+
+--- stderr ---
+INFO: Created TensorFlow Lite XNNPACK delegate for CPU.

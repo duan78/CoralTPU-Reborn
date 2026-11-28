@@ -1,0 +1,7 @@
+device CORAL, uint8 matmuls on the Edge TPU
+, there was a little girl named Lily. She loved to play with her toys and her favorite was a teddy bear. One day, Lily's mom asked her to help with the laundry. Lily didn't want to stop playing with her toys, but she knew she had to listen to her mom.
+"Lily, it's time to help with the laundry," said her mom.
+Lily didn't want to help, but her mom explained that it was important to take care of the clothes and the clothes. Lily reluctantly
+
+129 tokens, 49.6 tok/s
+tpu stats: {'calls': 3072, 'param_uploads': 47, 'param_bytes': 12360448, 'repacks': 3}
