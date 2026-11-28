@@ -145,7 +145,7 @@ Environ 6 000 jetons par seconde sur un processeur de 16 cœurs, en précision m
 | `labels\` | les listes de classes qui vont avec les modèles de Google |
 | `llm_reborn.py`, `get_models.py` | `TinyLM` : un point de contrôle llama2.c sur la clé, seul ou par lots ; rapporter TinyStories et son vocabulaire |
 | `examples\chat.py`, `examples\llm_server.py` | écrire une histoire avec le modèle ; l'API au format OpenAI |
-| `train\build_tokens.py`, `train\train_model.py`, `train\check_model.py` | entraîner, sans GPU, un modèle de la forme du 15M sur votre propre corpus de texte, l'exporter pour la clé, et vérifier tout cela sans la clé |
+| `train\build_tokens.py`, `train\train_model.py`, `train\average_models.py`, `train\check_model.py` | entraîner, sans GPU, un modèle de la forme du 15M sur votre propre corpus de texte, faire la moyenne de ses derniers points de contrôle, l'exporter pour la clé, et vérifier tout cela sans la clé |
 | `docs\` | le modèle de langage et les résultats détaillés, en anglais et en français |
 | `patches\tinycoral-windows.patch` | le portage Windows de tinycoral (6 fichiers, +288 / −15), applicable tel quel sur un clone neuf de la version 6079494 |
 | `bench\` | `anatomy.py` (ce qu'un modèle compilé demande à la clé, sans la toucher), `catalog.py` (chronométrer un dossier de modèles), `compare.py`, `endurance.py`, `samesign.py`, `ssd_check.py`, `ssd_reference.py`, `native_py39.py` (l'ancienne pile), `llm_check.py`, `llm_vs_upstream.py`, `llm_endurance.py`, `server_check.py` |

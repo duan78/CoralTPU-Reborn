@@ -145,7 +145,7 @@ About 6,000 tokens per second on a 16-core processor in mixed precision: 100 mil
 | `labels\` | the lists of classes that go with Google's models |
 | `llm_reborn.py`, `get_models.py` | `TinyLM`: a llama2.c checkpoint on the stick, alone or in batches; fetch TinyStories and its vocabulary |
 | `examples\chat.py`, `examples\llm_server.py` | write a story with the model; the OpenAI-compatible API |
-| `train\build_tokens.py`, `train\train_model.py`, `train\check_model.py` | train, without a GPU, a model of the 15M's shape on a corpus of your own, export it for the stick, check all that without the stick |
+| `train\build_tokens.py`, `train\train_model.py`, `train\average_models.py`, `train\check_model.py` | train, without a GPU, a model of the 15M's shape on a corpus of your own, average its last checkpoints, export it for the stick, check all that without the stick |
 | `docs\` | the language model and the detailed results, in English and in French |
 | `patches\tinycoral-windows.patch` | the Windows port of tinycoral (6 files, +288 / −15), applied as it is on a fresh clone of version 6079494 |
 | `bench\` | `anatomy.py` (what a compiled model asks of the stick, without touching it), `catalog.py` (time a folder of models), `compare.py`, `endurance.py`, `samesign.py`, `ssd_check.py`, `ssd_reference.py`, `native_py39.py` (the old stack), `llm_check.py`, `llm_vs_upstream.py`, `llm_endurance.py`, `server_check.py` |

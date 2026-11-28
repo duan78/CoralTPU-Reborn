@@ -4,7 +4,7 @@
 #   - the checkpoint in llama2.c's .pt form, when stories15M.pt is next to the repository: the same logits as the .bin.
 #   The stick's tokenizer against Hugging Face's, and the calibration text, are checked too.
 #   .venv\Scripts\python train\check_model.py
-import os, pathlib, sys, tempfile, importlib.util
+import os, pathlib, subprocess, sys, tempfile, importlib.util
 HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE)); sys.path.insert(0, str(HERE / "tinycoral" / "tinygrad-src"))
 os.environ["DEV"] = "CPU"                                         # the reference runs on the processor, whatever the machine defaults to
@@ -64,6 +64,13 @@ if __name__ == "__main__":
     autre = neuf()
     tm.lire_bin(out, autre)
     check("written, read again: the same logits", float(np.abs(dernieres(modele, toks) - dernieres(autre, toks)).max()) == 0.0)
+  # the average of checkpoints (train\average_models.py): a checkpoint with itself gives it back, so the same logits
+  with tempfile.TemporaryDirectory() as d:
+    subprocess.run([sys.executable, str(HERE / "train" / "average_models.py"), str(pathlib.Path(d) / "meme.bin"), str(ck), str(ck)],
+                   check=True, capture_output=True)
+    meme = neuf()
+    tm.lire_bin(pathlib.Path(d) / "meme.bin", meme)
+    check("the average of a checkpoint with itself: the same logits", float(np.abs(dernieres(modele, toks) - dernieres(meme, toks)).max()) == 0.0)
   pt = next((p for p in (HERE / "stories15M.pt", HERE.parent / "stories15M.pt", HERE.parent / "models" / "stories15M.pt", HERE / "tinycoral" / "models" / "stories15M.pt") if p.is_file()), None)
   if pt:
     ckpt = torch.load(pt, map_location="cpu", weights_only=True)

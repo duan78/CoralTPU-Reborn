@@ -10,7 +10,7 @@
 # and, given a --prompts file (one prompt a line) and a --tokenizer (tokenizer.json), what the model writes after each.
 # Given a --tokenizer, model.calib.txt comes first: passages of the corpus, which llm_reborn reads next to model.bin to
 # calibrate the checkpoint on the stick (the passages are in the corpus: they stay as private as it is).
-import argparse, json, math, pathlib, struct, sys, time
+import argparse, json, math, pathlib, shutil, struct, sys, time
 import numpy as np
 import torch
 from torch import nn
@@ -170,6 +170,7 @@ if __name__ == "__main__":
   ap.add_argument("--wd", type=float, default=0.1); ap.add_argument("--seed", type=int, default=0)
   ap.add_argument("--threads", type=int, default=32); ap.add_argument("--bf16", type=int, default=1, help="mixed precision: 1.7 times faster on a CPU that has it")
   ap.add_argument("--save-every", type=int, default=250); ap.add_argument("--val-every", type=int, default=50)
+  ap.add_argument("--garde-derniers", type=int, default=0, metavar="N", help="keep the last N checkpoints as dernier_<step>.bin, to average them (train\\average_models.py)")
   ap.add_argument("--val-seqs", type=int, default=64)
   ap.add_argument("--prompts", type=pathlib.Path, default=None, help="a file with one prompt a line: sampled at every save")
   ap.add_argument("--tokenizer", type=pathlib.Path, default=None, help="tokenizer.json, for the samples and the calibration passages")
@@ -223,6 +224,11 @@ if __name__ == "__main__":
   def sauver():
     torch.save(dict(model=model.state_dict(), optimizer=opt.state_dict(), step=pas, tokens=faits, total=total, rng=rng.bit_generator.state, cfg=model.cfg), a.out / "ckpt.pt")
     ecrire_bin(a.out / "model.bin", model)
+    if a.garde_derniers > 0:                            # de quoi faire une moyenne (train\average_models.py)
+      garder = a.out / f"dernier_{pas:05d}.bin"
+      shutil.copyfile(a.out / "model.bin", garder)
+      anciens = sorted(a.out.glob("dernier_*.bin"))[:-a.garde_derniers]
+      for ancien in anciens: ancien.unlink()
     if prompts:
       with (a.out / "samples.txt").open("a", encoding="utf-8") as f:
         f.write(f"=== step {pas}, {faits / 1e6:.1f} M tokens\n")
