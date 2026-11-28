@@ -23,9 +23,9 @@ CALIB = ("Once upon a time there was a little girl named Lily. She loved to play
 END = 1                                               # llama2.c's BOS token ends a story
 
 
-def model_path(model:str) -> pathlib.Path:
+def model_path(model:str|pathlib.Path) -> pathlib.Path:
   """a name of KNOWN, a file name in tinycoral/models, or a path"""
-  p = MODELS / KNOWN[model.lower()][0] if model.lower() in KNOWN else pathlib.Path(model)
+  p = MODELS / KNOWN[model.lower()][0] if isinstance(model, str) and model.lower() in KNOWN else pathlib.Path(model)
   if not p.is_file(): p = MODELS / model
   if not p.is_file(): raise FileNotFoundError(f"no checkpoint for {model!r}: looked next to this file, in {MODELS}, and among {sorted(KNOWN)}")
   return p
@@ -78,7 +78,8 @@ def layer_bytes(cfg:dict, w:dict) -> int:
                                                                                  "attention.wo.weight", "feed_forward.w1.weight", "feed_forward.w2.weight", "feed_forward.w3.weight"))
 
 class Tokenizer:
-  """llama2.c's tokenizer.bin"""
+  """llama2.c's tokenizer.bin. encode() is run.c's algorithm: it gave the same tokens as the Llama-2 tokenizer of
+  Hugging Face on 154 texts of English and French (54 530 tokens)"""
   def __init__(self, path:pathlib.Path, vocab_size:int):
     raw, off = path.read_bytes(), 4
     self.vocab, self.scores = [], []
@@ -86,10 +87,13 @@ class Tokenizer:
       score, n = struct.unpack_from("fi", raw, off); off += 8
       self.vocab.append(raw[off:off + n]); self.scores.append(score); off += n
     self.lookup = {t: i for i, t in enumerate(self.vocab)}
+    self.en_attente = b""                                           # bytes of a character that comes in byte tokens
   def encode(self, text:str) -> list[int]:
     toks = [self.lookup[b" "]] if text else []                       # llama2.c prepends a dummy space
-    for ch in text.encode():
-      toks.append(self.lookup[bytes([ch])] if bytes([ch]) in self.lookup else self.lookup[f"<0x{ch:02X}>".encode()])
+    for ch in text:
+      b = ch.encode("utf-8")                                        # a character when the vocabulary has it: "é" is one token
+      if b in self.lookup: toks.append(self.lookup[b])
+      else: toks += [self.lookup[f"<0x{x:02X}>".encode()] for x in b]  # otherwise its bytes
     while True:                                                    # greedy merges by score
       best = max(((self.scores[j], i, j) for i in range(len(toks) - 1) if (j := self.lookup.get(self.vocab[toks[i]] + self.vocab[toks[i + 1]])) is not None), default=None)
       if best is None: break
@@ -98,8 +102,13 @@ class Tokenizer:
   def decode(self, prev:int, tok:int) -> str:
     piece = self.vocab[tok]
     if prev == END and piece.startswith(b" "): piece = piece[1:]
-    if piece.startswith(b"<0x") and piece.endswith(b">") and len(piece) == 6: piece = bytes([int(piece[3:5], 16)])
-    return piece.decode(errors="replace")
+    if len(piece) == 6 and piece.startswith(b"<0x") and piece.endswith(b">"):   # a byte: nothing to show until the character is whole
+      self.en_attente += bytes([int(piece[3:5], 16)])
+      try: texte, self.en_attente = self.en_attente.decode(), b""
+      except UnicodeDecodeError: return ""
+      return texte
+    texte = self.en_attente.decode(errors="replace") + piece.decode(errors="replace"); self.en_attente = b""
+    return texte
 
 
 # *** the model in tinygrad, quantized for the stick ***
@@ -146,9 +155,10 @@ def calibrate(path:pathlib.Path, cfg:dict, w:dict, tok:Tokenizer, text:str=CALIB
   st, calib = time.perf_counter(), build(cfg, w, RangeLinear)
   cout = RangeLinear(cfg["dim"], cfg["vocab_size"]); cout.weight = calib.output.weight; calib.output = cout
   for part in text.split("|"):
+    toks = tok.encode(part)[:96]
     for l in calib.layers:
       if hasattr(l.attention, "cache_kv"): l.attention.cache_kv = Tensor.zeros_like(l.attention.cache_kv).contiguous().realize()
-    for pos, t in enumerate(tok.encode(part)[:96]): calib(Tensor([[t]]), pos, float("nan"), 0, 0.8, 0.0, 0.0)
+    calib(Tensor([toks]), 0, float("nan"), 0, 0.8, 0.0, 0.0)   # the whole passage in one pass: the same activations as a token at a time
   r = {"output": cout}
   for l, cl in enumerate(calib.layers):
     r.update({f"{l}.wqkv": cl.attention.wqkv, f"{l}.wo": cl.attention.wo, f"{l}.w1": cl.feed_forward.w1, f"{l}.w3": cl.feed_forward.w3, f"{l}.w2": cl.feed_forward.w2})
@@ -219,13 +229,17 @@ class TinyLM:
   """a llama2.c checkpoint on the stick. path: "chip" (the whole model in one program per token, one prompt at a time, only for
   CHIP_SHAPE), "fused", "matmuls", or "auto": chip for one prompt when the checkpoint has its shape, fused otherwise (matmuls
   when the layers are too heavy for the chip). One per process"""
-  def __init__(self, model:str="tinystories15m", tokenizer:str|None=None, clock:str="max", path:str="auto", argmax_from:int=64, ranges:dict|None=None):
-    """ranges: calibration ranges to use instead of this checkpoint's own (bench/llm_vs_upstream.py compares with tinycoral's)"""
+  def __init__(self, model:str="tinystories15m", tokenizer:str|None=None, clock:str="max", path:str="auto", argmax_from:int=64, ranges:dict|None=None,
+               calib_text:str=CALIB, name:str|None=None):
+    """ranges: calibration ranges to use instead of this checkpoint's own (bench/llm_vs_upstream.py compares with tinycoral's).
+    calib_text: what the float model is run on to find them, in the checkpoint's language and domain (a few passages
+    separated by |); name: what to call the model (its server id), the file name by default"""
     self.path_file = model_path(model)
-    self.tok_file = model_path(tokenizer) if tokenizer else MODELS / KNOWN.get(model.lower(), ("", "tokenizer.bin"))[1]
+    self.tok_file = model_path(tokenizer) if tokenizer else MODELS / KNOWN.get(model.lower() if isinstance(model, str) else "", ("", "tokenizer.bin"))[1]
     self.cfg, self.w = load_checkpoint(self.path_file)
     self.tok = Tokenizer(self.tok_file, self.cfg["vocab_size"])
-    self.name, self.argmax_from, self.lock, self.ranges = self.path_file.stem, argmax_from, threading.Lock(), ranges
+    self.name, self.argmax_from, self.lock, self.ranges = name or self.path_file.stem, argmax_from, threading.Lock(), ranges
+    self.calib_text = calib_text
     use_stick(clock)
     self.clock, self.fits = clock, layer_bytes(self.cfg, self.w) <= ON_CHIP
     self.chip, self._batches, self.last = None, {}, {}
@@ -263,7 +277,7 @@ class TinyLM:
       from tinygrad import nn, TinyJit
       ids = self.path != "matmuls" and B >= self.argmax_from
       m = build(self.cfg, self.w, nn.Linear, jit=False)
-      quantize(m, self.cfg, self.w, self.ranges or calibrate(self.path_file, self.cfg, self.w, self.tok), "fused" if self.path == "auto" else self.path, ids)
+      quantize(m, self.cfg, self.w, self.ranges or calibrate(self.path_file, self.cfg, self.w, self.tok, self.calib_text), "fused" if self.path == "auto" else self.path, ids)
       self._batches[B] = (TinyJit(lambda t, pos: m.forward(t, pos, float("nan"), 0, 0.8, 0.0, 0.0).realize()), ids)
     return self._batches[B]
 

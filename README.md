@@ -233,7 +233,8 @@ Trois leçons. `bench\catalog.py` refuse désormais ces modèles sans y toucher,
 | `llm_reborn.py` | `TinyLM` : un point de contrôle llama2.c sur la clé, seul ou par lots |
 | `get_models.py` | rapporter TinyStories et son vocabulaire |
 | `examples\chat.py`, `examples\llm_server.py` | écrire une histoire avec le modèle ; l'API au format OpenAI |
-| `docs\llm.md` | le modèle de langage : mise en route, chemins, limites, vérifications |
+| `docs\llm.md` | le modèle de langage : mise en route, chemins, limites, vérifications, et comment en entraîner un |
+| `train\build_tokens.py`, `train\train_model.py`, `train\check_model.py` | entraîner, sans GPU, un modèle de la forme du 15M sur votre propre corpus de texte et l'exporter pour la clé |
 | `patches\tinycoral-windows.patch` | le portage Windows de tinycoral (5 fichiers, +286 / −14), applicable tel quel sur un clone neuf, version 6079494 |
 | `bench\anatomy.py` | ce qu'un modèle compilé demande à la clé, et ses opérations, sans la toucher |
 | `bench\catalog.py` | chronométrer un dossier de modèles compilés sur la clé |

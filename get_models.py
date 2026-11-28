@@ -15,8 +15,10 @@ FILES = {
   "tok512.bin": ("https://huggingface.co/karpathy/tinyllamas/resolve/main/stories260K/tok512.bin", 6227),
   # llama2.c's tokenizer: the Hugging Face copy of the llama2.c repository refuses anonymous downloads, GitHub's does not
   TOKENIZER: ("https://raw.githubusercontent.com/karpathy/llama2.c/master/tokenizer.bin", 433869),
+  # the same vocabulary in the form a fast tokenizer reads (train\build_tokens.py, train\train_model.py): a public mirror of Llama-2's
+  "llama2-tokenizer.json": ("https://huggingface.co/NousResearch/Llama-2-7b-hf/resolve/main/tokenizer.json", 1842764),
 }
-MODELS_WANT = {"tinystories15m": ("stories15M.bin", TOKENIZER), "tinystories260k": ("stories260K.bin", "tok512.bin"), "tinystories42m": ("stories42M.bin", TOKENIZER)}
+MODELS_WANT = {"tinystories15m": ("stories15M.bin", TOKENIZER, "llama2-tokenizer.json"), "tinystories260k": ("stories260K.bin", "tok512.bin"), "tinystories42m": ("stories42M.bin", TOKENIZER)}
 
 def fetch(name:str) -> bool:
   """one file, whole: False when what came is not the expected size. Nothing partial is kept"""

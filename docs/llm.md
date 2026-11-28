@@ -105,7 +105,33 @@ Un point de contrôle au format llama2.c, c'est-à-dire sorti de `export_meta_ll
 | au-delà | 25 Mo pour le 42M : 8,5 mots/s seul, 135 pour 32 en parallèle. Le passage par le câble est payé une fois par pas, pour toutes les lignes |
 | les suivants de karpathy (110M) | non essayés |
 
-Amener son propre modèle (un domaine, une autre langue) : l'entraîner aux dimensions du 15M avec llama2.c, de préférence, pour avoir les trois chemins. Le vocabulaire de 32 000 mots et son classifieur restent sur le processeur ; ils ne comptent pas dans la limite.
+Le vocabulaire de 32 000 mots et son classifieur restent sur le processeur ; ils ne comptent pas dans la limite.
+
+## Entraîner votre propre modèle
+
+Un modèle de la forme du 15M (288 dimensions, 768 cachées, 6 couches, 6 têtes, 256 de contexte) a les trois chemins de la clé. Le dossier `train\` en produit un depuis un corpus de texte, sans GPU : il a servi à en entraîner un sur un corpus privé, dans une autre langue que l'anglais.
+
+1. **Le vocabulaire.** `get_models.py` rapporte `llama2-tokenizer.json` en plus de `tokenizer.bin` : même vocabulaire, sous la forme qu'un tokeniseur rapide lit. Les deux donnent les mêmes jetons, vérifié sur 154 textes.
+2. **Le corpus.** Chaque document devient une unité qui commence par son marqueur de début, et que le modèle apprend à terminer de la même façon : sur la clé, il s'arrête alors de lui-même. Des documents de 250 jetons au plus, plus courts que le contexte.
+
+   ```
+   .venv\Scripts\python train\build_tokens.py --tokenizer tinycoral\models\llama2-tokenizer.json --train corpus.txt --val validation.txt --out donnees
+   ```
+
+   Un fichier texte met un document par paragraphe, à blanc entre eux ; un fichier `.jsonl`, un document par ligne dans son champ `text`.
+3. **Partir de TinyStories-15M.** Il sait déjà lire. L'adapter à une langue ou à un domaine demande beaucoup moins de jetons que des poids au hasard.
+4. **Entraîner.**
+
+   ```
+   .venv\Scripts\python train\train_model.py --data donnees --out mon-modele --init tinycoral\models\stories15M.bin --tokens 100e6 --prompts sujets.txt --tokenizer tinycoral\models\llama2-tokenizer.json
+   ```
+
+   Environ 6 000 jetons par seconde sur un processeur de 16 cœurs, en précision mixte : 100 millions de jetons font quatre heures et demie. Le dossier de l'entraînement reçoit `model.bin` (au format llama2.c), `ckpt.pt` (pour reprendre avec `--resume`), la perte (`log.txt`, `val.tsv`) et, pour chaque ligne de `sujets.txt`, ce que le modèle écrit après (`samples.txt`).
+5. **Sur la clé.** `TinyLM("mon-modele\model.bin", calib_text=...)`, avec pour `calib_text` quelques passages du corpus, séparés par `|` : c'est sur eux que le modèle flottant est mesuré pour la quantification.
+
+`train\check_model.py` vérifie que le modèle de l'entraîneur et son export sont justes : mêmes logits que tinygrad sur les poids de TinyStories-15M.
+
+Deux limites à connaître. Le modèle de 15M paramètres reste petit : il produit la tournure du corpus, avec des répétitions et des fautes. Et la quantification en 8 bits de la clé écarte son texte de celui du modèle flottant quand le modèle hésite entre plusieurs mots, ce qui arrive souvent au début de l'entraînement.
 
 ## Vérifications faites
 
