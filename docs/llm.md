@@ -136,7 +136,7 @@ Un modèle de la forme du 15M (288 dimensions, 768 cachées, 6 couches, 6 têtes
 
    Sur ces passages, le processeur fait tourner le modèle flottant pour savoir entre quelles bornes ranger chaque résultat en 8 bits : ils doivent donc être écrits dans la langue et le domaine du modèle. Un autre fichier se donne avec `--calib passages.txt` (des passages séparés par des lignes vides). Seul le chemin par lots en a besoin : pour un prompt seul, la quantification ne dépend que des poids.
 
-`train\check_model.py` vérifie que le modèle de l'entraîneur et son export sont justes : mêmes logits que tinygrad sur les poids de TinyStories-15M.
+`train\check_model.py` vérifie que le modèle de l'entraîneur et son export sont justes : mêmes logits que tinygrad sur les poids de TinyStories-15M, et mêmes logits depuis le `.pt` de llama2.c quand il en trouve un. Il vérifie aussi, sans la clé, que le fichier de calibration est lu comme il faut et que l'entraîneur l'écrit comme il faut.
 
 Deux limites à connaître. Le modèle de 15M paramètres reste petit : il produit la tournure du corpus, avec des répétitions et des fautes. Et la quantification en 8 bits de la clé écarte son texte de celui du modèle flottant quand le modèle hésite entre plusieurs mots, ce qui arrive souvent au début de l'entraînement.
 

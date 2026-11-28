@@ -41,14 +41,41 @@ if __name__ == "__main__":
     autre = neuf()
     tm.lire_bin(out, autre)
     check("written, read again: the same logits", float(np.abs(dernieres(modele, toks) - dernieres(autre, toks)).max()) == 0.0)
-  pt = HERE.parent / "fr-model" / "models" / "stories15M.pt"
-  if pt.exists():
+  pt = next((p for p in (HERE / "stories15M.pt", HERE.parent / "stories15M.pt", HERE.parent / "models" / "stories15M.pt", HERE / "tinycoral" / "models" / "stories15M.pt") if p.is_file()), None)
+  if pt:
     ckpt = torch.load(pt, map_location="cpu", weights_only=True)
     etat = ckpt["model"] if isinstance(ckpt, dict) and "model" in ckpt else ckpt
     depuis_pt = neuf()
     manquantes, _ = depuis_pt.load_state_dict(etat, strict=False)
     ecart = float(np.abs(dernieres(depuis_pt, toks) - dernieres(modele, toks)).max())
-    check("llama2.c's .pt checkpoint loads into the model: the same logits as the .bin", not [k for k in manquantes if k != "head.weight"] and ecart < 0.05, f"largest gap {ecart:.4f}")
-  else: print("INFO  no stories15M.pt here: the .pt path not tried")
+    check("llama2.c's .pt checkpoint loads into the model: the same logits as the .bin", not [k for k in manquantes if k != "head.weight"] and ecart < 0.05, f"largest gap {ecart:.4f} ({pt})")
+  else: print("INFO  no stories15M.pt next to the repository or in tinycoral\\models: the .pt path not tried")
+  # the calibration text: what the stick's batch paths are set with for a checkpoint of one's own (no stick needed here)
+  with tempfile.TemporaryDirectory() as d:
+    d = pathlib.Path(d); mck = d / "model.bin"; mck.write_bytes(b"x")
+    check("no file next to the checkpoint: tinycoral's TinyStories text, as it is", lr.calib_text_for(mck) is lr.CALIB)
+    f = d / "passages.txt"; f.write_text("First passage.\n\nSecond, on\ntwo lines.\n\n\n|Third.\n", encoding="utf-8")
+    lu = lr.calib_text_for(mck, f)
+    check("a file of passages: blank lines or | between them, a new line kept inside one", lu == "First passage.|Second, on\ntwo lines.|Third.", repr(lu))
+    (d / "model.calib.txt").write_text("Next to the weights.", encoding="utf-8-sig")
+    check("the file next to the checkpoint is read when nothing is given, its BOM dropped", lr.calib_text_for(mck) == "Next to the weights.")
+    check("the file given wins over the one next to the checkpoint", lr.calib_text_for(mck, f).startswith("First"))
+    (d / "vide.calib.txt").write_text(" \n\n", encoding="utf-8")
+    try: lr.calib_text_for(d / "vide.bin"); check("a file without a passage is refused", False)
+    except ValueError: check("a file without a passage is refused", True)
+    tjs = HERE / "tinycoral" / "models" / "llama2-tokenizer.json"
+    if tjs.exists():
+      from tokenizers import Tokenizer
+      ht = Tokenizer.from_file(str(tjs))
+      long1, court, long2 = " ".join(["The sun was warm and the sky was blue."] * 8), "Tom had a red ball.", " ".join(["The little dog ran to the gate and barked twice."] * 8)
+      jetons = np.concatenate([[1] + ht.encode(t, add_special_tokens=False).ids for t in (long1, court, long2)]).astype(np.uint16)
+      sortie = d / "entraine" / "model.calib.txt"; sortie.parent.mkdir()
+      passages = tm.ecrire_calib(sortie, jetons, ht, 2, 0)
+      check("the trainer draws its passages among the documents of 64 tokens or more, in their text",
+            sorted(passages) == sorted([long1, long2]), f"{len(passages)} passages of {min(map(len, passages))} characters or more")
+      check("what the trainer wrote is read back as it is, next to model.bin",
+            passages == tm.ecrire_calib(sortie, jetons, ht, 2, 0) and sortie.read_text(encoding="utf-8") == "\n\n".join(passages) + "\n"
+            and lr.calib_text_for(d / "entraine" / "model.bin") == "|".join(passages))
+    else: print("INFO  no llama2-tokenizer.json: the trainer's calibration file not tried")
   print("ALL PASS" if ok else "FAILURES", flush=True)
   sys.exit(0 if ok else 1)
