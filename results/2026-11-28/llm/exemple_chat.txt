@@ -1,0 +1,22 @@
+parameters cached on the chip: 6.42 MB in 0.03 s
+# stories15M, auto path, max clock, ready in 7.9 s; 256 tokens of context at most
+Once upon a time, there was a little dragon who was afraid of the dark. He was always scared of the dark and would hide behind his friends. One day, a kind fairy came to visit the dragon. She told him that she would help him feel brave and not be scared. The dragon felt happy and thanked the fairy.
+The next
+  [60 tokens in 0.29 s: 304 tok/s, auto path, cut by the token limit]
+
+parameters cached on the chip: 6.42 MB in 0.04 s
+# stories15M, auto path, max clock, ready in 7.7 s; 256 tokens of context at most
+# type the beginning of a story (an empty line leaves), + goes on with the last one, /t TEMPERATURE, /s TOKENS
+> Once upon a time, there was a tiny boat. The boat was very small, but it wanted to go on an adventure. So, it sailed to a faraway land. The boat was
+  [30 tokens in 0.17 s: 310 tok/s, auto path, cut by the token limit]
+
+>  The boat was very small, but it wanted to go on an adventure. So, it sailed to a faraway land. The boat was very big and had lots of people on it. 
+The boat sailed for a long time and then it stopped. It was very quiet in
+  [30 tokens in 0.20 s: 299 tok/s, auto path, cut by the token limit]
+
+> # temperature 0.8
+> Once upon a time, a frog named Max loved to jump. Max was very good at jumping. He would jump over rocks and swam in the pond all day. One day,
+  [30 tokens in 0.14 s: 270 tok/s, auto path, cut by the token limit]
+
+> # at most 12 tokens
+> 

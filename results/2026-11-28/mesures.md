@@ -110,6 +110,10 @@ Serveur d'API (`verification_serveur.txt`) : 21 vérifications, avec le client P
 
 Sans la clé, `MOCKCORAL=1` : le modèle théorique de la puce sur le processeur, 36 mots/s, même début d'histoire.
 
+Premier usage sur une installation neuve (`premier_usage.txt`, tous les fichiers de calibration et de programmes mis de côté, deux fois) : 89 puis 91 s jusqu'à la première histoire (calibration de la puce 33 à 34 s, programmes 48 à 49 s) ; 86 puis 87 s de plus jusqu'au premier lot (calibration des blocs fusionnés 81 à 82 s, compilation) ; le texte habituel les deux fois.
+
+Une session du chat (`exemple_chat.txt`) : une histoire seule, puis « + » qui prolonge, « /t 0.8 », « /s 12 ».
+
 ## Démarrage
 
 Firmware `apex_latest_single_ep.bin` envoyé par `boot_coral.py` au chargeur : 10 783 octets en 44 blocs de 256, 0,03 s, relecture identique (trois fois dans la journée).

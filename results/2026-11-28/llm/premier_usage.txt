@@ -1,0 +1,7 @@
+calibration on 8 float stories: 33.4 s (cached in calib_chip_632002aa26da.json)
+256 programs (P = 1..256) generated in 48.0 s (kept in chip_programs_891284a55194.pickle)
+parameters cached on the chip: 6.42 MB in 0.04 s
+calibration of stories15M.bin on 187 characters, in float on the PC: 81 s (kept in calib_reborn_72cbc8cec83d.json)
+first use on a fresh install: 89 s to the first story (the chip's calibration and its programs), the usual text: True
+first batch: 86 s more (the fused blocks' calibration and compile), 4 stories: True
+second use: the usual text again: True
