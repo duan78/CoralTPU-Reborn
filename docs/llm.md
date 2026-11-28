@@ -30,7 +30,7 @@ setup.cmd                                      installe tout et récupère TinyS
 .venv\Scripts\python boot_coral.py --elevated   démarre la clé (voir le README)
 ```
 
-La première utilisation prépare deux choses sur le processeur, une fois, gardées dans `tinycoral\models` : la calibration des plages de quantification (80 s pour les lots, 35 s pour la puce) et les 256 programmes de la puce (46 s). Ensuite le modèle est prêt en 7 s.
+La première utilisation prépare des choses sur le processeur, une fois, gardées dans `tinycoral\models`. La première histoire demande 91 s (la calibration de la puce, 34 s, et ses 256 programmes, 49 s) ; le premier lot d'histoires, 87 s de plus (la calibration des blocs fusionnés). Ensuite le modèle est prêt en 7 s.
 
 Les deux autres modèles, facultatifs : `.venv\Scripts\python get_models.py --all` (1 Mo et 167 Mo à télécharger).
 
