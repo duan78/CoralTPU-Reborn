@@ -101,9 +101,10 @@ Les modèles sont ceux de Google, dans `tinycoral\ref\edgetpu\test_data`, rapatr
 ```
 .venv\Scripts\python examples\chat.py "Once upon a time, there was a dragon"     écrit la suite, mot par mot
 .venv\Scripts\python examples\llm_server.py                                      API au format OpenAI sur http://127.0.0.1:8462/v1
+.venv\Scripts\python examples\chat.py --model mon-modele\model.bin               un modèle entraîné sur votre corpus (docs\llm.md)
 ```
 
-`llm_reborn.py` est la bibliothèque derrière : un objet, `TinyLM`, qui génère une histoire, en flux, ou des dizaines en parallèle, et lit d'autres points de contrôle llama2.c (260K, 42M, ou les vôtres). Tout est dans [docs\llm.md](docs/llm.md) : les trois chemins d'exécution, ce que la clé peut tenir, les vérifications.
+`llm_reborn.py` est la bibliothèque derrière : un objet, `TinyLM`, qui génère une histoire, en flux, ou des dizaines en parallèle, et lit d'autres points de contrôle llama2.c (260K, 42M, ou les vôtres, avec à côté d'eux le fichier des passages qui règlent leur quantification). Tout est dans [docs\llm.md](docs/llm.md) : les trois chemins d'exécution, ce que la clé peut tenir, les vérifications, et comment en entraîner un.
 
 ## Résultats
 
