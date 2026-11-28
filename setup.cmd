@@ -14,7 +14,9 @@ call ".venv\Scripts\activate.bat"
 if exist "tinycoral\.git" goto tinygrad
 echo [2/7] clonage de tinycoral, puis application du portage Windows
 git clone https://github.com/FrederikRogalski/tinycoral tinycoral || exit /b 1
-git -C tinycoral apply --whitespace=nowarn "..\patches\tinycoral-windows.patch" || exit /b 1
+if exist "tinycoral\coral\usbwin.py" goto patch_deja_la
+git -C tinycoral apply --whitespace=nowarn "..\patches\tinycoral-windows.patch" || goto patch_refuse
+:patch_deja_la
 
 :tinygrad
 if exist "tinycoral\tinygrad-src\tinygrad\__init__.py" goto refs
@@ -49,4 +51,9 @@ exit /b 0
 
 :echec
 popd
+exit /b 1
+
+:patch_refuse
+echo    Le portage Windows ne s'applique pas sur cette version de tinycoral : il a change de forme depuis son ecriture.
+echo    Voir patches\tinycoral-windows.patch et https://github.com/FrederikRogalski/tinycoral/pull/2 .
 exit /b 1
