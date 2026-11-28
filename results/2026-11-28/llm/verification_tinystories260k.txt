@@ -1,10 +1,12 @@
-stories260K: {'dim': 64, 'hidden_dim': 172, 'n_layers': 5, 'n_heads': 8, 'n_kv_heads': 4, 'vocab_size': 512, 'max_context': 512}; 0.23 MB of layer weights; path matmuls; ready in 0.2 s
-matmuls, greedy: 72.4 tok/s
+stories260K: {'dim': 64, 'hidden_dim': 172, 'n_layers': 5, 'n_heads': 8, 'n_kv_heads': 4, 'vocab_size': 512, 'max_context': 512}; 0.23 MB of layer weights; path matmuls; ready in 0.1 s
+matmuls, greedy: 70.3 tok/s
   , there was a little girl named Lily. She loved to play outside in the park. One day, she saw a big, red ball. She wanted to play with it, but it was too high.
 Lily's mom said, "Let's go to the park!" They b
 PASS  one prompt: two greedy runs give the same text
-INFO  float reference skipped (--no-float)
-batch of 128: 3319 tok/s together, 38.6 ms per step (7.2 s incl. the build)
+  float model on the PC: , there was a little girl named Lily. She loved to play outside in the park. One day, she saw a big, red ball. She wanted to play with it, but it was too high.
+Lily's mom said, "Lily, let's go to the park.
+PASS  matmuls: the story on the stick begins like the float model's on the PC: 179 identical characters at the start
+batch of 128: 3875 tok/s together, 33.0 ms per step (7.0 s incl. the build)
   Once upon a time, there was a little girl named Lily. She loved to play outside in the garden. One day, she saw a small cloud. She wanted to play with it with her friends in the park.
 Mommy said, "Don't worry, I will play with your smelly-wope." Lucy th
 PASS  batch: every prompt got a non-empty continuation: 144..230 characters
