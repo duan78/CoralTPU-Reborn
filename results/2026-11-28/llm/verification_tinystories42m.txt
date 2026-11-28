@@ -1,0 +1,11 @@
+stories42M: 25.3 MB of layer weights, more than the chip keeps: they cross usb on every step, so one prompt runs about 35 times slower than TinyStories-15M's on the chip (42M: 9 words per second), and a batch pays that once for all its rows
+stories42M: {'dim': 512, 'hidden_dim': 1376, 'n_layers': 8, 'n_heads': 8, 'n_kv_heads': 8, 'vocab_size': 32000, 'max_context': 1024}; 25.30 MB of layer weights; path matmuls; ready in 0.2 s
+matmuls, greedy: 8.7 tok/s
+  , there was a little girl named Lily. She loved to play with her toys and her mommy. One day, Lily's mommy asked her if she wanted to go to the park. Lily said, "Yes, mommy, I want to go!"
+When they got to the park, Lily saw a big slide. She wanted to go on it, but
+PASS  one prompt: two greedy runs give the same text
+  float model on the PC: , there was a little girl named Lily. She loved to play outside in the sunshine. One day, she saw a big, yellow flower in the garden. It was a sunflower! Lily thought it was the most beautiful flower she had ever seen.
+Lily's mom came outside and saw the sunflower too. "Wow, that's a big
+PASS  matmuls: the story on the stick begins like the float model's on the PC: 56 identical characters at the start
+ALL PASS
+exit 0

@@ -18,8 +18,9 @@ Mesuré le 28 novembre 2026 sur une clé et un PC (Windows 11, Ryzen AI, USB 3).
 | Détections du SSD, contre l'opération officielle du runtime TFLite actuel | scores égaux, boîtes à 0,018 de la taille de l'image au plus |
 | Matrices entières générées par tinycoral, 25 formes (jusqu'à 1024 × 4096) | identiques au bit près, 0,3 s |
 | Programmes de référence, convolutions natives, softmax, L2, somme, moyenne | écart nul |
-| TinyStories-15M : toutes les matrices sur la puce | texte cohérent, 52 mots/s par séquence, 1 471 à 256 séquences |
-| TinyStories-15M : **le transformeur entier sur la puce**, un appel par mot | **186 mots/s** |
+| TinyStories-15M : toutes les matrices sur la puce | texte cohérent ; 770 à 880 mots/s cumulés sur 128 histoires en parallèle |
+| TinyStories-15M : **le transformeur entier sur la puce**, un appel par mot | **300 mots/s** (186 sur une histoire de 200 mots) |
+| Un modèle de langage utilisable : bibliothèque, chat dans le terminal, serveur d'API au format OpenAI | vérifié avec le client officiel d'OpenAI ; de 260K à 42M paramètres, en 150 s en continu sans ralentir |
 | En continu | 20 s à 250 MHz et 30 s à 500 MHz sans dérive, sorties identiques du premier au dernier appel |
 
 | Ce qui reste bloqué ou à vérifier | Pourquoi |
@@ -30,7 +31,7 @@ Mesuré le 28 novembre 2026 sur une clé et un PC (Windows 11, Ryzen AI, USB 3).
 | Votre conversion de MobileDet | tourne, mais ses détections sont invérifiables (pas de modèle jumeau) et bizarres sur les images de test, sous l'une comme sous l'autre pile |
 | Modèles en plusieurs programmes (plusieurs opérations Edge TPU avec des opérations de PC entre elles) | le runtime n'enchaîne qu'un programme ; `bench\anatomy.py --list` les signale |
 | Comparaisons avec le compilateur de Google (programmes identiques à l'octet) | exigent Docker et le compilateur x86-64 ; non lancées ici |
-| Tests des couches et de l'attention sur la clé, endurance au-delà d'une minute | non lancés |
+| Tests des couches et de l'attention sur la clé ; endurance au-delà de quelques minutes | non lancés (150 s d'histoires en continu à 500 MHz, sans ralentir) |
 | Un seul processus à la fois sur la clé | deux pilotes sur les mêmes points de terminaison la bloquent |
 
 ## Installer
@@ -43,7 +44,7 @@ cd reborn
 setup.cmd
 ```
 
-Le script crée `.venv`, clone tinycoral et lui applique `patches\tinycoral-windows.patch`, récupère tinygrad au commit exact voulu, clone les deux dépôts de référence (firmware, modèles compilés par Google) et installe le greffon. Chaque étape est sautée si son résultat existe déjà. Validé deux fois depuis rien dans un dossier vide, la seconde avec des tests.
+Le script crée `.venv`, clone tinycoral et lui applique `patches\tinycoral-windows.patch`, récupère tinygrad au commit exact voulu, clone les deux dépôts de référence (firmware, modèles compilés par Google) installe le greffon, et rapporte TinyStories-15M avec son vocabulaire. Chaque étape est sautée si son résultat existe déjà. Validé trois fois depuis rien dans un dossier vide, la troisième avec le modèle de langage téléchargé et générant.
 
 ## Utiliser
 
@@ -94,6 +95,15 @@ La troisième commande lit aussi `results\catalog_google_py39.txt`, les lignes q
 ```
 
 Les modèles sont ceux de Google, dans `tinycoral\ref\edgetpu\test_data`, rapatriés par `setup.cmd`. `coral_reborn.py` est la bibliothèque derrière : `Detector` et `Classifier` exécutent le programme de puce par le runtime de tinycoral, remettent ses sorties en ordre et font en numpy ce que l'interpréteur TFLite faisait autour. `--model` accepte le chemin de tout autre modèle compilé d'un seul programme.
+
+**Un modèle de langage.** TinyStories-15M, que `setup.cmd` rapporte :
+
+```
+.venv\Scripts\python examples\chat.py "Once upon a time, there was a dragon"     écrit la suite, mot par mot
+.venv\Scripts\python examples\llm_server.py                                      API au format OpenAI sur http://127.0.0.1:8462/v1
+```
+
+`llm_reborn.py` est la bibliothèque derrière : un objet, `TinyLM`, qui génère une histoire, en flux, ou des dizaines en parallèle, et lit d'autres points de contrôle llama2.c (260K, 42M, ou les vôtres). Tout est dans [docs\llm.md](docs/llm.md) : les trois chemins d'exécution, ce que la clé peut tenir, les vérifications.
 
 ## Résultats
 
@@ -188,13 +198,22 @@ TinyStories-15M, six couches, chaque matrice en uint8 sur la clé. Décodage de 
 | 128 | 554 | 1 070 | 1 308 |
 | 256 | 620 | **1 471** | 1 815 |
 
-Le transformeur entier en un seul programme par mot, ce que le compilateur de Google ne sait pas produire : **186,1 mots/s** à une séquence (4,33 ms d'appel à la puce, transport USB compris, et 0,82 ms sur le PC), contre 176,7 sur le Mac de l'auteur.
+Le transformeur entier en un seul programme par mot, ce que le compilateur de Google ne sait pas produire : **186 mots/s** sur une histoire de 200 mots (4,33 ms d'appel à la puce, transport USB compris, et 0,82 ms sur le PC), **300** sur 80 mots, contre 176,7 sur le Mac de l'auteur. La mémoire de la conversation revient par USB à chaque mot, d'où l'écart.
 
 Extrait obtenu :
 
 > Once upon a time, there was a little girl named Lily. She loved to play outside and pick flowers. One day, she saw a big, red strawberry in the garden. She wanted to eat it, but her mom told her not to touch it because it might be poison.
 
-À une seule séquence, la clé ne bat pas un processeur récent en flottant : c'est aussi le constat de l'auteur. Son intérêt est dans le traitement en parallèle et sur un petit hôte.
+À une seule séquence, la clé ne bat pas un processeur récent en flottant quand chaque matrice a son programme : c'est aussi le constat de l'auteur. Son intérêt est dans le traitement en parallèle et sur un petit hôte.
+
+D'autres modèles tiennent aussi, avec le même objet :
+
+| Modèle | Poids des couches | Seul | En parallèle |
+|---|---|---|---|
+| TinyStories-260K | 0,23 Mo | 76 mots/s | 3 850 (128) |
+| TinyStories-42M, poids circulant par USB à chaque pas | 25,3 Mo | 8,5 mots/s | 135 (32) |
+
+Qualité du 15M sur la puce : perplexité 2,22, contre 1,94 en flottant ; même mot que le flottant dans 85 % des cas. Le détail et les vérifications sont dans [docs\llm.md](docs/llm.md).
 
 ### Le blocage du 28 novembre
 
@@ -211,6 +230,10 @@ Trois leçons. `bench\catalog.py` refuse désormais ces modèles sans y toucher,
 | `coral_reborn.py` | utiliser un modèle compilé : `Detector`, `Classifier`, remise en ordre des sorties |
 | `examples\detect.py`, `examples\classify.py` | objets et visages sur une image ; ce qu'elle montre |
 | `labels\` | les listes de classes qui vont avec les modèles de Google |
+| `llm_reborn.py` | `TinyLM` : un point de contrôle llama2.c sur la clé, seul ou par lots |
+| `get_models.py` | rapporter TinyStories et son vocabulaire |
+| `examples\chat.py`, `examples\llm_server.py` | écrire une histoire avec le modèle ; l'API au format OpenAI |
+| `docs\llm.md` | le modèle de langage : mise en route, chemins, limites, vérifications |
 | `patches\tinycoral-windows.patch` | le portage Windows de tinycoral (5 fichiers, +286 / −14), applicable tel quel sur un clone neuf, version 6079494 |
 | `bench\anatomy.py` | ce qu'un modèle compilé demande à la clé, et ses opérations, sans la toucher |
 | `bench\catalog.py` | chronométrer un dossier de modèles compilés sur la clé |
@@ -218,6 +241,8 @@ Trois leçons. `bench\catalog.py` refuse désormais ces modèles sans y toucher,
 | `bench\compare.py` | les trois journaux en une table |
 | `bench\endurance.py`, `bench\samesign.py` | un modèle en continu ; comparer des octets de sortie |
 | `bench\ssd_check.py`, `bench\ssd_reference.py` | détections contre l'opération officielle du runtime actuel ; l'ancienne pile sur une image |
+| `bench\llm_check.py`, `bench\llm_vs_upstream.py` | le modèle de langage sur la clé ; ses textes contre ceux de tinycoral |
+| `bench\llm_endurance.py`, `bench\server_check.py` | des minutes d'histoires en continu ; le serveur d'API interrogé, client OpenAI compris |
 | `results\` | les mesures du 28 novembre 2026 |
 
 Le portage, dans `patches\tinycoral-windows.patch` :
@@ -252,7 +277,9 @@ Le firmware reste en RAM : il lui faut une réinitialisation du port USB pour d�
 3. **Détection avec des modèles récents** (YOLO11n, YOLO26n). Un YOLO écrit dans tinygrad demande de garder les activations sur la puce entre une convolution et son activation, sinon elles font l'aller-retour par USB à 55 Mo/s.
 4. **Démarrage automatique** après rebranchement : une tâche planifiée créée une seule fois en administrateur.
 5. **Le chemin « un transfert à la fois »** du runtime : signaler le blocage, comprendre pourquoi `deeplab_cityscapes` décroche.
-6. **Paquet installable**, et proposer le portage en amont.
+6. **La mémoire de la conversation sur la puce** pour le modèle de langage : elle revient par USB à chaque mot, d'où 300 mots/s sur une histoire courte et 186 sur une longue.
+7. **Un modèle en français**, entraîné aux dimensions de TinyStories-15M avec llama2.c, à lire avec `TinyLM`.
+8. **Paquet installable**, et proposer le portage en amont.
 
 ## Licences
 

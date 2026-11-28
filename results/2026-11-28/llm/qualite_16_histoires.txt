@@ -1,0 +1,2 @@
+2890 tokens of 16 float stories: perplexity float 1.943, chip 2.217; the chip's argmax = the float model's 85.4%
+exit 0

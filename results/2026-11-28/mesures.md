@@ -85,6 +85,31 @@ L'ancienne pile (py39, pycoral, pilote 2021) sur `pets.jpg` avec le SSD COCO : p
 
 Images annotées dans `images\` (`bench\ssd_check.py modèle image... --max --draw`).
 
+## Modèle de langage (`llm_reborn.py`, détail dans `docs/llm.md`, journaux dans `llm\`)
+
+Toutes les mesures à 500 MHz.
+
+| Modèle | Chemin | Seul | En parallèle | Contexte |
+|---|---|---|---|---|
+| TinyStories-15M | transformeur entier sur la puce | 303 mots/s sur 80 mots ; 186 sur 200 | — | 256 |
+| TinyStories-15M | blocs fusionnés | 52 | 412 (32), 770 à 884 (128), 1 471 (256, bench de tinycoral) | 256 |
+| TinyStories-260K | une matrice par programme | 76 | 3 850 (128) | 512 |
+| TinyStories-42M | une matrice par programme, 25,3 Mo de poids circulant | 8,5 à 8,7 | 135 (32) | 1 024 |
+
+Qualité du 15M sur la puce (`qualite_16_histoires.txt`) : 2 890 mots de 16 histoires du modèle flottant, perplexité 2,217 (flottant 1,943), même mot choisi dans 85,4 % des cas.
+
+Appels à la puce contre le modèle théorique (`exactitude_bit_a_bit.txt`, 168 appels) : 159 identiques. Les 9 autres partent d'un écart d'un pas de quantification dans un kv de la couche 5 qui se propage ; écart maximal 6 sur 255 à la couche 6, 4 sur 288 octets de la sortie.
+
+Équivalence avec tinycoral (`verification_tinystories15m.txt`, `comparaison_stricte_avec_tinycoral.txt`) : chemin puce, texte identique à celui de `examples/stories_chip.py` sur le même prompt ; chemin par lots, 16 histoires sur 16 identiques à celles de `examples/stories_batch.py` avec les plages de calibration de tinycoral, 13 sur 16 avec la calibration propre au point de contrôle.
+
+Autres modèles (`verification_tinystories260k.txt`, `verification_tinystories42m.txt`, `lot_tinystories42m.txt`) : l'histoire sur la clé commence comme celle du modèle en flottant sur le processeur, 179 caractères identiques pour le 260K, 56 pour le 42M, puis un mot diffère.
+
+Endurance (`endurance_tinystories15m.txt`) : 150 s d'histoires en continu sur la puce, 167 histoires, 29 317 mots, 194 mots/s en moyenne, de 192 à 196 mots/s par tranche de 20 s ; puis deux tours de 128 histoires (647 et 625 mots/s cumulés) ; le texte habituel revient ensuite.
+
+Serveur d'API (`verification_serveur.txt`) : 21 vérifications, avec le client Python officiel d'OpenAI parmi elles. Quatre requêtes simultanées de 25 mots : 528 ms en tout.
+
+Sans la clé, `MOCKCORAL=1` : le modèle théorique de la puce sur le processeur, 36 mots/s, même début d'histoire.
+
 ## Démarrage
 
 Firmware `apex_latest_single_ep.bin` envoyé par `boot_coral.py` au chargeur : 10 783 octets en 44 blocs de 256, 0,03 s, relecture identique (trois fois dans la journée).

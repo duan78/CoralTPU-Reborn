@@ -1,0 +1,137 @@
+# Un modèle de langage sur la clé Coral
+
+La clé fait tourner de très petits modèles de langage, en Python 3.12 sous Windows, sans rien de la pile Google. Le plus utile est **TinyStories-15M** : il écrit des histoires d'enfants en anglais, à 300 mots par seconde quand ses 6 Mo de poids tiennent sur la puce. Il y a un chat dans le terminal, une bibliothèque, et un serveur d'API au format OpenAI.
+
+| Ce que ce n'est pas | Pourquoi |
+|---|---|
+| Un assistant qui répond aux questions | ces modèles (llama2.c, TinyStories) *prolongent* un texte, ils n'ont jamais été entraînés à converser |
+| Un modèle en français | leurs données sont des histoires d'enfants en anglais |
+| Une longue mémoire | 256 mots de contexte pour le 15M, 512 pour le 260K, 1 024 pour le 42M |
+| Un modèle plus gros que 42M | ce qui tient sur la puce va vite ; au-delà, les poids passent par le câble à chaque pas |
+
+## Ce que la clé fait, en chiffres
+
+Mesuré le 28 novembre 2026 sur cette clé et ce PC, à 500 MHz. Mots par seconde : seul, puis plusieurs histoires générées en parallèle.
+
+| Modèle | Poids des couches | Comment il tourne | Seul | En parallèle | Contexte |
+|---|---|---|---|---|---|
+| TinyStories-260K | 0,23 Mo | une matrice par programme | 76 | 3 850 (128) | 512 |
+| **TinyStories-15M** | 5,97 Mo | **tout le transformeur sur la puce** ; blocs fusionnés pour les lots | **300** (80 mots), 186 (200 mots) | 770 à 880 (128), 1 470 (256) | 256 |
+| TinyStories-42M | 25,3 Mo | une matrice par programme, poids circulant par USB à chaque pas | 8,5 | 135 (32) | 1 024 |
+
+- **Qualité du 15M sur la puce** : sur 2 890 mots de 16 histoires, perplexité 2,22, contre 1,94 pour le modèle en flottant ; il choisit le même mot que le flottant dans 85 % des cas.
+- **Contre le processeur** : le 15M en flottant sur un cœur de ce PC fait 62 mots/s seul et 620 pour 256 textes. La clé ne le bat qu'à partir de 8 textes en parallèle, sauf avec le transformeur entier sur la puce (300 mots/s seul, soit 5 fois le processeur).
+- **La chaleur ne ralentit rien** : 150 s d'histoires en continu à 500 MHz, de 192 à 196 mots/s par tranche de 20 s, du premier au dernier mot.
+
+## Mise en route
+
+```
+setup.cmd                                      installe tout et récupère TinyStories-15M avec son vocabulaire
+.venv\Scripts\python boot_coral.py --elevated   démarre la clé (voir le README)
+```
+
+La première utilisation prépare deux choses sur le processeur, une fois, gardées dans `tinycoral\models` : la calibration des plages de quantification (80 s pour les lots, 35 s pour la puce) et les 256 programmes de la puce (46 s). Ensuite le modèle est prêt en 7 s.
+
+Les deux autres modèles, facultatifs : `.venv\Scripts\python get_models.py --all` (1 Mo et 167 Mo à télécharger).
+
+## S'en servir
+
+**Dans le terminal.** On tape le début d'une histoire, le modèle écrit la suite mot par mot :
+
+```
+.venv\Scripts\python examples\chat.py "Once upon a time, there was a dragon"
+.venv\Scripts\python examples\chat.py
+```
+
+```
+> Once upon a time, there was a tiny boat.
+ The boat was very small, but it wanted to go on an adventure. So, it sailed to a faraway land. The boat was very big and had lots of people on it. The boat sailed for a long time and then it stopped. It was very quiet in
+  [30 tokens in 0.20 s: 299 tok/s, auto path, cut by the token limit]
+> +                      va plus loin dans la même histoire
+> /t 0.8                 température : 0 donne toujours la même histoire, 0.8 varie
+> /s 120                 le nombre de mots maximum
+```
+
+**Derrière une API.** Le serveur parle le format d'OpenAI : tout ce qui sait s'adresser à un serveur OpenAI peut utiliser la clé, en lui donnant l'adresse `http://127.0.0.1:8462/v1`.
+
+```
+.venv\Scripts\python examples\llm_server.py --warm 4,16,64
+curl http://127.0.0.1:8462/v1/completions -H "Content-Type: application/json" -d "{\"prompt\": \"Once upon a time\", \"max_tokens\": 60}"
+```
+
+```python
+from openai import OpenAI
+client = OpenAI(base_url="http://127.0.0.1:8462/v1", api_key="none")
+r = client.completions.create(model="tinystories-15m-edge-tpu", prompt="Once upon a time", max_tokens=60)
+print(r.choices[0].text)
+```
+
+- Les routes : `/v1/completions`, `/v1/chat/completions` (le contenu des messages devient le texte à prolonger), `/v1/models`, `/health`.
+- `"stream": true` répond au fil de l'eau, comme OpenAI. Plusieurs prompts dans une requête sont générés ensemble.
+- `"seed"` fixe le tirage. `"temperature": 0` donne toujours la même histoire.
+- Une génération à la fois : les autres requêtes attendent. La première requête d'une taille de lot jamais vue compile ses noyaux (une quinzaine de secondes) : `--warm` le fait au démarrage.
+
+**Depuis Python.**
+
+```python
+from llm_reborn import TinyLM
+lm = TinyLM()                                    # TinyStories-15M, 500 MHz ; un seul par programme
+print(lm.generate("Once upon a time"))           # une histoire
+print(lm.generate("Once upon a time", 60, temperature=0.8, seed=3))
+for piece in lm.stream("Once upon a time", 100): ...        # morceau par morceau
+stories = lm.generate_batch(["Once upon a time"] * 128)     # 128 histoires en parallèle
+lm = TinyLM("tinystories42m")                    # un autre point de contrôle
+```
+
+`TinyLM(…, clock="high")` reste à 250 MHz. Sans la clé, `MOCKCORAL=1` exécute sur le processeur le modèle théorique de la puce, à 36 mots/s : de quoi essayer avant de brancher.
+
+## Les trois chemins
+
+| Chemin | Ce qui se passe | Pour quels modèles |
+|---|---|---|
+| `chip` | les six couches en un seul programme de puce par mot. Le processeur garde l'encodage du mot, la mémoire de la conversation (renvoyée à chaque mot, ce qui ralentit quand l'histoire s'allonge) et le classifieur | TinyStories-15M, et tout modèle de sa forme (288 dimensions, 768 cachées, 6 têtes) |
+| `fused` | trois programmes par couche, les poids des 18 blocs logés dans les 16 tuiles | même forme, couches de moins de 7,4 Mo |
+| `matmuls` | une matrice par programme ; si les poids ne tiennent pas, ils repartent par USB à chaque pas | n'importe quel point de contrôle llama2.c, têtes de mémoire groupées comprises |
+
+`TinyLM` choisit : `chip` seul, `fused` en lot, `matmuls` pour les autres formes. Les deux premiers chemins et le générateur du modèle entier n'ont été écrits que pour la forme du 15M.
+
+## Quels modèles tiennent
+
+Un point de contrôle au format llama2.c, c'est-à-dire sorti de `export_meta_llama_bin.py` de llama2.c, avec son vocabulaire.
+
+| Poids des couches | Résultat |
+|---|---|
+| jusqu'à 7,4 Mo | les poids restent sur la puce : pleine vitesse |
+| au-delà | 25 Mo pour le 42M : 8,5 mots/s seul, 135 pour 32 en parallèle. Le passage par le câble est payé une fois par pas, pour toutes les lignes |
+| les suivants de karpathy (110M) | non essayés |
+
+Amener son propre modèle (un domaine, une autre langue) : l'entraîner aux dimensions du 15M avec llama2.c, de préférence, pour avoir les trois chemins. Le vocabulaire de 32 000 mots et son classifieur restent sur le processeur ; ils ne comptent pas dans la limite.
+
+## Vérifications faites
+
+| Ce qui est vérifié | Comment | Résultat |
+|---|---|---|
+| Le texte du chemin puce est celui du script d'origine de tinycoral | `bench\llm_check.py` | identique, et deux fois de suite, et encore après un passage par lots qui écrase les poids sur la puce |
+| Le chemin par lots est celui de tinycoral | `bench\llm_vs_upstream.py` | 16 histoires sur 16 identiques, avec les plages de calibration de tinycoral |
+| Chaque appel à la puce rend ce que dit le modèle théorique | `python examples\stories_chip.py --check` | 159 appels sur 168 identiques ; les 9 autres partent d'un arrondi de softmax et s'amplifient ensuite |
+| La qualité | `python examples\stories_chip.py --eval 16` | perplexité 2,22 (flottant 1,94), même mot dans 85 % des cas |
+| Le 260K et le 42M, que tinycoral ne connaît pas | `bench\llm_check.py tinystories260k` | l'histoire commence comme celle du modèle en flottant : 179 caractères identiques (260K), 56 (42M), puis un mot diffère |
+| Le serveur | `bench\server_check.py` | 21 vérifications : routes, flux, graines, quatre requêtes à la fois, erreurs 400 et 404, et le client Python officiel d'OpenAI |
+| La durée | `bench\llm_endurance.py` | 167 histoires en 150 s, sans erreur ni ralentissement |
+
+Deux calibrations du même modèle, en flottant, diffèrent au sixième chiffre : quelques poids s'arrondissent autrement, et le décodage glouton bifurque au premier mot qui change. Avec sa propre calibration, 13 histoires sur 16 commencent comme celles de tinycoral ; c'est pour cela que la comparaison stricte se fait avec les plages de tinycoral.
+
+## Pièges trouvés en route
+
+- **tinycoral garde sa calibration sous une clé qui dépend du texte, pas du modèle.** Un second modèle lisait les plages du premier et s'arrêtait à la couche 7. Ici la clé contient le point de contrôle.
+- **tinycoral assemble les poids de l'attention pour une tête de requête par tête de mémoire.** Le 260K en a deux ; l'assemblage général est dans `llm_reborn.py`.
+- **Les blocs fusionnés refusent toute autre forme que 288 et 768.** D'où le chemin `matmuls`.
+- **Sous Windows, les programmes de la puce se construisaient dans une pile de processus**, qui ne marche que depuis un script gardé par `__main__`. Ils se construisent désormais dans le processus courant et se gardent dans un fichier.
+- **tinygrad lit son périphérique par défaut une seule fois, à son import.** Chargé avant que la clé soit désignée, il prenait OpenCL sur ce PC. `llm_reborn` le redésigne.
+- **Le script de tinycoral pour le 42M, en mode pas à pas, fait un quart de mot par seconde.** La même exécution, compilée en un bloc pour ce qui reste sur le processeur, en fait 8,5.
+
+## Pistes
+
+- **La mémoire de la conversation sur la puce.** Aujourd'hui elle revient par USB à chaque mot, jusqu'à 886 Ko au 256ᵉ : c'est ce qui fait passer de 300 à 186 mots/s sur une longue histoire. Le projet tinycoral l'a en tête.
+- **Un modèle en français**, ou sur un autre sujet : entraîner un llama2.c de 288 dimensions, puis `TinyLM(chemin, vocabulaire)`.
+- **De la conversation** : un modèle de cette taille ajusté sur des dialogues.

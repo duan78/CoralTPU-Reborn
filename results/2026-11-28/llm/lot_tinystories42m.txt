@@ -1,0 +1,12 @@
+stories42M: 25.3 MB of layer weights, more than the chip keeps: they cross usb on every step, so one prompt runs about 35 times slower than TinyStories-15M's on the chip (42M: 9 words per second), and a batch pays that once for all its rows
+stories42M: {'dim': 512, 'hidden_dim': 1376, 'n_layers': 8, 'n_heads': 8, 'n_kv_heads': 8, 'vocab_size': 32000, 'max_context': 1024}; 25.30 MB of layer weights; path matmuls; ready in 0.2 s
+matmuls, greedy: 8.5 tok/s
+  , there was a little girl named Lily. She loved to play with her toys and her mommy. One day, Lily's mommy asked her if she wanted to go to the park. Lily said, "Yes, mommy, I want to go!"
+When they got to the park, Lily saw a big slide. She wanted to go on it, but
+PASS  one prompt: two greedy runs give the same text
+INFO  float reference skipped (--no-float)
+batch of 32: 135 tok/s together, 237.1 ms per step (29.2 s incl. the build)
+  Once upon a time, there was a little girl named Lily. One day, she was playing with her toys when her mom asked her to clean her room. Lily didn't want to clean her room because she was scared of the monsters under her bed. 
+Her mom said, "Lily, it's ti
+PASS  batch: every prompt got a non-empty continuation: 264..352 characters
+ALL PASS

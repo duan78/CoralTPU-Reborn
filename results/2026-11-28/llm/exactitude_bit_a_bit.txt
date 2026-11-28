@@ -1,0 +1,10 @@
+240 programs (P = 1..240) generated in 6.4 s, 408 KB of instructions per call on average
+parameters cached on the chip: 6.42 MB in 0.04 s
+--- all 6 layers on the Edge TPU, one call per token
+Once upon a time, in a small village
+[P=5: the device differs from the bit model: x_out 152 bytes, k'|v per layer [0, 0, 0, 0, 47, 371] bytes; saved]
+, there was a little girl named Lily. She had a big, red ball. One day, she saw a boy named Tom. Tom was sad because he lost his toy. Lily wanted to help Tom.
+Lily said, "I can lend you my ball. We can play together." Tom was happy. They played with the ball and had lots of fun. But then, something unexpected happened. The ball went into a big, dark forest. Lily and Tom were scared.
+They tried to find the ball, but they could not. They were lost in the forest. Lily and Tom were sad. They wished they had a friend to help them. But they never found the ball. The forest was not a happy place for them.
+--- bit-exact with the bit model: 159 of 168 calls (differences at P = [5, 9, 15, 20, 22, 50, 69, 147, 160])
+--- 158 tokens, 33.2 tok/s; per token: TPU call (USB included) 3.17 ms (median), host 26.19 ms

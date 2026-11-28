@@ -1,0 +1,28 @@
+parameters cached on the chip: 6.42 MB in 0.04 s
+warm: batch of 4 compiled in 6.7 s
+tinystories-15m-edge-tpu on the stick (auto path, max clock), ready in 13.5 s: http://127.0.0.1:60083/v1
+28/Nov/2026 18:05:10 127.0.0.1 "GET /health HTTP/1.1" 200 -
+28/Nov/2026 18:05:10 127.0.0.1 "GET /v1/models HTTP/1.1" 200 -
+28/Nov/2026 18:05:10 127.0.0.1 "POST /v1/completions HTTP/1.1" 200 -
+28/Nov/2026 18:05:10 127.0.0.1 "POST /v1/completions HTTP/1.1" 200 -
+28/Nov/2026 18:05:11 127.0.0.1 "POST /v1/completions HTTP/1.1" 200 -
+28/Nov/2026 18:05:17 127.0.0.1 "POST /v1/completions HTTP/1.1" 200 -
+28/Nov/2026 18:05:17 127.0.0.1 "POST /v1/chat/completions HTTP/1.1" 200 -
+28/Nov/2026 18:05:17 127.0.0.1 "POST /v1/chat/completions HTTP/1.1" 200 -
+28/Nov/2026 18:05:17 127.0.0.1 "POST /v1/completions HTTP/1.1" 200 -
+28/Nov/2026 18:05:17 127.0.0.1 "POST /v1/chat/completions HTTP/1.1" 200 -
+28/Nov/2026 18:05:17 127.0.0.1 "POST /v1/completions HTTP/1.1" 200 -
+28/Nov/2026 18:05:18 127.0.0.1 "POST /v1/completions HTTP/1.1" 200 -
+28/Nov/2026 18:05:18 127.0.0.1 "POST /v1/completions HTTP/1.1" 200 -
+28/Nov/2026 18:05:19 127.0.0.1 "GET /v1/models HTTP/1.1" 200 -
+28/Nov/2026 18:05:19 127.0.0.1 "POST /v1/completions HTTP/1.1" 200 -
+28/Nov/2026 18:05:19 127.0.0.1 "POST /v1/chat/completions HTTP/1.1" 200 -
+28/Nov/2026 18:05:19 127.0.0.1 "POST /v1/chat/completions HTTP/1.1" 200 -
+28/Nov/2026 18:05:23 127.0.0.1 "POST /v1/completions HTTP/1.1" 200 -
+28/Nov/2026 18:05:23 127.0.0.1 "POST /v1/completions HTTP/1.1" 200 -
+28/Nov/2026 18:05:23 127.0.0.1 "POST /v1/completions HTTP/1.1" 200 -
+28/Nov/2026 18:05:23 127.0.0.1 "POST /v1/completions HTTP/1.1" 200 -
+28/Nov/2026 18:05:23 127.0.0.1 "POST /v1/completions HTTP/1.1" 200 -
+28/Nov/2026 18:05:23 127.0.0.1 "POST /v1/completions HTTP/1.1" 400 -
+28/Nov/2026 18:05:23 127.0.0.1 "POST /v1/nothing HTTP/1.1" 404 -
+28/Nov/2026 18:05:23 127.0.0.1 "POST /v1/completions HTTP/1.1" 200 -

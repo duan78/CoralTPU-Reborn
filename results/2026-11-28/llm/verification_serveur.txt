@@ -1,0 +1,23 @@
+PASS  the server answers /health: {"model": "tinystories-15m-edge-tpu", "path": "auto", "clock": "max", "context": 256}
+PASS  /v1/models names the model: tinystories-15m-edge-tpu
+PASS  /v1/completions, greedy: the text tinycoral gives on this prompt: 189 ms, usage {'prompt_tokens': 5, 'completion_tokens': 40, 'total_tokens': 45}, finish length
+PASS  completions: the answer counts prompt and completion tokens
+PASS  completions with echo: the prompt comes first
+PASS  completions: max_tokens is capped by the context
+PASS  completions with three prompts: three stories, generated together: 5684 ms; usage {'prompt_tokens': 43, 'completion_tokens': 185, 'total_tokens': 228}
+PASS  /v1/chat/completions: an assistant message: ', there was a little girl named Lily. She loved to write stories. One day, she wrote a sto'
+PASS  chat: a missing content is refused, or answered with at least one token: 200
+PASS  streamed completions: the same text, in chunks, then [DONE]: 42 events, first text ', there was a little girl named Lily. Sh', finish length, usage {'prompt_tokens': 5, 'completion_tokens': 40, 'total_tokens': 45}
+PASS  streamed chat: a role first, then the text, then [DONE]: 27 events, text ', there was a little girl named Lily. Sh'
+PASS  sampling: a seed gives the same story, another seed another one: seed 7: ', there was a little girl named Lily. She was a pet who loved to play in the mea'
+      seed 8: ', there was an eagle who was very worried about cheese too. He saw small ways to'
+PASS  openai client: models.list(): ['tinystories-15m-edge-tpu']
+PASS  openai client: completions.create(): ', there was a little girl named Lily. She loved to play outs', usage 5+30
+PASS  openai client: chat.completions.create(): ', there was a little girl named Lily. She loved to play outs'
+PASS  openai client: chat.completions.create(stream=True): ', there was a little girl named Lily. She loved to play outs'
+PASS  openai client: completions.create() with two prompts: usage 46 tokens
+PASS  four requests at once: all answered, one generation at a time: 532 ms together
+PASS  an empty prompt is refused with 400: nothing to continue
+PASS  an unknown route answers 404
+PASS  still the same story after everything
+ALL PASS

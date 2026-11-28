@@ -1,0 +1,18 @@
+tinycoral's stories_batch.py: 16 stories of 16; ['device CORAL, uint8 matmuls on the Edge TPU: batch 16, 43.4 ms per step, 369 tok/s (6.5 s for 800 tokens)']
+parameters cached on the chip: 6.42 MB in 0.04 s
+stories15M: {'dim': 288, 'hidden_dim': 768, 'n_layers': 6, 'n_heads': 6, 'n_kv_heads': 6, 'vocab_size': 32000, 'max_context': 256}; 5.97 MB of layer weights; path auto; ready in 7.5 s
+chip, greedy: 303 tok/s over 80 tokens
+  , there was a little girl named Lily. She loved to play outside and pick flowers. One day, she saw a big, red strawberry in the garden. She wanted to eat it, but her mom told her not to touch it because it might be poison.
+Lily was sad because she really wanted to eat the strawberry. She thought abo
+PASS  chip: two greedy runs give the same text: 293 tok/s the second time
+PASS  chip: a seed gives the same sampled text, another seed another one: 
+  seed 3: , there was a little girl named Lily. She loved to read her favorite novel every night before bed. The book had lots of pictures of different animals and colors. But some
+  seed 4: , in a little house, there lived a girl named Lily. She had a pet bird named Blue. Lily loved Blue very much. One day, Lily saw that Blue had a dull wing. She felt sad fo
+PASS  chip: the text is what tinycoral's own stories_chip.py gave on this prompt: 325 characters against 804
+batch of 128: 831 tok/s together, 154.0 ms per step (22.3 s incl. the build)
+  Once upon a time, there was a little girl named Lily. She had a teddy bear named Teddy. One day, Lily and Teddy went for a walk in the park. They saw a big dog running around. Lily was scared and hugged Teddy tight. 
+But the dog was harmless, and he was
+PASS  batch: every prompt got a non-empty continuation: 268..383 characters
+INFO  batch path with its own calibration: 13 of 16 stories begin as tinycoral's stories_batch.py gives them
+PASS  chip again after the batch (its weights were overwritten on the chip): the same text: 299 tok/s
+ALL PASS
