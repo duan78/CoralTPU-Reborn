@@ -12,3 +12,18 @@ detections/
 # the stick's lock and hung marker (coral/device.py), when a model folder lives in this tree
 .coral.lock
 .coral.hung
+
+# this repository is public: nothing private goes in it. A private project's corpora, checkpoints and generated text
+# live outside the tree, and a local pre-commit hook refuses what looks private (not in the repository: recreate after a clone)
+private/
+finetune/
+corpus/
+runs/
+*.pt
+*.pth
+*.ckpt
+*.safetensors
+*.npz
+*.npy
+*.bin
+*.db
