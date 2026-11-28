@@ -18,7 +18,7 @@ Mesuré le 28 novembre 2026 sur une clé et un PC (Windows 11, Ryzen AI, USB 3).
 | Détections du SSD, contre l'opération officielle du runtime TFLite actuel | scores égaux, boîtes à 0,018 de la taille de l'image au plus |
 | Matrices entières générées par tinycoral, 25 formes (jusqu'à 1024 × 4096) | identiques au bit près, 0,3 s |
 | Programmes de référence, convolutions natives, softmax, L2, somme, moyenne | écart nul |
-| TinyStories-15M : toutes les matrices sur la puce | texte cohérent ; 770 à 880 mots/s cumulés sur 128 histoires en parallèle |
+| TinyStories-15M : toutes les matrices sur la puce | texte cohérent ; de 770 à 885 mots/s cumulés sur 128 histoires en parallèle |
 | TinyStories-15M : **le transformeur entier sur la puce**, un appel par mot | **300 mots/s** (186 sur une histoire de 200 mots) |
 | Un modèle de langage utilisable : bibliothèque, chat dans le terminal, serveur d'API au format OpenAI | vérifié avec le client officiel d'OpenAI ; de 260K à 42M paramètres, en 150 s en continu sans ralentir |
 | En continu | 20 s à 250 MHz et 30 s à 500 MHz sans dérive, sorties identiques du premier au dernier appel |

@@ -16,7 +16,7 @@ Mesuré le 28 novembre 2026 sur cette clé et ce PC, à 500 MHz. Mots par second
 | Modèle | Poids des couches | Comment il tourne | Seul | En parallèle | Contexte |
 |---|---|---|---|---|---|
 | TinyStories-260K | 0,23 Mo | une matrice par programme | 76 | 3 850 (128) | 512 |
-| **TinyStories-15M** | 5,97 Mo | **tout le transformeur sur la puce** ; blocs fusionnés pour les lots | **300** (80 mots), 186 (200 mots) | 770 à 880 (128), 1 470 (256) | 256 |
+| **TinyStories-15M** | 5,97 Mo | **tout le transformeur sur la puce** ; blocs fusionnés pour les lots | **300** (80 mots), 186 (200 mots) | de 770 à 885 (128), 1 470 (256) | 256 |
 | TinyStories-42M | 25,3 Mo | une matrice par programme, poids circulant par USB à chaque pas | 8,5 | 135 (32) | 1 024 |
 
 - **Qualité du 15M sur la puce** : sur 2 890 mots de 16 histoires, perplexité 2,22, contre 1,94 pour le modèle en flottant ; il choisit le même mot que le flottant dans 85 % des cas.
