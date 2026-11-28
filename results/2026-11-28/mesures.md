@@ -68,6 +68,23 @@ Sur les 8 modèles qui ne sont que leur programme de puce, les sorties sont iden
 
 Premier passage de l'après-midi, interrompu par le blocage (`catalog_250MHz.txt` a été réécrit) : `custom_compiled` 4,04 ms en médiane à 250 MHz ; `deeplab_cityscapes` : lecture jamais arrivée ; `deeplabv3_mnv2_pascal` : échec sur la clé déjà bloquée.
 
+## Détection et classification (`coral_reborn.py`)
+
+Le programme de puce rend ses sorties brutes ; `coral_reborn.py` les remet en ordre (rangement par tuiles, vérifié contre le modèle int8 sur processeur : encodages des boîtes à un pas de quantification près, scores à 8 × 10⁻⁵ en moyenne) puis décode en numpy. Arbitre : `TFLite_Detection_PostProcess` du runtime TFLite actuel (`ai-edge-litert`), sur le processeur, avec le modèle sans sa partie puce.
+
+| Modèle | Images | Accord, détections de score ≥ 0,2 |
+|---|---|---|
+| SSD visages (Google) | face.jpg, grace_hopper.bmp, pets.jpg | même liste et même ordre sur les trois ; scores égaux ; boîtes à 0,002 au plus |
+| SSD COCO (Google) | pets.jpg, cat_720p.jpg, bird.bmp, parrot.jpg, owl.jpg, grace_hopper.bmp | identiques sur quatre ; sur les deux autres, une détection tombe d'un côté du seuil de 0,2 ; scores égaux, boîtes à 0,018 au plus sur les détections communes |
+| SSD COCO (copie d'août) | les cinq premières | identiques sur quatre, effet de seuil sur cat_720p.jpg ; 0,004 et 0,018 au plus |
+| MobileDet (copie d'août, int8) | — | pas de modèle jumeau : non vérifié |
+
+Temps à 500 MHz, inference et décodage : SSD COCO de 12,1 à 15,6 ms ; SSD visages de 6,9 à 8,5 ms ; MobileNet v2 en classification de 2,4 à 2,7 ms. Avec le chargement d'une photo : 16 à 21 ms.
+
+L'ancienne pile (py39, pycoral, pilote 2021) sur `pets.jpg` avec le SSD COCO : première boîte 0,0748 / 0,2113 / 0,5789 / 0,4977. L'opération officielle du runtime actuel : 0,0399 / 0,2058 / 0,6934 / 0,5001. Ce projet, sur la clé : 0,040 / 0,206 / 0,693 / 0,500.
+
+Images annotées dans `images\` (`bench\ssd_check.py modèle image... --max --draw`).
+
 ## Démarrage
 
 Firmware `apex_latest_single_ep.bin` envoyé par `boot_coral.py` au chargeur : 10 783 octets en 44 blocs de 256, 0,03 s, relecture identique (trois fois dans la journée).

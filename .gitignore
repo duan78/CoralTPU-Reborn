@@ -6,6 +6,9 @@ tinycoral/
 __pycache__/
 *.pyc
 
+# the pictures examples/detect.py annotates
+detections/
+
 # the stick's lock and hung marker (coral/device.py), when a model folder lives in this tree
 .coral.lock
 .coral.hung

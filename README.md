@@ -14,6 +14,8 @@ Mesuré le 28 novembre 2026 sur une clé et un PC (Windows 11, Ryzen AI, USB 3).
 | Démarrer la clé : firmware envoyé par le nouveau pilote, relu, puis port redémarré | 10 783 octets en 44 blocs, 0,03 s, relecture identique, mode application en 0,8 s |
 | Vos 16 modèles compilés en août, tels quels, en Python 3.12 | tous tournent ; à 500 MHz, 1,6 à 2,2 fois plus vite qu'avec la pile de Google, et 40 fois sur le DeepLab v3 |
 | Les 8 qui ne sont qu'un programme de puce | sorties identiques à l'octet près à celles de la pile de Google |
+| Détection d'objets et classification d'images en Python 3.12, avec les modèles compilés de Google | SSD COCO : 12 à 14 ms par image à 500 MHz, décodage compris ; MobileNet v2 : 2,4 ms |
+| Détections du SSD, contre l'opération officielle du runtime TFLite actuel | scores égaux, boîtes à 0,018 de la taille de l'image au plus |
 | Matrices entières générées par tinycoral, 25 formes (jusqu'à 1024 × 4096) | identiques au bit près, 0,3 s |
 | Programmes de référence, convolutions natives, softmax, L2, somme, moyenne | écart nul |
 | TinyStories-15M : toutes les matrices sur la puce | texte cohérent, 52 mots/s par séquence, 1 471 à 256 séquences |
@@ -24,7 +26,8 @@ Mesuré le 28 novembre 2026 sur une clé et un PC (Windows 11, Ryzen AI, USB 3).
 |---|---|
 | Démarrer la clé après un rebranchement **sans** administrateur | le firmware est en RAM et ne démarre qu'après une réinitialisation du port USB ; le hub de ce PC la refuse aux programmes ordinaires |
 | Modèles plus gros que la puce, aux activations renvoyées au PC | `deeplab_cityscapes` a bloqué la clé ; `bench\catalog.py` les refuse désormais |
-| Les opérations qui entourent le programme de puce dans 8 de vos modèles | le nouveau runtime exécute le programme seul : décodage de détection, de pose, de segmentation restent à écrire pour le PC |
+| Pose (MoveNet) et segmentation (DeepLab v3, EfficientDet) côté PC | fait pour la détection et la classification ; le décodage de la pose et de la segmentation reste à écrire |
+| Votre conversion de MobileDet | tourne, mais ses détections sont invérifiables (pas de modèle jumeau) et bizarres sur les images de test, sous l'une comme sous l'autre pile |
 | Modèles en plusieurs programmes (plusieurs opérations Edge TPU avec des opérations de PC entre elles) | le runtime n'enchaîne qu'un programme ; `bench\anatomy.py --list` les signale |
 | Comparaisons avec le compilateur de Google (programmes identiques à l'octet) | exigent Docker et le compilateur x86-64 ; non lancées ici |
 | Tests des couches et de l'attention sur la clé, endurance au-delà d'une minute | non lancés |
@@ -82,6 +85,16 @@ Avec la clé, chronométré, aux deux fréquences, puis comparé à l'ancienne p
 
 La troisième commande lit aussi `results\catalog_google_py39.txt`, les lignes que donne `py39\python.exe bench\native_py39.py modèle` pour chaque modèle (l'environnement de août). `bench\endurance.py` suit un modèle en continu, `bench\samesign.py` compare les octets de sortie de deux exécutions.
 
+**Reconnaître ce que montre une image.** Depuis la racine du dépôt, la clé en mode application :
+
+```
+.venv\Scripts\python examples\detect.py image.jpg                      objets (COCO), boîtes dessinées dans detections\
+.venv\Scripts\python examples\detect.py photo.jpg --model face        visages
+.venv\Scripts\python examples\classify.py image.jpg                    ImageNet, les 5 meilleures réponses
+```
+
+Les modèles sont ceux de Google, dans `tinycoral\ref\edgetpu\test_data`, rapatriés par `setup.cmd`. `coral_reborn.py` est la bibliothèque derrière : `Detector` et `Classifier` exécutent le programme de puce par le runtime de tinycoral, remettent ses sorties en ordre et font en numpy ce que l'interpréteur TFLite faisait autour. `--model` accepte le chemin de tout autre modèle compilé d'un seul programme.
+
 ## Résultats
 
 ### Contre la pile de Google, même modèle, mêmes octets
@@ -131,6 +144,38 @@ Temps en millisecondes.
 
 Les journaux bruts sont dans `results\2026-11-28\`, le détail par modèle dans `results\2026-11-28\comparaison_modeles.md`.
 
+### Détection et classification, de bout en bout
+
+Le runtime de tinycoral exécute le programme de puce et s'arrête là. Pour en faire quelque chose d'utilisable, `coral_reborn.py` ajoute deux choses :
+
+- **Remettre les sorties en ordre.** Une sortie large (1 917 boîtes, 1 917 × 91 scores) revient de la puce rangée par tuiles : 480 positions dans la première, 479 dans chacune des trois autres, chaque position suivie de ses canaux. Les tables qui décrivent ce rangement sont dans l'exécutable ; vérifiées contre le même modèle int8 exécuté sur le processeur.
+- **Décoder en numpy** ce que l'interpréteur TFLite faisait autour : déquantification, décodage des boîtes à partir des ancres, suppression des non-maxima. Les paramètres (seuils, nombre maximal de détections, échelles) et les ancres sont lus dans le modèle. D'après le code publié de l'opération.
+
+Deux pièges trouvés en route. Un tenseur signé a son point zéro stocké en convention non signée dans l'exécutable (200 pour 72) : les octets se lisent toujours comme non signés. Et ce SSD numérote ses classes comme la liste COCO de TensorFlow (90 emplacements, 10 inutilisés), pas comme le fichier `coco_labels.txt` de 80 noms du dépôt de Google : la bonne liste est dans `labels\coco_ssd.txt`.
+
+**Vérification.** L'arbitre est l'opération `TFLite_Detection_PostProcess` du runtime TFLite actuel, exécutée sur le processeur avec le même modèle privé de sa partie puce. Les deux fichiers ne quantifient pas exactement pareil leurs couches internes, donc on attend un accord à quelques pas près, pas à l'octet.
+
+| Modèle | Images | Détections nettes (score ≥ 0,2) | Scores | Boîtes |
+|---|---|---|---|---|
+| SSD visages (Google) | 3 | même liste, même ordre | égaux | 0,002 au plus |
+| SSD COCO (Google) | 5 | 4 images identiques ; sur la 5ᵉ, une détection tombe d'un côté du seuil | égaux | 0,018 au plus |
+| SSD COCO (votre copie d'août) | 5 | 4 images identiques ; sur la 5ᵉ, même effet de seuil | 0,004 au plus | 0,018 au plus |
+
+**Temps à 500 MHz**, inference, décodage et suppression des non-maxima compris : SSD COCO 12 à 16 ms, SSD visages 7 à 8,5 ms, classification MobileNet v2 2,4 à 2,7 ms. Avec le chargement et le redimensionnement d'une photo : 16 à 21 ms.
+
+| Image | Résultat |
+|---|---|
+| `pets.jpg` | deux chiens, 0,988 et 0,965 |
+| `cat_720p.jpg` | un chat, 0,965 |
+| `bird.bmp`, `parrot.jpg`, `owl.jpg` | un oiseau, 0,977 à 0,980 |
+| `grace_hopper.bmp` | une personne, 0,789 ; une cravate, 0,789 |
+| `face.jpg` (SSD visages) | quatre visages, 0,832 à 0,992 |
+| `cat_720p.jpg` (MobileNet v2) | chat d'Égypte 77,7 % ; `bird.bmp` : mésange 98,4 % ; `parrot.jpg` : ara 99,6 % |
+
+Les images annotées sont dans `results\2026-11-28\images\`. La commande qui reproduit la vérification : `bench\ssd_check.py modèle image...`.
+
+**L'ancienne pile ne donne pas les mêmes boîtes.** Sur `pets.jpg`, le pilote de 2021 répond 0,075 / 0,211 / 0,579 / 0,498 pour le premier chien, là où l'opération officielle du runtime actuel, sur le processeur, répond 0,040 / 0,206 / 0,693 / 0,500, et ce projet pareil. Ce pilote fermé embarquait sa propre implémentation du post-traitement ; sa source n'est pas publiée. Votre conversion de MobileDet n'a pas de modèle jumeau : elle tourne, mais ses détections ne sont pas vérifiées, et elles sont étranges sur ces images sous les deux piles.
+
 ### Un transformeur de langage sur la puce
 
 TinyStories-15M, six couches, chaque matrice en uint8 sur la clé. Décodage de B séquences en parallèle.
@@ -163,12 +208,16 @@ Trois leçons. `bench\catalog.py` refuse désormais ces modèles sans y toucher,
 |---|---|
 | `README.md`, `setup.cmd`, `env.cmd`, `env.sh` | ce document, l'installation, l'environnement de travail |
 | `boot_coral.py` | démarrer la clé : envoi et relecture du firmware, redémarrage du port |
+| `coral_reborn.py` | utiliser un modèle compilé : `Detector`, `Classifier`, remise en ordre des sorties |
+| `examples\detect.py`, `examples\classify.py` | objets et visages sur une image ; ce qu'elle montre |
+| `labels\` | les listes de classes qui vont avec les modèles de Google |
 | `patches\tinycoral-windows.patch` | le portage Windows de tinycoral (5 fichiers, +286 / −14), applicable tel quel sur un clone neuf, version 6079494 |
 | `bench\anatomy.py` | ce qu'un modèle compilé demande à la clé, et ses opérations, sans la toucher |
 | `bench\catalog.py` | chronométrer un dossier de modèles compilés sur la clé |
 | `bench\native_py39.py` | l'ancienne pile, mêmes entrées et mêmes empreintes de sortie |
 | `bench\compare.py` | les trois journaux en une table |
 | `bench\endurance.py`, `bench\samesign.py` | un modèle en continu ; comparer des octets de sortie |
+| `bench\ssd_check.py`, `bench\ssd_reference.py` | détections contre l'opération officielle du runtime actuel ; l'ancienne pile sur une image |
 | `results\` | les mesures du 28 novembre 2026 |
 
 Le portage, dans `patches\tinycoral-windows.patch` :
@@ -198,11 +247,12 @@ Le firmware reste en RAM : il lui faut une réinitialisation du port USB pour d�
 
 ## Suite
 
-1. **Côté PC, les opérations qui entourent la puce** : décodage des détections pour les trois SSD, de la pose pour MoveNet, de la segmentation pour DeepLab v3. C'est ce qui rendra ces modèles utilisables tels quels sur la nouvelle pile.
-2. **Détection avec des modèles récents** (YOLO11n, YOLO26n). Un YOLO écrit dans tinygrad demande de garder les activations sur la puce entre une convolution et son activation, sinon elles font l'aller-retour par USB à 55 Mo/s.
-3. **Démarrage automatique** après rebranchement : une tâche planifiée créée une seule fois en administrateur.
-4. **Le chemin « un transfert à la fois »** du runtime : signaler le blocage, comprendre pourquoi `deeplab_cityscapes` décroche.
-5. **Paquet installable**, et proposer le portage en amont.
+1. **Pose et segmentation côté PC** : décoder MoveNet (27 opérations) et DeepLab v3 (redimensionnements, deux convolutions, argmax) en numpy, comme cela est fait pour les SSD.
+2. **Modèles en plusieurs programmes** : faire enchaîner au runtime les parties de puce, avec les opérations de PC entre elles. C'est le cas des YOLO compilés par Ultralytics.
+3. **Détection avec des modèles récents** (YOLO11n, YOLO26n). Un YOLO écrit dans tinygrad demande de garder les activations sur la puce entre une convolution et son activation, sinon elles font l'aller-retour par USB à 55 Mo/s.
+4. **Démarrage automatique** après rebranchement : une tâche planifiée créée une seule fois en administrateur.
+5. **Le chemin « un transfert à la fois »** du runtime : signaler le blocage, comprendre pourquoi `deeplab_cityscapes` décroche.
+6. **Paquet installable**, et proposer le portage en amont.
 
 ## Licences
 
