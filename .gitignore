@@ -1,0 +1,11 @@
+# created by setup.cmd: the tinycoral checkout (patched by patches/), tinygrad, the reference clones, the models
+tinycoral/
+.venv*/
+
+# python
+__pycache__/
+*.pyc
+
+# the stick's lock and hung marker (coral/device.py), when a model folder lives in this tree
+.coral.lock
+.coral.hung
