@@ -96,7 +96,7 @@ La troisième commande lit aussi `results\catalog_google_py39.txt`, les lignes q
 
 Les modèles sont ceux de Google, dans `tinycoral\ref\edgetpu\test_data`, rapatriés par `setup.cmd`. `coral_reborn.py` est la bibliothèque derrière : `Detector` et `Classifier` exécutent le programme de puce par le runtime de tinycoral, remettent ses sorties en ordre et font en numpy ce que l'interpréteur TFLite faisait autour. `--model` accepte le chemin de tout autre modèle compilé d'un seul programme.
 
-**Un modèle de langage.** TinyStories-15M, que `setup.cmd` rapporte :
+**Un modèle de langage.** Depuis la racine du dépôt, sans besoin de `env.cmd`. TinyStories-15M, que `setup.cmd` rapporte :
 
 ```
 .venv\Scripts\python examples\chat.py "Once upon a time, there was a dragon"     écrit la suite, mot par mot
