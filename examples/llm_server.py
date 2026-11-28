@@ -8,6 +8,8 @@
 # (about 15 s on this PC): --warm does that at start for the sizes given.
 # The model (llama2.c's TinyStories) writes children's stories in English: it continues a text, it does not answer questions,
 # and a chat request becomes the text to continue (the messages' contents, in order, separated by blank lines).
+# A model of yours (docs\llm.md): --model its checkpoint. The passages it is calibrated with are read next to it
+# (model.calib.txt for model.bin) or given: --calib passages.txt. Another vocabulary: --tokenizer.
 import argparse, json, pathlib, sys, threading, time, uuid
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 HERE = pathlib.Path(__file__).resolve().parent.parent
@@ -137,6 +139,8 @@ if __name__ == "__main__":
   ap.add_argument("--port", type=int, default=8462)
   ap.add_argument("--model", default="tinystories15m")
   ap.add_argument("--tokenizer", default=None)
+  ap.add_argument("--calib", type=pathlib.Path, default=None, help="a file with passages of what the model writes, a blank line between two: "
+                   "what it is calibrated with (default: the file next to the checkpoint, model.calib.txt for model.bin)")
   ap.add_argument("--clock", default="max", choices=("high", "max"))
   ap.add_argument("--id", default=None, help="the model name clients ask for (default: from the checkpoint's)")
   ap.add_argument("--warm", default="", help="batch sizes to compile at start, like 4,16,64")
@@ -144,12 +148,13 @@ if __name__ == "__main__":
   for s in (sys.stdout, sys.stderr): s.reconfigure(encoding="utf-8", errors="replace")
   import llm_reborn as lr
   st = time.perf_counter()
-  LM = lr.TinyLM(a.model, a.tokenizer, clock=a.clock)
+  LM = lr.TinyLM(a.model, a.tokenizer, clock=a.clock, calib_text=a.calib)
   MODEL_ID = a.id or LM.name.lower().replace("stories", "tinystories-") + "-edge-tpu"
-  LM.generate("Once upon a time", 4)
+  chaud = "Once upon a time" if LM.calib_text is lr.CALIB else LM.calib_text.split("|")[0][:80]     # in the model's language
+  LM.generate(chaud, 4)
   for b in [int(x) for x in a.warm.split(",") if x.strip()]:
     st1 = time.perf_counter()
-    LM.generate_batch(["Once upon a time"] * b, 2, 0.0)
+    LM.generate_batch([chaud] * b, 2, 0.0)
     print(f"warm: batch of {b} compiled in {time.perf_counter() - st1:.1f} s", flush=True)
   print(f"{MODEL_ID} on the stick ({LM.path} path, {LM.clock} clock), ready in {time.perf_counter() - st:.1f} s: http://127.0.0.1:{a.port}/v1", flush=True)
   ThreadingHTTPServer(("127.0.0.1", a.port), Handler).serve_forever()

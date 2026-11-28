@@ -7,7 +7,7 @@
 # 300 words per second). Beyond that the weights cross usb on every step: TinyStories-42M, 25 MB, runs at 9 words per second for
 # one prompt, and a batch pays the crossing once for all its rows. One TinyLM per process: the stick is one device, and tinycoral's
 # fused blocks live in a global registry.
-import os, sys, json, time, hashlib, pathlib, struct, threading
+import os, sys, json, re, time, hashlib, pathlib, struct, threading
 import numpy as np
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -29,6 +29,19 @@ def model_path(model:str|pathlib.Path) -> pathlib.Path:
   if not p.is_file(): p = MODELS / model
   if not p.is_file(): raise FileNotFoundError(f"no checkpoint for {model!r}: looked next to this file, in {MODELS}, and among {sorted(KNOWN)}")
   return p
+
+def calib_text_for(path:pathlib.Path, calib_text:str|pathlib.Path|None=None) -> str:
+  """what the float model is run on to calibrate `path`: `calib_text` (the passages themselves, or the file holding them), or
+  the file next to the checkpoint named like it (`model.calib.txt` for model.bin: passages in the model's own language, a blank
+  line or a | between two), or tinycoral's TinyStories text. The passages of a file are given back joined by |"""
+  if calib_text is None:
+    c = path.with_name(path.stem + ".calib.txt")
+    if not c.is_file(): return CALIB
+    calib_text = c
+  if not isinstance(calib_text, pathlib.Path): return calib_text
+  parts = [s.strip() for s in re.split(r"\n\s*\n|\|", calib_text.read_text(encoding="utf-8-sig")) if s.strip()]
+  if not parts: raise ValueError(f"{calib_text}: no passage to calibrate with")
+  return "|".join(parts)
 
 def use_stick(clock:str):
   """the stick as tinygrad's device, at `clock`, with a compiler for the kernels that stay on the PC. coral.device reads
@@ -230,16 +243,17 @@ class TinyLM:
   CHIP_SHAPE), "fused", "matmuls", or "auto": chip for one prompt when the checkpoint has its shape, fused otherwise (matmuls
   when the layers are too heavy for the chip). One per process"""
   def __init__(self, model:str="tinystories15m", tokenizer:str|None=None, clock:str="max", path:str="auto", argmax_from:int=64, ranges:dict|None=None,
-               calib_text:str=CALIB, name:str|None=None):
+               calib_text:str|pathlib.Path|None=None, name:str|None=None):
     """ranges: calibration ranges to use instead of this checkpoint's own (bench/llm_vs_upstream.py compares with tinycoral's).
     calib_text: what the float model is run on to find them, in the checkpoint's language and domain (a few passages
-    separated by |); name: what to call the model (its server id), the file name by default"""
+    separated by |, or their file; none: the file next to the checkpoint, see calib_text_for); name: what to call the model
+    (its server id), the file name by default"""
     self.path_file = model_path(model)
     self.tok_file = model_path(tokenizer) if tokenizer else MODELS / KNOWN.get(model.lower() if isinstance(model, str) else "", ("", "tokenizer.bin"))[1]
     self.cfg, self.w = load_checkpoint(self.path_file)
     self.tok = Tokenizer(self.tok_file, self.cfg["vocab_size"])
     self.name, self.argmax_from, self.lock, self.ranges = name or self.path_file.stem, argmax_from, threading.Lock(), ranges
-    self.calib_text = calib_text
+    self.calib_text = calib_text_for(self.path_file, calib_text)
     use_stick(clock)
     self.clock, self.fits = clock, layer_bytes(self.cfg, self.w) <= ON_CHIP
     self.chip, self._batches, self.last = None, {}, {}

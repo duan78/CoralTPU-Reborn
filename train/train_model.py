@@ -8,6 +8,8 @@
 # already knows how to read, and adapting it to a language or a domain takes far fewer tokens than starting at random.
 # Every --save-every steps the run folder gets model.bin (llama2.c legacy format), ckpt.pt (model and optimizer, to resume)
 # and, given a --prompts file (one prompt a line) and a --tokenizer (tokenizer.json), what the model writes after each.
+# Given a --tokenizer, model.calib.txt comes first: passages of the corpus, which llm_reborn reads next to model.bin to
+# calibrate the checkpoint on the stick (the passages are in the corpus: they stay as private as it is).
 import argparse, json, math, pathlib, struct, sys, time
 import numpy as np
 import torch
@@ -139,6 +141,18 @@ def lire_jetons(chemin:pathlib.Path) -> tuple[np.ndarray, int]:
   if magic != MAGIC: raise ValueError(f"{chemin.name}: not a token file (magic {magic:#x}, {MAGIC:#x} expected)")
   return np.frombuffer(raw, np.uint16, count=n, offset=12), vocab
 
+def ecrire_calib(chemin:pathlib.Path, jetons:np.ndarray, tok, n:int=6, seed:int=0) -> list[str]:
+  """the passages a checkpoint of these tokens is calibrated with on the stick (llm_reborn reads this file next to model.bin):
+  n documents of the training tokens, drawn with `seed` among those of 64 tokens or more, a blank line between two. Returns them"""
+  debuts = np.flatnonzero(jetons == BOS)
+  fins = np.append(debuts[1:], len(jetons))
+  assez = fins - debuts >= 64                                     # a short document shows little of the activations
+  longs = np.flatnonzero(assez if assez.any() else np.ones(len(debuts), bool))
+  passages = [tok.decode(jetons[debuts[i] + 1:fins[i]].tolist(), skip_special_tokens=True).strip()
+              for i in np.sort(np.random.default_rng(seed).choice(longs, min(n, len(longs)), replace=False))]
+  chemin.write_text("\n\n".join(passages) + "\n", encoding="utf-8")
+  return passages
+
 if __name__ == "__main__":
   ap = argparse.ArgumentParser(description="train a TinyStories-15M-shaped model on a token corpus, for the Coral")
   ap.add_argument("--data", required=True, type=pathlib.Path, help="a folder with train.bin and val.bin")
@@ -158,7 +172,8 @@ if __name__ == "__main__":
   ap.add_argument("--save-every", type=int, default=250); ap.add_argument("--val-every", type=int, default=50)
   ap.add_argument("--val-seqs", type=int, default=64)
   ap.add_argument("--prompts", type=pathlib.Path, default=None, help="a file with one prompt a line: sampled at every save")
-  ap.add_argument("--tokenizer", type=pathlib.Path, default=None, help="tokenizer.json, for the samples")
+  ap.add_argument("--tokenizer", type=pathlib.Path, default=None, help="tokenizer.json, for the samples and the calibration passages")
+  ap.add_argument("--calib", type=int, default=6, help="passages of the training tokens written next to model.bin for the stick's calibration (0: none)")
   a = ap.parse_args()
   torch.set_num_threads(a.threads); torch.manual_seed(a.seed); rng = np.random.default_rng(a.seed)
   a.out.mkdir(parents=True, exist_ok=True)
@@ -196,11 +211,14 @@ if __name__ == "__main__":
       s = sum(float(model.loss(torch.from_numpy(x))) for x in lots)
     model.train()
     return s / len(lots)
-  prompts, tok = [], None
-  if a.prompts and a.tokenizer:
+  tok = None
+  if a.tokenizer:
     from tokenizers import Tokenizer
     tok = Tokenizer.from_file(str(a.tokenizer))
-    prompts = [l.replace("\\n", "\n") for l in a.prompts.read_text(encoding="utf-8").splitlines() if l.strip()]   # \n in a line: a new line
+  prompts = [l.replace("\\n", "\n") for l in a.prompts.read_text(encoding="utf-8").splitlines() if l.strip()] if a.prompts and tok else []   # \n in a line: a new line
+  if tok and a.calib and not (a.out / "model.calib.txt").exists():
+    n = len(ecrire_calib(a.out / "model.calib.txt", train, tok, a.calib, a.seed))
+    print(f"{n} passages of the corpus in model.calib.txt: what the stick calibrates model.bin with", flush=True)
   journal = (a.out / "log.txt").open("a", encoding="utf-8")
   def sauver():
     torch.save(dict(model=model.state_dict(), optimizer=opt.state_dict(), step=pas, tokens=faits, total=total, rng=rng.bit_generator.state, cfg=model.cfg), a.out / "ckpt.pt")

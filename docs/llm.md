@@ -126,8 +126,15 @@ Un modèle de la forme du 15M (288 dimensions, 768 cachées, 6 couches, 6 têtes
    .venv\Scripts\python train\train_model.py --data donnees --out mon-modele --init tinycoral\models\stories15M.bin --tokens 100e6 --prompts sujets.txt --tokenizer tinycoral\models\llama2-tokenizer.json
    ```
 
-   Environ 6 000 jetons par seconde sur un processeur de 16 cœurs, en précision mixte : 100 millions de jetons font quatre heures et demie. Le dossier de l'entraînement reçoit `model.bin` (au format llama2.c), `ckpt.pt` (pour reprendre avec `--resume`), la perte (`log.txt`, `val.tsv`) et, pour chaque ligne de `sujets.txt`, ce que le modèle écrit après (`samples.txt`).
-5. **Sur la clé.** `TinyLM("mon-modele\model.bin", calib_text=...)`, avec pour `calib_text` quelques passages du corpus, séparés par `|` : c'est sur eux que le modèle flottant est mesuré pour la quantification.
+   Environ 6 000 jetons par seconde sur un processeur de 16 cœurs, en précision mixte : 100 millions de jetons font quatre heures et demie. Le dossier de l'entraînement reçoit `model.bin` (au format llama2.c), `ckpt.pt` (pour reprendre avec `--resume`), la perte (`log.txt`, `val.tsv`) et, pour chaque ligne de `sujets.txt`, ce que le modèle écrit après (`samples.txt`). Il reçoit d'abord `model.calib.txt` : six passages du corpus d'entraînement, tirés au sort, qui règlent la quantification sur la clé (voir l'étape 5). Ce sont des extraits du corpus : le dossier reste aussi privé que lui.
+5. **Sur la clé.** Le chat et le serveur lisent `model.bin`, et trouvent seuls `model.calib.txt` à côté :
+
+   ```
+   .venv\Scripts\python examples\chat.py --model mon-modele\model.bin
+   .venv\Scripts\python examples\llm_server.py --model mon-modele\model.bin --id mon-modele
+   ```
+
+   Sur ces passages, le processeur fait tourner le modèle flottant pour savoir entre quelles bornes ranger chaque résultat en 8 bits : ils doivent donc être écrits dans la langue et le domaine du modèle. Un autre fichier se donne avec `--calib passages.txt` (des passages séparés par des lignes vides). Seul le chemin par lots en a besoin : pour un prompt seul, la quantification ne dépend que des poids.
 
 `train\check_model.py` vérifie que le modèle de l'entraîneur et son export sont justes : mêmes logits que tinygrad sur les poids de TinyStories-15M.
 
