@@ -150,7 +150,7 @@ Environ 6 000 jetons par seconde sur un processeur de 16 cœurs, en précision m
 | `patches\tinycoral-windows.patch` | le portage Windows de tinycoral (6 fichiers, +288 / −15), applicable tel quel sur un clone neuf de la version 6079494 |
 | `bench\` | `anatomy.py` (ce qu'un modèle compilé demande à la clé, sans la toucher), `catalog.py` (chronométrer un dossier de modèles), `compare.py`, `endurance.py`, `samesign.py`, `ssd_check.py`, `ssd_reference.py`, `native_py39.py` (l'ancienne pile), `llm_check.py`, `llm_vs_upstream.py`, `llm_endurance.py`, `server_check.py` |
 | `results\` | les mesures du 28 novembre 2026 |
-| `.github\workflows\ci.yml` | ce qui n'a pas besoin de la clé, vérifié à chaque poussée |
+| `.github\` | ce qui n'a pas besoin de la clé, vérifié à chaque poussée ; les formulaires de ticket (un bug, un essai sur une autre machine) |
 
 Le portage, dans `patches\tinycoral-windows.patch` :
 

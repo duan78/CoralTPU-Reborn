@@ -1,0 +1,41 @@
+name: Something does not work
+description: "The stick does not answer, a model fails, a number looks wrong."
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: "Thank you for the report. One process at a time on the stick, and never reset its USB port while it answers."
+  - type: dropdown
+    id: where
+    attributes:
+      label: Where it stopped
+      options:
+        - setup.cmd
+        - boot_coral.py
+        - "a vision example (detect.py, classify.py)"
+        - "the language model (chat.py, llm_server.py, TinyLM)"
+        - "training (the train folder)"
+        - something else
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: "The command, what you expected, what came out."
+    validations:
+      required: true
+  - type: textarea
+    id: machine
+    attributes:
+      label: The machine
+      description: "The stick or the board, the Windows version, the processor, the Python version, where clang comes from."
+      placeholder: "Coral USB Accelerator, Windows 11 build 26300, Ryzen AI Max+ 395, Python 3.12, LLVM in Program Files"
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: The output
+      description: "The last lines of what the command printed. Nothing private: no corpus, no weights, no generated text of your own."
+      render: shell

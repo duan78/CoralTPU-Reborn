@@ -150,7 +150,7 @@ About 6,000 tokens per second on a 16-core processor in mixed precision: 100 mil
 | `patches\tinycoral-windows.patch` | the Windows port of tinycoral (6 files, +288 / −15), applied as it is on a fresh clone of version 6079494 |
 | `bench\` | `anatomy.py` (what a compiled model asks of the stick, without touching it), `catalog.py` (time a folder of models), `compare.py`, `endurance.py`, `samesign.py`, `ssd_check.py`, `ssd_reference.py`, `native_py39.py` (the old stack), `llm_check.py`, `llm_vs_upstream.py`, `llm_endurance.py`, `server_check.py` |
 | `results\` | the measurements of 28 November 2026 |
-| `.github\workflows\ci.yml` | what needs no stick, checked at every push |
+| `.github\` | what needs no stick, checked at every push; the issue forms (a bug, a run on another machine) |
 
 The port, in `patches\tinycoral-windows.patch`:
 

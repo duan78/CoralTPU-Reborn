@@ -1,0 +1,34 @@
+name: I ran it on another machine
+description: "Another PC, another stick, another model: what worked and what you measured."
+labels: ["results"]
+body:
+  - type: markdown
+    attributes:
+      value: "More useful than a star: what the stick did somewhere else becomes the next version's numbers."
+  - type: textarea
+    id: machine
+    attributes:
+      label: The machine
+      description: "The stick or the board, the Windows version, the processor, the USB port, the Python version, the LLVM version."
+    validations:
+      required: true
+  - type: textarea
+    id: boot
+    attributes:
+      label: Did boot_coral.py work
+      description: "With or without --elevated, what it printed, how long the stick took to come in application mode."
+  - type: textarea
+    id: what
+    attributes:
+      label: What you ran
+      description: "The examples and the scripts of the bench folder, the models, the options."
+    validations:
+      required: true
+  - type: textarea
+    id: numbers
+    attributes:
+      label: What you measured
+      description: "The lines the scripts printed, or a table of your own. Nothing private: no corpus, no weights, no generated text of your own."
+      render: shell
+    validations:
+      required: true

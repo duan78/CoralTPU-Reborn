@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Questions, results, ideas
+    url: https://github.com/duan78/CoralTPU-Reborn/discussions
+    about: The Discussions of the repository, for everything that is not a bug.
+  - name: The Windows port of tinycoral
+    url: https://github.com/FrederikRogalski/tinycoral/pull/2
+    about: What this repository applies to tinycoral, proposed upstream.
