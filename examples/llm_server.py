@@ -10,12 +10,17 @@
 # and a chat request becomes the text to continue (the messages' contents, in order, separated by blank lines).
 # A model of yours (docs\llm.md): --model its checkpoint. The passages it is calibrated with are read next to it
 # (model.calib.txt for model.bin) or given: --calib passages.txt. Another vocabulary: --tokenizer.
+# The server follows the stick (examples\stick_follow.py): on Windows, unplugged, it says so in /health and answers 503 to a
+# generation; plugged in again, the stick boots by itself within a minute when the boot tasks are installed, and the server
+# then starts again on it.
 import argparse, json, pathlib, sys, threading, time, uuid
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 
 LM, MODEL_ID, START, LOG, GUIDE = None, None, time.time(), threading.Lock(), None
+from stick_follow import Stick
+STICK = Stick()
 
 def generate(prompts:list[str], max_tokens:int, temperature:float, seed:int|None, top_k:int, guide=None):
   """yields (row, text piece) at every step, '' for a row that is still reading its prompt or has finished.
@@ -45,8 +50,12 @@ class Handler(BaseHTTPRequestHandler):
   def do_GET(self):
     path = self.path.split("?")[0]
     if path in ("/", "/health"):
-      return self.send(200, dict(status="ok", model=MODEL_ID, device="Coral Edge TPU", path=LM.path, clock=LM.clock, context=LM.max_context,
-                                 checkpoint=str(LM.path_file), last=LM.last, guide=bool(GUIDE), uptime_s=round(time.time() - START, 1)))
+      state = STICK.look()                                         # unplugged, or just plugged in and waiting for its boot: lost
+      body = dict(status="ok" if state in ("ok", "") else state, stick=state, model=MODEL_ID, device="Coral Edge TPU", path=LM.path,
+                  clock=LM.clock, context=LM.max_context, checkpoint=str(LM.path_file), last=LM.last, guide=bool(GUIDE), uptime_s=round(time.time() - START, 1))
+      if state == "ok" and STICK.lost.is_set():                    # back since: said first, then the server goes again on it
+        body["status"] = "back"; self.send(200, body); self.wfile.flush(); return STICK.follow()
+      return self.send(200, body)
     if path == "/v1/models":
       return self.send(200, dict(object="list", data=[dict(id=MODEL_ID, object="model", created=int(START), owned_by="coral-reborn",
                                                            context_window=LM.max_context)]))
@@ -80,6 +89,12 @@ class Handler(BaseHTTPRequestHandler):
       guide = GUIDE if (GUIDE is not None and body.get("guide", True)) else None     # a loaded guide is used unless the request says no
     except (ValueError, KeyError, TypeError) as e:
       return self.send(400, dict(error=dict(message=f"bad request: {e!r}", type="invalid_request_error")))
+    state = STICK.look()
+    if state not in ("ok", ""): return self.send(503, dict(error=dict(message=STICK.refused(state), type="server_error")))
+    if STICK.lost.is_set():                                         # back since: said first, then the server goes again on it
+      self.send(503, dict(error=dict(message="the stick came back: the server starts again on it, ask again in ten seconds", type="server_error")))
+      self.wfile.flush()
+      return STICK.follow()
     cid, created = ("chatcmpl-" if chat else "cmpl-") + uuid.uuid4().hex[:24], int(time.time())
     obj = "chat.completion" if chat else "text_completion"
     texts, gens, counts, usage_tokens = [""] * len(prompts), [0] * len(prompts), [LM.count(p) for p in prompts], 0
@@ -107,7 +122,8 @@ class Handler(BaseHTTPRequestHandler):
           last = dict(LM.last)
       except (BrokenPipeError, ConnectionResetError):
         return
-      except RuntimeError as e:                # the stick stopped answering: say so, keep serving
+      except RuntimeError as e:                # the stick stopped answering: say so, keep serving, follow it
+        STICK.lost.set()
         self.wfile.write(f"data: {json.dumps(dict(error=dict(message=f'the stick failed: {e}', type='server_error')))}\n\n".encode("utf-8"))
         self.wfile.write(b"data: [DONE]\n\n"); self.wfile.flush()
         return
@@ -125,7 +141,8 @@ class Handler(BaseHTTPRequestHandler):
         for row, piece in generate(prompts, max_tokens, temperature, seed, top_k, guide):
           if piece: texts[row] += piece; gens[row] += 1
         last = dict(LM.last)
-    except RuntimeError as e:                                  # the stick stopped answering: say so, keep serving
+    except RuntimeError as e:                                  # the stick stopped answering: say so, keep serving, follow it
+      STICK.lost.set()
       return self.send(503, dict(error=dict(message=f"the stick failed: {e}", type="server_error")))
     total = sum(counts) + sum(gens)
     if chat:

@@ -49,7 +49,7 @@ setup.cmd
 
 Each time the stick powers up it comes back in its bootloader: `boot_coral.py` uploads the firmware, reads it back, and restarts the port — through an administrator prompt on this PC (`pnputil /restart-device`): accept it. Without `--elevated` the script tries the restart without rights, and stops if the hub refuses it.
 
-More: `examples\classify.py image.jpg` says what a picture shows; `examples\llm_server.py` serves an OpenAI-compatible API on http://127.0.0.1:8462/v1; `examples\web.py` serves a page to try the model in a browser, http://127.0.0.1:8463 (on Windows the page follows the stick: unplugged, it says so; plugged in again, the stick boots by itself within a minute and the page comes back by itself); [docs\llm.md](docs/llm.md) holds everything about language models; `MOCKCORAL=1` replaces the stick by its numpy model, to try without the hardware.
+More: `examples\classify.py image.jpg` says what a picture shows; `examples\llm_server.py` serves an OpenAI-compatible API on http://127.0.0.1:8462/v1 (it follows the stick too); `examples\web.py` serves a page to try the model in a browser, http://127.0.0.1:8463 (on Windows the page follows the stick: unplugged, it says so; plugged in again, the stick boots by itself within a minute and the page comes back by itself); [docs\llm.md](docs/llm.md) holds everything about language models; `MOCKCORAL=1` replaces the stick by its numpy model, to try without the hardware.
 
 ## What works
 

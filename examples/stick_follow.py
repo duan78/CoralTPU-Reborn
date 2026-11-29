@@ -1,0 +1,31 @@
+# Makes a server of the examples follow the stick (examples\web.py, examples\llm_server.py). On Windows, looking at the stick asks
+# Windows whether a Coral runs its firmware: no device is opened. Unplugged (or plugged in again and waiting in its bootloader for
+# the boot tasks, tools\install_boot_task.cmd: a minute at most), a server says so and refuses to generate; once the stick is back
+# the server starts again on it: its handles died with the unplug, and a new model would meet the old one's lock, so the whole
+# program goes again, the way it was started. Off Windows, or under MOCKCORAL, there is nothing to look at and none of this happens.
+import os, sys, threading, time
+
+class Stick:
+  """looked at before answering: lost from the moment it was seen away or failed, until the server follows it"""
+  def __init__(self): self.lost = threading.Event()
+
+  def look(self) -> str:
+    """'ok': a Coral runs its firmware; 'bootloader': one waits to be booted; 'away'; '': nowhere to look. Lost when not there"""
+    if sys.platform != "win32" or os.getenv("MOCKCORAL"): return ""
+    from coral import usbwin as W
+    from coral.dfu import APP_VID, APP_PID, DFU_VID, DFU_PID
+    state = "ok" if W.find(APP_VID, APP_PID) else "bootloader" if W.instances(DFU_VID, DFU_PID) else "away"
+    if state != "ok": self.lost.set()
+    return state
+
+  def refused(self, state:str) -> str:
+    """what to say to a generation asked while the stick is not there"""
+    if state == "away": return "the stick is away: plug it in again, this server follows it"
+    return "the stick is in its bootloader: it boots by itself within a minute (tools\\install_boot_task.cmd), this server follows it"
+
+  @staticmethod
+  def follow():
+    """the stick was unplugged and is back: this program starts again on it, the way it was started"""
+    print(f"{time.strftime('%Y-%m-%d %H:%M:%S')} the stick is back: the server starts again on it", flush=True)
+    for f in (sys.stdout, sys.stderr): f.flush()
+    os.execv(sys.executable, [sys.executable, *sys.argv])
