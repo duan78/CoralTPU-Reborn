@@ -203,6 +203,19 @@ La part de la clé bouge à peine (18 programmes par pas, 126 Ko d'instructions,
 
 La part de la clé dans un pas passe d'un cinquième à deux tiers : ce qui reste à gagner sur le chemin par lots est sur la clé (18 programmes par pas, environ 1 ms chacun quelle que soit leur taille).
 
+**Ce que dépense un appel du chemin du modèle entier.** Mesuré le 29 novembre 2026 sur la clé à 500 MHz, l'appel d'un jeton partagé entre le temps de l'exécutable (USB et puce) et celui de l'hôte :
+
+| Positions | Appel | USB et puce | Hôte |
+|---|---|---|---|
+| 12 | 2,85 ms | 2,17 | 0,66 |
+| 24 | 3,01 | 2,26 | 0,76 |
+| 61 | 3,05 | 2,51 | 0,60 |
+| 111 | 4,00 | 3,20 | 0,77 |
+| 161 | 5,14 | 4,16 | 0,92 |
+| 211 | 5,91 | 4,91 | 1,00 |
+
+Les octets envoyés sont 318 Ko à la 12ᵉ position et 1 097 Ko à la 211ᵉ : à partir de la 60ᵉ, le lien les porte à 243 Mo/s et rien d'autre ne compte. La part de l'hôte est le classifieur (0,34 ms) et de petits pas. De quoi le flot d'instructions est fait est dans [llm.fr.md](llm.fr.md#pistes).
+
 **S'entraîner sous les 8 bits.** Mesuré sur le modèle français privé : 4 millions de jetons à un taux de 1e-5 descendant à 1e-6 (un premier essai à 1e-4, le taux d'une reprise d'entraînement, a abîmé le modèle en cent pas et a été arrêté). Le modèle flottant perd 0,010 (0,916 à 0,926 sur les fenêtres de validation) ; la clé gagne deux fois plus. Prompt seul : 1,048 à 1,029 contre le flottant, l'écart passant de +0,061 à +0,033, le mot le plus probable comme celui du flottant de 89,4 à 90,4 %. Par lots : 1,054 à 1,032, l'écart de +0,068 à +0,035, 88,4 à 90,1 %. Le jumeau dit ce qui a bougé : les poids de +0,011 à +0,002, le flux résiduel de +0,017 à +0,006, ce qui passe entre les multiplications de +0,028 à +0,017. Deux choses à savoir. L'entraînement écrit les plages sous lesquelles il a travaillé à côté de son point de contrôle (`model.ranges.json`), et la clé les lit pour le chemin par lots : sous des plages recalculées sur les nouveaux poids, ce chemin perd 1,119, une valeur extrême d'une calibration sur six passages élargissant une grille. Et le modèle flottant vaut 0,010 de moins, ce que voit le classement des propositions par probabilité.
 
 

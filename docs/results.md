@@ -201,6 +201,19 @@ The chip's part hardly moves (18 programs a step, 126 KB of instructions, 330 KB
 
 The chip's share of a step goes from a fifth to two thirds: what is left to gain on the batch path is on the chip (18 programs a step, about 1 ms each whatever their size).
 
+**What a call of the whole-model path spends.** Measured on 29 November 2026 with the stick at 500 MHz, the call of one token split into the executable's time (USB and device) and the host's:
+
+| Positions | Call | USB and device | Host |
+|---|---|---|---|
+| 12 | 2.85 ms | 2.17 | 0.66 |
+| 24 | 3.01 | 2.26 | 0.76 |
+| 61 | 3.05 | 2.51 | 0.60 |
+| 111 | 4.00 | 3.20 | 0.77 |
+| 161 | 5.14 | 4.16 | 0.92 |
+| 211 | 5.91 | 4.91 | 1.00 |
+
+The bytes sent are 318 KB at the 12th position and 1,097 KB at the 211th: from the 60th position on the link carries them at 243 MB/s and nothing else counts. The host's share is the classifier (0.34 ms) and small steps. What the instruction stream is made of is in [llm.md](llm.md#leads).
+
 **Training under the 8 bits.** Measured on the private French model: 4 million tokens at a learning rate of 1e-5 falling to 1e-6 (a first run at 1e-4, the rate of a warm restart, damaged the model within a hundred steps and was stopped). The float model lost 0.010 (0.916 to 0.926 on the validation windows); the stick gained twice that. One prompt: 1.048 to 1.029 against float, the gap going from +0.061 to +0.033, the most likely token as the float model's from 89.4 to 90.4 %. Batches: 1.054 to 1.032, the gap from +0.068 to +0.035, 88.4 to 90.1 %. The twin says what moved: the weights +0.011 to +0.002, the residual stream +0.017 to +0.006, what passes between the matmuls +0.028 to +0.017. Two things to know. The run writes the ranges it trained under next to its checkpoint (`model.ranges.json`), and the stick reads them for the batch path: under ranges computed afresh on the new weights that path lost 1.119, one extreme value in a six-passage calibration widening one grid. And the float model is worth 0.010 less, which the ranking of proposals by likelihood sees.
 
 
