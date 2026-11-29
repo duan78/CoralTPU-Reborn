@@ -21,6 +21,7 @@ ON_CHIP = 7_400_000                                   # bytes of layer weights t
 CALIB = ("Once upon a time there was a little girl named Lily. She loved to play outside in the park.|"
          "Tom had a red ball. He liked to throw it high in the sky. One day the ball got stuck in a tree.")   # tinycoral's text
 END = 1                                               # llama2.c's BOS token ends a story
+CANDIDATS = 256                                       # what a sample is drawn among, and what a guide looks at
 
 
 def model_path(model:str|pathlib.Path) -> pathlib.Path:
@@ -144,6 +145,7 @@ def fused_qkv(w:dict, cfg:dict) -> dict:
 def build(cfg:dict, w:dict, linear, jit:bool=False):
   from extra.models.llama import Transformer
   from tinygrad import nn, Tensor
+  os.environ.setdefault("WQKV", "1")                        # q, k, v in one matmul (tinygrad's WQKV): what the fused block replaces
   m = Transformer(cfg["dim"], cfg["hidden_dim"], cfg["n_heads"], cfg["n_layers"], 1e-5, cfg["vocab_size"], linear=linear,
                   n_kv_heads=cfg["n_kv_heads"], max_context=cfg["max_context"], jit=jit)
   nn.state.load_state_dict(m, {k: Tensor(v.copy()) for k, v in fused_qkv(w, cfg).items()}, strict=False, verbose=False)
@@ -163,9 +165,20 @@ class RangeLinear:
     self.lo_out, self.hi_out = min(self.lo_out, float(yn.min())), max(self.hi_out, float(yn.max()))
     return y
 
+def ranges_next_to(path:pathlib.Path) -> dict|None:
+  """the quantization ranges kept next to a checkpoint (<stem>.ranges.json): those a run of train\\qat.py trained under.
+  On the stick the batch path must use them: a model fine-tuned under given ranges is worth less under others (measured
+  on 29 November 2026: 1.034 against 1.119)"""
+  f = path.with_name(path.stem + ".ranges.json")
+  if not f.is_file(): return None
+  return {k: tuple(v) for k, v in json.loads(f.read_text(encoding="utf-8")).items()}
+
 def calibrate(path:pathlib.Path, cfg:dict, w:dict, tok:Tokenizer, text:str=CALIB) -> dict:
   """(lowest and highest input, lowest and highest output) of every matmul, from the float model run over `text`.
-  Cached per checkpoint: tinycoral keys this cache by the text alone, so a second model read the first one's ranges"""
+  Cached per checkpoint: tinycoral keys this cache by the text alone, so a second model read the first one's ranges.
+  The ranges kept next to the checkpoint (ranges_next_to) come first"""
+  keep = ranges_next_to(path)
+  if keep: return keep
   key = hashlib.sha1(path.read_bytes()[:65536] + json.dumps([cfg, text]).encode()).hexdigest()[:12]
   cache = MODELS / f"calib_reborn_{key}.json"
   if cache.exists(): return {k: tuple(v) for k, v in json.loads(cache.read_text()).items()}
@@ -192,6 +205,21 @@ class FFN:
     h = self.w13(x)
     return self.w2(h[..., :self.hidden].silu() * h[..., self.hidden:])
 
+def fused_blocks(cfg:dict, w:dict, ranges:dict):
+  """tinycoral's fused blocks of every layer in coral.fused's registry, where their programs come from: the q, k, v matmul,
+  wo, the FFN. Their quantizations: the calibration ranges, widened by 5 % as tinycoral's examples do"""
+  from coral import fused
+  pad = lambda lo, hi: (lo - 0.05 * (hi - lo), hi + 0.05 * (hi - lo))
+  ispan = lambda *ks: pad(min(ranges[k][0] for k in ks), max(ranges[k][1] for k in ks))
+  span = lambda *ks: pad(min(ranges[k][2] for k in ks), max(ranges[k][3] for k in ks))
+  fq = fused_qkv(w, cfg)
+  for l in range(cfg["n_layers"]):
+    p, q = f"layers.{l}.", f"{l}."
+    fused.conv_block(f"L{l}.qkv", fq[p + "attention.wqkv.weight"], ispan(q + "wqkv"), span(q + "wqkv"))
+    fused.conv_block(f"L{l}.wo", w[p + "attention.wo.weight"], ispan(q + "wo"), span(q + "wo"))
+    fused.ffn_block(f"L{l}.ffn", w[p + "feed_forward.w1.weight"], w[p + "feed_forward.w3.weight"], w[p + "feed_forward.w2.weight"],
+                    ispan(q + "w1", q + "w3"), span(q + "w1"), span(q + "w3"), ispan(q + "w2"), span(q + "w2"))
+
 def quantize(model, cfg:dict, w:dict, ranges:dict, path:str, argmax_on_chip:bool=False):
   """the float model's matmuls become Edge TPU programs: fused blocks (three per layer), or one program each. The classifier
   stays on the PC, or becomes an on-chip block-argmax that answers token ids"""
@@ -200,14 +228,10 @@ def quantize(model, cfg:dict, w:dict, ranges:dict, path:str, argmax_on_chip:bool
   ispan = lambda *ks: pad(min(ranges[k][0] for k in ks), max(ranges[k][1] for k in ks))
   span = lambda *ks: pad(min(ranges[k][2] for k in ks), max(ranges[k][3] for k in ks))
   fq = fused_qkv(w, cfg)
+  if path == "fused": fused_blocks(cfg, w, ranges)
   for l in range(cfg["n_layers"]):
     p, q = f"layers.{l}.", f"{l}."
     if path == "fused":
-      from coral import fused
-      fused.conv_block(f"L{l}.qkv", fq[p + "attention.wqkv.weight"], ispan(q + "wqkv"), span(q + "wqkv"))
-      fused.conv_block(f"L{l}.wo", w[p + "attention.wo.weight"], ispan(q + "wo"), span(q + "wo"))
-      fused.ffn_block(f"L{l}.ffn", w[p + "feed_forward.w1.weight"], w[p + "feed_forward.w3.weight"], w[p + "feed_forward.w2.weight"],
-                      ispan(q + "w1", q + "w3"), span(q + "w1"), span(q + "w3"), ispan(q + "w2"), span(q + "w2"))
       model.layers[l].attention.wqkv, model.layers[l].attention.wo = FusedBlock(f"L{l}.qkv"), FusedBlock(f"L{l}.wo")
       model.layers[l].feed_forward = FusedBlock(f"L{l}.ffn")
     else:
@@ -220,6 +244,56 @@ def quantize(model, cfg:dict, w:dict, ranges:dict, path:str, argmax_on_chip:bool
     from coral import fused
     fused.argmax_block("cls", w["output.weight"], ispan("output"), span("output"))
     model.output = FusedArgmax("cls")
+
+class FusedNumpy:
+  """the step of the batch path with tinygrad out of the loop: the three fused programs of every layer on the chip, run as
+  coral.nn.FusedBlock runs them (onto the block's input grid, the chip, off its output grid), and what tinygrad did between them
+  in numpy: the norms, RoPE, the attention over the memory of the conversation, the classifier. Measured on 29 November 2026 on
+  63 rows: a step took 89 ms at the 20th position and 177 at the 200th, of which the chip's 19; the classifier alone took 53 in
+  tinygrad's kernels, and the attention's share grew from 17 to 110 with the position"""
+  numpy = True                                                   # _batch_stream reads the steps differently
+  def __init__(self, cfg:dict, w:dict, ranges:dict):
+    fused_blocks(cfg, w, ranges)
+    self.cfg, self.L, self.D, self.H = cfg, cfg["n_layers"], cfg["dim"], cfg["n_heads"]
+    self.hd, self.rep = self.D // self.H, cfg["n_heads"] // cfg["n_kv_heads"]
+    self.emb, self.out, self.norm = w["tok_embeddings.weight"], np.ascontiguousarray(w["output.weight"].T), w["norm.weight"]
+    self.ga = np.stack([w[f"layers.{l}.attention_norm.weight"] for l in range(self.L)])
+    self.gf = np.stack([w[f"layers.{l}.ffn_norm.weight"] for l in range(self.L)])
+    self.freqs = (1.0 / (10000.0 ** (np.arange(0, self.hd, 2, dtype=np.float32)[: self.hd // 2] / self.hd))).astype(np.float32)
+    self.K = self.V = None                                       # the memory of the conversation, per layer: [L, B, memory heads, positions, hd]
+
+  @staticmethod
+  def rms(x:np.ndarray) -> np.ndarray: return x / np.sqrt((x * x).mean(-1, keepdims=True) + 1e-5)
+
+  def block(self, name:str, x:np.ndarray) -> np.ndarray:
+    """a fused block as FusedBlock runs it"""
+    from coral import fused
+    from coral.tpu import run_block
+    b = fused.REGISTRY[name]
+    (si, zi), (so, zo) = b.in_q, b.out_q
+    return (run_block(name, np.clip(np.round(x / si + zi), 0, 255).astype(np.uint8)).astype(np.float32) - zo) * so
+
+  def __call__(self, tok:np.ndarray, pos:int) -> np.ndarray:
+    """tok [B, 1] -> the logits of every row's next token [B, 1, vocabulary]"""
+    B, D, H, hd, rep = tok.shape[0], self.D, self.H, self.hd, self.rep
+    if self.K is None or self.K.shape[1] < B:
+      self.K = np.zeros((self.L, B, self.cfg["n_kv_heads"], self.cfg["max_context"], hd), np.float32); self.V = np.zeros_like(self.K)
+    x = self.emb[tok[:, 0]].astype(np.float32)                     # [B, D]
+    cs, sn = np.cos(np.float32(pos) * self.freqs), np.sin(np.float32(pos) * self.freqs)
+    def rope(u:np.ndarray) -> np.ndarray:                           # llama2.c's pairs (2j, 2j+1), as tinygrad's llama turns them
+      a, b = u[..., 0::2], u[..., 1::2]
+      return np.stack([a * cs - b * sn, a * sn + b * cs], -1).reshape(u.shape)
+    for l in range(self.L):
+      h = self.block(f"L{l}.qkv", self.rms(x) * self.ga[l]).reshape(B, -1, rep + 2, hd)
+      q, k, v = h[:, :, :rep].reshape(B, H, hd), h[:, :, rep], h[:, :, rep + 1]
+      self.K[l, :B, :, pos], self.V[l, :B, :, pos] = rope(k), v
+      K, V = self.K[l, :B, :, :pos + 1], self.V[l, :B, :, :pos + 1]  # [B, memory heads, P, hd]
+      if rep > 1: K, V = np.repeat(K, rep, axis=1), np.repeat(V, rep, axis=1)   # a memory head's query heads follow one another
+      s = (rope(q)[:, :, None, :] @ np.swapaxes(K, -1, -2))[:, :, 0] * hd ** -0.5   # [B, H, P]
+      p = np.exp(s - s.max(-1, keepdims=True)); p /= p.sum(-1, keepdims=True)
+      x = x + self.block(f"L{l}.wo", (p[:, :, None, :] @ V)[:, :, 0].reshape(B, D))
+      x = x + self.block(f"L{l}.ffn", self.rms(x) * self.gf[l])
+    return ((self.rms(x) * self.norm) @ self.out)[:, None, :]
 
 
 def chip_programs(Ps:list[int], qm:list, qb:list, pl:list, workers:int=8, local:bool=False) -> dict:
@@ -248,11 +322,12 @@ class TinyLM:
   CHIP_SHAPE), "fused", "matmuls", or "auto": chip for one prompt when the checkpoint has its shape, fused otherwise (matmuls
   when the layers are too heavy for the chip). One per process"""
   def __init__(self, model:str="tinystories15m", tokenizer:str|None=None, clock:str="max", path:str="auto", argmax_from:int=64, ranges:dict|None=None,
-               calib_text:str|pathlib.Path|None=None, name:str|None=None):
+               calib_text:str|pathlib.Path|None=None, name:str|None=None, lean:bool=True):
     """ranges: calibration ranges to use instead of this checkpoint's own (bench/llm_vs_upstream.py compares with tinycoral's).
     calib_text: what the float model is run on to find them, in the checkpoint's language and domain (a few passages
     separated by |, or their file; none: the file next to the checkpoint, see calib_text_for); name: what to call the model
-    (its server id), the file name by default"""
+    (its server id), the file name by default. lean: the batch path's steps in numpy between the chip's programs (FusedNumpy);
+    False: tinygrad's, as tinycoral's examples do"""
     self.path_file = model_path(model)
     self.tok_file = model_path(tokenizer) if tokenizer else MODELS / KNOWN.get(model.lower() if isinstance(model, str) else "", ("", "tokenizer.bin"))[1]
     self.cfg, self.w = load_checkpoint(self.path_file)
@@ -261,7 +336,7 @@ class TinyLM:
     self.calib_text = calib_text_for(self.path_file, calib_text)
     use_stick(clock)
     self.clock, self.fits = clock, layer_bytes(self.cfg, self.w) <= ON_CHIP
-    self.chip, self._batches, self.last = None, {}, {}
+    self.chip, self._batches, self.last, self.lean, self._lean = None, {}, {}, lean, None
     if path not in ("auto", "chip", "fused", "matmuls"): raise ValueError(f"path {path!r}: auto, chip, fused or matmuls")
     # tinycoral's fused blocks (three programs a layer) and its whole-model generator were both written for TinyStories-15M's
     # dimensions: another checkpoint goes one matmul per program, when its layers fit the chip
@@ -291,13 +366,19 @@ class TinyLM:
   def max_context(self) -> int: return self.cfg["max_context"]
 
   def _batch(self, B:int):
-    """(jitted forward, token ids out?) for B prompts: one tinygrad model per batch size, each with its own KV cache"""
+    """(forward, token ids out?) for B prompts. When the logits are wanted (B under argmax_from) and lean: FusedNumpy, one
+    for every size. Else one tinygrad model per batch size, each with its own KV cache, as tinycoral's examples do"""
     if B not in self._batches:
       from tinygrad import nn, TinyJit
       ids = self.path != "matmuls" and B >= self.argmax_from
-      m = build(self.cfg, self.w, nn.Linear, jit=False)
-      quantize(m, self.cfg, self.w, self.ranges or calibrate(self.path_file, self.cfg, self.w, self.tok, self.calib_text), "fused" if self.path == "auto" else self.path, ids)
-      self._batches[B] = (TinyJit(lambda t, pos: m.forward(t, pos, float("nan"), 0, 0.8, 0.0, 0.0).realize()), ids)
+      ranges = self.ranges or calibrate(self.path_file, self.cfg, self.w, self.tok, self.calib_text)
+      if self.lean and self.path != "matmuls" and not ids:
+        if self._lean is None: self._lean = FusedNumpy(self.cfg, self.w, ranges)
+        self._batches[B] = (self._lean, False)
+      else:
+        m = build(self.cfg, self.w, nn.Linear, jit=False)
+        quantize(m, self.cfg, self.w, ranges, "fused" if self.path == "auto" else self.path, ids)
+        self._batches[B] = (TinyJit(lambda t, pos: m.forward(t, pos, float("nan"), 0, 0.8, 0.0, 0.0).realize()), ids)
     return self._batches[B]
 
   def _chip(self):
@@ -311,52 +392,69 @@ class TinyLM:
       r._own("chip")
     return r
 
-  def generate(self, prompt:str, max_new_tokens:int=200, temperature:float=0.0, seed:int|None=None, top_k:int=0) -> str:
+  def generate(self, prompt:str, max_new_tokens:int=200, temperature:float=0.0, seed:int|None=None, top_k:int=0, guide=None) -> str:
     """the prompt, continued by the model: a story in llama2.c's TinyStories, up to max_new_tokens or until the model ends it"""
-    return "".join(self.stream(prompt, max_new_tokens, temperature, seed, top_k))
+    return "".join(self.stream(prompt, max_new_tokens, temperature, seed, top_k, guide))
 
-  def stream(self, prompt:str, max_new_tokens:int=200, temperature:float=0.0, seed:int|None=None, top_k:int=0):
+  def stream(self, prompt:str, max_new_tokens:int=200, temperature:float=0.0, seed:int|None=None, top_k:int=0, guide=None):
     """generate() as an iterator of text pieces (one per token on the chip path), for a terminal or an http stream"""
     with self.lock:
-      if self.chip is not None: yield from self._chip_stream(prompt, max_new_tokens, temperature, seed, top_k)
-      else: yield from (piece for _, piece in self._batch_stream([prompt], max_new_tokens, temperature, seed, top_k))
+      if self.chip is not None: yield from self._chip_stream(prompt, max_new_tokens, temperature, seed, top_k, guide)
+      else: yield from (piece for _, piece in self._batch_stream([prompt], max_new_tokens, temperature, seed, top_k, guide))
 
-  def _chip_stream(self, prompt:str, steps:int, temperature:float, seed:int|None, top_k:int):
-    toks, rng, n, st, plen = self.tok.encode(prompt), np.random.default_rng(seed), 0, None, len(self.tok.encode(prompt))
+  def _chip_stream(self, prompt:str, steps:int, temperature:float, seed:int|None, top_k:int, guide=None):
+    toks, rng, n, st, plen, texte = self.tok.encode(prompt), np.random.default_rng(seed), 0, None, len(self.tok.encode(prompt)), prompt
     self._chip(); self.ended = False                            # first: the batch pass may have put other weights on the chip
     for pos in range(min(plen + steps - 1, self.max_context)):   # at most steps new tokens: the first comes with the prompt's last
       if pos == plen - 1: st = time.perf_counter()    # every token of the prompt fills the cache: time what follows it
       lg = self.chip.step(toks[pos], pos).astype(np.float64)
       if pos < len(toks) - 1: continue
-      if top_k and top_k < lg.size: lg[np.argsort(-lg)[top_k:]] = -np.inf
-      nxt = int(np.argmax(lg if temperature <= 0 else lg / temperature + rng.gumbel(size=lg.shape)))
+      if guide is None:
+        if top_k and top_k < lg.size: lg[np.argsort(-lg)[top_k:]] = -np.inf
+        nxt = int(np.argmax(lg if temperature <= 0 else lg / temperature + rng.gumbel(size=lg.shape)))
+      else: nxt = self._choose(lg, top_k, temperature, rng, guide, texte)   # a guide looks the candidates over before the sample
       if nxt == END: self.ended = True; break
-      piece = self.tok.decode(toks[-1], nxt); toks.append(nxt); n += 1
+      piece = self.tok.decode(toks[-1], nxt); toks.append(nxt); n += 1; texte += piece
       yield piece
     self.last = dict(path="chip", tokens=n, seconds=time.perf_counter() - st if st else 0.0, tok_s=n / (time.perf_counter() - st) if st and n else 0.0,
                      prompt_tokens=plen, finished=self.ended)
 
-  def _batch_stream(self, prompts:list[str], steps:int, temperature:float, seed:int|None, top_k:int):
+  def _choose(self, lg:np.ndarray, top_k:int, temperature:float, rng, guide, texte:str) -> int:
+    """one row's next token under a guide: the best CANDIDATES of the row (what a temperature leaves any chance to), their
+    logits plus what the guide has against each (candidate ids, the row's text so far -> a penalty per candidate, -inf: never),
+    then top-k and the sample as without a guide"""
+    k = min(max(top_k, CANDIDATS), lg.size)
+    top = np.argpartition(-lg, k - 1)[:k]
+    score = lg[top] + np.asarray(guide(top.tolist(), texte), np.float64)
+    if top_k and top_k < k: score[np.argsort(-score)[top_k:]] = -np.inf
+    return int(top[np.argmax(score if temperature <= 0 else score / temperature + rng.gumbel(size=k))])
+
+  def _batch_stream(self, prompts:list[str], steps:int, temperature:float, seed:int|None, top_k:int, guide=None):
     """B prompts in parallel: one decoding step runs the B rows' matmuls together. Yields (row, text piece), '' for a row that
     is still reading its prompt or has finished"""
     from tinygrad import Tensor, Variable
     from coral import fused
     B, rng = len(prompts), np.random.default_rng(seed)
     fwd, ids = self._batch(B)
+    lean = getattr(fwd, "numpy", False)
     if ids: fused.SAMPLE.update(temperature=temperature, rng=rng)
     ps = [self.tok.encode(p) for p in prompts]
-    seqs, done = [p[:1] for p in ps], [False] * B
+    seqs, done, textes = [p[:1] for p in ps], [False] * B, list(prompts)
     ts, steps_done = [], 0
     for pos in range(min(steps + max(map(len, ps)), self.max_context - 1)):
       t = time.perf_counter()
-      out = fwd(Tensor(np.array([[s[-1]] for s in seqs], np.int32)), Variable("start_pos", 0, self.max_context - 1).bind(pos)).numpy()
+      x = np.array([[s[-1]] for s in seqs], np.int32)
+      out = fwd(x, pos) if lean else fwd(Tensor(x), Variable("start_pos", 0, self.max_context - 1).bind(pos)).numpy()
       if ids: nxt = out[:, -1]
-      elif temperature <= 0 and not top_k: nxt = out[:, -1, :].argmax(1)
+      elif temperature <= 0 and not top_k and guide is None: nxt = out[:, -1, :].argmax(1)
       else:
         # a sample is drawn among the CANDIDATES of every row: the best few hundred of 32 000, what a temperature leaves any chance to
-        lg, k = out[:, -1, :], min(top_k or 256, out.shape[-1])
+        lg, k = out[:, -1, :], min(max(top_k, CANDIDATS) if guide is not None else top_k or CANDIDATS, out.shape[-1])
         top = np.argpartition(-lg, k - 1, axis=1)[:, :k]
         score = np.take_along_axis(lg, top, 1).astype(np.float64)
+        if guide is not None:                                    # a row still reading its prompt, or finished, is not shown to the guide
+          for i in range(B):
+            if pos + 1 >= len(ps[i]) and not done[i]: score[i] += np.asarray(guide(top[i].tolist(), textes[i]), np.float64)
         pick = score.argmax(1) if temperature <= 0 else (score / temperature + rng.gumbel(size=score.shape)).argmax(1)
         nxt = top[np.arange(B), pick]
       ts.append(time.perf_counter() - t)
@@ -364,19 +462,29 @@ class TinyLM:
         if pos + 1 < len(ps[i]): s.append(ps[i][pos + 1]); yield i, ""; continue      # still reading the prompt
         if done[i]: yield i, ""; continue
         if int(nxt[i]) == END: done[i] = True; yield i, ""; continue                  # the model ended this story
-        s.append(int(nxt[i])); yield i, self.tok.decode(s[-2], s[-1])
+        s.append(int(nxt[i])); piece = self.tok.decode(s[-2], s[-1]); textes[i] += piece; yield i, piece
       steps_done += 1
       if all(done): break
     step = float(np.median(ts[3:])) if len(ts) > 3 else float(np.mean(ts))
     self.last = dict(path=self.path, batch=B, step_ms=step * 1e3, tok_s=B / step if step else 0.0, seconds=sum(ts), steps=steps_done,
-                     prompt_tokens=sum(map(len, ps)), finished=list(done))
+                     prompt_tokens=sum(map(len, ps)), finished=list(done), lean=lean)
 
-  def generate_batch(self, prompts:list[str], max_new_tokens:int=200, temperature:float=0.8, seed:int|None=None, top_k:int=0) -> list[str]:
-    """several continuations at once: 256 TinyStories in parallel run about eight times faster than one by one"""
-    if len(prompts) == 1 and self.chip is not None: return [self.generate(prompts[0], max_new_tokens, temperature, seed, top_k)]
+  def generate_batch(self, prompts:list[str], max_new_tokens:int=200, temperature:float=0.8, seed:int|None=None, top_k:int=0, guide=None) -> list[str]:
+    """several continuations at once: 256 TinyStories in parallel run about eight times faster than one by one. guide: see _choose"""
+    if len(prompts) == 1 and self.chip is not None: return [self.generate(prompts[0], max_new_tokens, temperature, seed, top_k, guide)]
     outs = [""] * len(prompts)
     with self.lock:
-      for i, piece in self._batch_stream(prompts, max_new_tokens, temperature, seed, top_k): outs[i] += piece
+      for i, piece in self._batch_stream(prompts, max_new_tokens, temperature, seed, top_k, guide): outs[i] += piece
     return outs
 
   def count(self, text:str) -> int: return len(self.tok.encode(text))
+
+def load_guide(path:pathlib.Path|None, lm:TinyLM):
+  """a decoding guide from a Python file: the file's guide(lm) returns what TinyLM.generate takes as `guide` (a function of the
+  candidate token ids and the text so far, giving a penalty per candidate). None without a file"""
+  if path is None: return None
+  import importlib.util
+  path = pathlib.Path(path)
+  spec = importlib.util.spec_from_file_location(path.stem, path)
+  mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
+  return mod.guide(lm)

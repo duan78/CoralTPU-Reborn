@@ -1,22 +1,23 @@
 # The language model on the stick in a web page: a prompt, a few settings, the text as it comes.
-#   .venv\Scripts\python examples\web.py [--model M] [--port 8463] [--presets presets.json]
+#   .venv\Scripts\python examples\web.py [--model M] [--port 8463] [--presets presets.json] [--guide my_guide.py]
 # Then open http://127.0.0.1:8463 in a browser. The page talks to this server only, on the loopback.
 # One generation at a time: the stick is one device, a request waits for the one before. "Variants" asks
 # for several continuations of the same prompt, generated together (the first request for a new number
 # compiles its kernels, a few seconds). --presets gives buttons that fill the prompt box: a JSON list of
-# {"name", "prompt"}, where a | in the prompt marks where the cursor goes.
+# {"name", "prompt"}, where a | in the prompt marks where the cursor goes. --guide loads a decoding guide
+# (docs\llm.md, "guided decoding"): a Python file whose guide(lm) returns it; the page then has a "Guided" box.
 import argparse, json, pathlib, sys, threading, time
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 
-LM, PRESETS, START, LOG = None, [], time.time(), threading.Lock()
+LM, PRESETS, START, LOG, GUIDE = None, [], time.time(), threading.Lock(), None
 
-def generate(prompt:str, max_tokens:int, temperature:float, seed:int|None, top_k:int, n:int):
+def generate(prompt:str, max_tokens:int, temperature:float, seed:int|None, top_k:int, n:int, guide=None):
   """yields (row, text piece) at every step, '' for a row that is still reading its prompt or has finished.
   The caller holds LM.lock until the generator is over (LM.stream takes that lock itself)"""
-  if n == 1: yield from ((0, piece) for piece in LM._chip_stream(prompt, max_tokens, temperature, seed, top_k))
-  else: yield from LM._batch_stream([prompt] * n, max_tokens, temperature, seed, top_k)
+  if n == 1: yield from ((0, piece) for piece in LM._chip_stream(prompt, max_tokens, temperature, seed, top_k, guide))
+  else: yield from LM._batch_stream([prompt] * n, max_tokens, temperature, seed, top_k, guide)
 
 class Handler(BaseHTTPRequestHandler):
   protocol_version = "HTTP/1.1"            # keep-alive: the browser holds one connection for a whole stream
@@ -41,7 +42,7 @@ class Handler(BaseHTTPRequestHandler):
     if path == "/health":
       return self.send(200, dict(status="ok", model=LM.name, device="Coral Edge TPU", path=LM.path, clock=LM.clock,
                                  context=LM.max_context, checkpoint=str(LM.path_file), busy=LM.lock.locked(),
-                                 presets=[p.get("name", "") for p in PRESETS], uptime_s=round(time.time() - START, 1)))
+                                 presets=[p.get("name", "") for p in PRESETS], guide=bool(GUIDE), uptime_s=round(time.time() - START, 1)))
     if path == "/presets":
       return self.send(200, PRESETS)
     self.send(404, dict(error=dict(message=f"no {path} here", type="invalid_request_error")))
@@ -63,6 +64,7 @@ class Handler(BaseHTTPRequestHandler):
       n = max(1, min(int(body.get("n", 1)), 64))
       temperature, top_k, seed = float(body.get("temperature", 0.0)), int(body.get("top_k", 0)), body.get("seed")
       max_tokens = max(1, min(int(body.get("max_tokens", 200)), LM.max_context - 2 - LM.count(prompt)))
+      guide = GUIDE if (GUIDE is not None and body.get("guide", True)) else None     # a loaded guide is used unless the page says no
     except (ValueError, KeyError, TypeError) as e:
       return self.send(400, dict(error=dict(message=f"bad request: {e!r}", type="invalid_request_error")))
     self.send_response(200)
@@ -76,13 +78,13 @@ class Handler(BaseHTTPRequestHandler):
     try:
       with LM.lock:
         debut = time.perf_counter()
-        gen = generate(prompt, max_tokens, temperature, seed, top_k, n)
+        gen = generate(prompt, max_tokens, temperature, seed, top_k, n, guide)
         try:
           for row, piece in gen:
             if piece: event(dict(type="piece", row=row, text=piece))
         finally: gen.close()                                   # the page gone in the middle: the lock is given back
         last = dict(LM.last)
-      event(dict(type="done", wall_s=round(time.perf_counter() - debut, 3), **last))
+      event(dict(type="done", wall_s=round(time.perf_counter() - debut, 3), guided=guide is not None, **last))
     except (BrokenPipeError, ConnectionResetError):
       return                                                      # the page went away or asked to stop: the stick is free again
     except RuntimeError as e:                                      # the stick stopped answering: say so, keep serving
@@ -96,13 +98,15 @@ if __name__ == "__main__":
   ap.add_argument("--tokenizer", default=None)
   ap.add_argument("--calib", type=pathlib.Path, default=None, help="a file with passages of what the model writes (default: next to the checkpoint)")
   ap.add_argument("--presets", type=pathlib.Path, default=None, help="a JSON list of {name, prompt}: buttons that fill the prompt box")
+  ap.add_argument("--guide", type=pathlib.Path, default=None, help="a Python file whose guide(lm) returns a decoding guide (docs\\llm.md)")
   a = ap.parse_args()
   for s in (sys.stdout, sys.stderr): s.reconfigure(encoding="utf-8", errors="replace")
   import llm_reborn as lr
   st = time.perf_counter()
   LM = lr.TinyLM(a.model, a.tokenizer, clock="max", calib_text=a.calib)
   if a.presets: PRESETS = json.loads(a.presets.read_text(encoding="utf-8-sig"))
+  GUIDE = lr.load_guide(a.guide, LM)
   LM.generate(LM.calib_text.split("|")[0][:60], 4)                 # in the model's language: the first call prepares things
   print(f"{LM.name} on the stick ({LM.path} path, {LM.clock} clock), ready in {time.perf_counter() - st:.1f} s, "
-        f"{len(PRESETS)} prompt presets: http://127.0.0.1:{a.port}", flush=True)
+        f"{len(PRESETS)} prompt presets{' , a decoding guide' if GUIDE is not None else ''}: http://127.0.0.1:{a.port}", flush=True)
   ThreadingHTTPServer(("127.0.0.1", a.port), Handler).serve_forever()

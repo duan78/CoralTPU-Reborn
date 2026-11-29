@@ -1,0 +1,108 @@
+# fine-tune a checkpoint under the stick's quantization (quantization-aware training): the loss is measured on the float twin of
+# what the Coral computes (train\quant_twin.py: every weight and activation on its uint8 grid, gradients straight through), so the
+# weights learn to lose less there. The result is a llama2.c checkpoint like any other: llm_reborn.TinyLM reads it as it is, the
+# stick calibrates it again on its own calibration.
+#   python train\qat.py --init model.bin --data <a folder with train.bin and val.bin> --out <a run folder> --tokens 20e6
+# --chip-quants: the chip path's quantization (a json file from a calibration run; default: tinycoral's own, on float stories);
+# the fused path's ranges come from the calibration file next to the checkpoint (model.calib.txt: see train_model.py)
+import argparse, json, math, pathlib, shutil, sys, time
+import numpy as np
+import torch
+import torch.nn.functional as F
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
+import train.train_model as tm
+import train.quant_twin as qt
+import llm_reborn as lr
+
+if __name__ == "__main__":
+  ap = argparse.ArgumentParser(description="fine-tune a checkpoint under the stick's uint8 quantization")
+  ap.add_argument("--init", required=True, type=pathlib.Path, help="the checkpoint to start from (.bin)")
+  ap.add_argument("--data", required=True, type=pathlib.Path, help="a folder with train.bin and val.bin")
+  ap.add_argument("--out", required=True, type=pathlib.Path)
+  ap.add_argument("--tokens", type=float, default=20e6)
+  ap.add_argument("--val", type=pathlib.Path, default=None, help="validation tokens (default: the data folder's val.bin)")
+  ap.add_argument("--paths", default="chip,fused", help="what to train for, comma separated: chip (one prompt), fused (batches); the steps alternate")
+  ap.add_argument("--chip-quants", type=pathlib.Path, default=None, help="the chip path's quantization as json; default: tinycoral's own calibration")
+  ap.add_argument("--stories", type=int, default=8, help="float stories of tinycoral's calibration, without --chip-quants")
+  ap.add_argument("--calib", type=pathlib.Path, default=None, help="calibration passages of the fused path (default: <init>.calib.txt)")
+  ap.add_argument("--tokenizer", type=pathlib.Path, default=None, help="tokenizer.bin (default: tinycoral's)")
+  ap.add_argument("--seq", type=int, default=128); ap.add_argument("--micro", type=int, default=16, help="sequences a forward pass")
+  ap.add_argument("--accum", type=int, default=2, help="forward passes an optimizer step")
+  ap.add_argument("--lr", type=float, default=1e-4); ap.add_argument("--min-lr", type=float, default=1e-5)
+  ap.add_argument("--warmup", type=int, default=50, help="optimizer steps"); ap.add_argument("--wd", type=float, default=0.01)
+  ap.add_argument("--threads", type=int, default=32); ap.add_argument("--seed", type=int, default=0)
+  ap.add_argument("--save-every", type=int, default=500); ap.add_argument("--val-every", type=int, default=100); ap.add_argument("--val-seqs", type=int, default=32)
+  ap.add_argument("--garde-derniers", type=int, default=4, metavar="N", help="keep the last N checkpoints as dernier_<step>.bin, to average them")
+  a = ap.parse_args()
+  torch.set_num_threads(a.threads); torch.manual_seed(a.seed); rng = np.random.default_rng(a.seed)
+  for s in (sys.stdout, sys.stderr): s.reconfigure(encoding="utf-8", errors="replace")
+  a.out.mkdir(parents=True, exist_ok=True)
+  train, _ = tm.lire_jetons(a.data / "train.bin"); val, _ = tm.lire_jetons(a.val or a.data / "val.bin")
+  model = qt.charger(a.init)
+  chemins = [c.strip() for c in a.paths.split(",") if c.strip()]
+  chip = qt.quantifications(a.init, a.chip_quants, a.stories) if "chip" in chemins else None
+  ranges = None
+  if "fused" in chemins:
+    cfg, w = lr.load_checkpoint(a.init)
+    ranges = lr.calibrate(a.init, cfg, w, lr.Tokenizer(a.tokenizer or lr.MODELS / "tokenizer.bin", cfg["vocab_size"]), lr.calib_text_for(a.init, a.calib))
+    (a.out / "model.ranges.json").write_text(json.dumps(ranges), encoding="utf-8")   # what it trained under: the stick's batch path reads them next to model.bin
+  jumeaux = [qt.Twin(model, p, chip, ranges) for p in chemins]
+  # the embedding, the attention and the feed-forward weights decay; the norms do not
+  matrices = [p for n, p in model.named_parameters() if p.dim() == 2]
+  autres = [p for p in model.parameters() if p.dim() != 2]
+  opt = torch.optim.AdamW([{"params": matrices, "weight_decay": a.wd}, {"params": autres, "weight_decay": 0.0}], lr=a.lr, betas=(0.9, 0.95), fused=True)
+  par_pas = a.micro * a.accum * a.seq
+  total = int(math.ceil(a.tokens / par_pas))
+  val_pos = np.linspace(0, max(0, len(val) - a.seq - 1), a.val_seqs).astype(np.int64)
+  lots_val = [torch.from_numpy(np.stack([val[p:p + a.seq + 1] for p in val_pos[i:i + 8]]).astype(np.int64)) for i in range(0, len(val_pos), 8)]
+  def lot(positions) -> torch.Tensor: return torch.from_numpy(np.stack([train[p:p + a.seq + 1] for p in positions]).astype(np.int64))
+  def perte(j:qt.Twin, x:torch.Tensor) -> torch.Tensor:
+    """the cross entropy of a twin on a batch [B, seq + 1]"""
+    lg = j(x[:, :-1])
+    return F.cross_entropy(lg.reshape(-1, lg.shape[-1]).float(), x[:, 1:].reshape(-1))
+  def validation() -> dict:
+    """float loss and each twin's loss on val_seqs fixed sequences"""
+    model.eval(); out = {"float": 0.0, **{j.path: 0.0 for j in jumeaux}}
+    with torch.no_grad():
+      for x in lots_val:
+        out["float"] += float(model.loss(x))
+        for j in jumeaux: out[j.path] += float(perte(j, x))
+    model.train()
+    return {k: v / len(lots_val) for k, v in out.items()}
+  def sauver():
+    tm.ecrire_bin(a.out / "model.bin", model)
+    garder = a.out / f"dernier_{pas:05d}.bin"
+    shutil.copyfile(a.out / "model.bin", garder)
+    for ancien in sorted(a.out.glob("dernier_*.bin"))[:-a.garde_derniers]: ancien.unlink()
+  def lr_now() -> float:
+    if pas < a.warmup: return a.lr * (pas + 1) / a.warmup
+    r = min(1.0, (pas - a.warmup) / max(1, total - a.warmup))
+    return a.min_lr + 0.5 * (a.lr - a.min_lr) * (1 + math.cos(math.pi * r))
+  print(f"{sum(p.numel() for p in model.parameters()) / 1e6:.1f} M parameters from {a.init.name}; paths {chemins}; corpus {len(train) / 1e6:.1f} M tokens; "
+        f"{par_pas} tokens a step, {total} steps = {total * par_pas / 1e6:.0f} M tokens", flush=True)
+  journal = (a.out / "log.txt").open("a", encoding="utf-8")
+  def dire(s:str): print(s, flush=True); journal.write(s + "\n"); journal.flush()
+  v = validation(); dire("before: " + "  ".join(f"{k} {x:.4f}" for k, x in v.items()))
+  pertes, deb, t10, pas, faits = [], time.perf_counter(), time.perf_counter(), 0, 0
+  model.train()
+  for g in opt.param_groups: g["lr"] = lr_now()
+  while pas < total:
+    for i in range(a.accum):
+      x = lot(rng.integers(0, max(1, len(train) - a.seq - 1), a.micro))
+      with torch.autocast("cpu", enabled=False):
+        p = perte(jumeaux[pas % len(jumeaux)], x) / a.accum
+      p.backward(); pertes.append(float(p.detach()) * a.accum)
+    torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+    opt.step(); opt.zero_grad(set_to_none=True)
+    pas += 1; faits += par_pas
+    for g in opt.param_groups: g["lr"] = lr_now()
+    if pas % 10 == 0 or pas == total:
+      debit = 10 * par_pas / max(1e-9, time.perf_counter() - t10); t10 = time.perf_counter()
+      ligne = f"step {pas:5d}/{total}  {faits / 1e6:6.2f} M tokens  loss {np.mean(pertes[-10:]):.3f}  lr {lr_now():.2e}  {debit:5.0f} tok/s  {(time.perf_counter() - deb) / 60:5.1f} min  reste {(total - pas) * par_pas / debit / 60:4.0f} min"
+      if pas % a.val_every == 0 or pas == total:
+        v = validation(); ligne += "  val " + " ".join(f"{k[:2]} {x:.4f}" for k, x in v.items())
+        (a.out / "val.tsv").open("a", encoding="utf-8").write(f"{pas}\t{faits}\t" + "\t".join(f"{v[k]:.4f}" for k in ["float"] + [j.path for j in jumeaux]) + "\n")
+      dire(ligne)
+    if pas % a.save_every == 0 or pas == total: sauver()
+  journal.close()
+  print("done", flush=True)

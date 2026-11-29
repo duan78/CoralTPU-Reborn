@@ -24,7 +24,7 @@ if __name__ == "__main__":
   cache = HERE / "tinycoral" / "models" / f"calib_{hashlib.sha1(lr.CALIB.encode()).hexdigest()[:12]}.json"
   ranges = {k: tuple(v) for k, v in json.loads(cache.read_text()).items()}
   if len(ranges) != 1 + 5 * 6: print(f"not TinyStories-15M's ranges in {cache.name}: {len(ranges)} entries"); sys.exit(1)
-  lm = lr.TinyLM("tinystories15m", clock="max", path="fused", ranges=ranges)
+  lm = lr.TinyLM("tinystories15m", clock="max", path="fused", ranges=ranges, lean=False)   # tinygrad's steps, as tinycoral's
   st = time.perf_counter()
   mine = [(p + o).split("\n")[0].rstrip() for p, o in zip(ps, lm.generate_batch(ps, STEPS, temperature=0.0))]
   same = [m == t.rstrip() or m.startswith(t.rstrip()) for m, t in zip(mine, theirs)]   # the script counts its steps from the prompt's first token

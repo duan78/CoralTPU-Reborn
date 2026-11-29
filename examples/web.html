@@ -51,6 +51,7 @@
       <div><label for="tokens">Max tokens</label><input id="tokens" type="number" min="1" max="255" step="1" value="150"></div>
       <div><label for="n">Variants</label><input id="n" type="number" min="1" max="64" step="1" value="1"></div>
       <div><label for="seed">Seed</label><input id="seed" type="number" min="0" max="99999999" step="1" value="0"></div>
+      <div id="guidediv" hidden><label for="guided">Guided decoding <span id="guideinfo"></span></label><input id="guided" type="checkbox" checked style="width:auto"></div>
     </div>
     <div class="row" style="margin-top:14px">
       <button class="primary" id="go">Generate</button>
@@ -82,6 +83,7 @@ async function health() {
     const h = await (await fetch("health")).json();
     $("model").textContent = h.model;
     $("info").textContent = `${h.path} path · ${h.clock} clock · ${h.context} tokens of context at most · up for ${Math.floor(h.uptime_s / 60)} min`;
+    $("guidediv").hidden = !h.guide;                              // the server was given a guide: the box appears, ticked
   } catch (e) { $("info").textContent = "the server does not answer"; }
 }
 
@@ -91,13 +93,14 @@ function handle(ev) {
     const ended = Array.isArray(ev.finished) ? ev.finished : [ev.finished];
     cards.forEach((c, i) => { c.text.classList.remove("cursor"); c.end.textContent = ended[i] ? "ended by the model" : "cut by the token limit"; });
     const tokens = ev.tokens || (ev.steps && ev.batch ? `about ${ev.steps * ev.batch}` : "");
-    $("status").textContent = `${tokens} tokens in ${ev.wall_s} s · ${ev.tok_s.toFixed(0)} tokens/s · ${ev.path} path` + (ev.batch ? ` (batch of ${ev.batch})` : "");
+    $("status").textContent = `${tokens} tokens in ${ev.wall_s} s · ${ev.tok_s.toFixed(0)} tokens/s · ${ev.path} path` + (ev.batch ? ` (batch of ${ev.batch})` : "") + (ev.guided ? " · guided" : "");
   } else if (ev.type === "error") $("status").textContent = ev.message;
 }
 
 async function generate() {
   const body = { prompt: $("prompt").value, temperature: parseFloat($("temperature").value), top_k: parseInt($("topk").value),
-                 max_tokens: parseInt($("tokens").value), n: parseInt($("n").value), seed: parseInt($("seed").value) };
+                 max_tokens: parseInt($("tokens").value), n: parseInt($("n").value), seed: parseInt($("seed").value),
+                 guide: !$("guidediv").hidden && $("guided").checked };
   if (!body.prompt.trim() || controller) return;
   controller = new AbortController();
   $("go").disabled = true; $("stop").disabled = false; $("dot").classList.add("busy");

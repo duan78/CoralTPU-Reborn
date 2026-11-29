@@ -27,3 +27,6 @@ runs/
 *.npy
 *.bin
 *.db
+
+# what the boot tasks ran (tools\install_boot_task.cmd)
+boot_task.log

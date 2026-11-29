@@ -15,13 +15,13 @@ from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 
-LM, MODEL_ID, START, LOG = None, None, time.time(), threading.Lock()
+LM, MODEL_ID, START, LOG, GUIDE = None, None, time.time(), threading.Lock(), None
 
-def generate(prompts:list[str], max_tokens:int, temperature:float, seed:int|None, top_k:int):
+def generate(prompts:list[str], max_tokens:int, temperature:float, seed:int|None, top_k:int, guide=None):
   """yields (row, text piece) at every step, '' for a row that is still reading its prompt or has finished.
   The caller holds LM.lock until the generator is over: LM.last is this generation's as long as it does"""
-  if len(prompts) == 1 and LM.chip is not None: yield from ((0, piece) for piece in LM._chip_stream(prompts[0], max_tokens, temperature, seed, top_k))
-  else: yield from LM._batch_stream(prompts, max_tokens, temperature, seed, top_k)
+  if len(prompts) == 1 and LM.chip is not None: yield from ((0, piece) for piece in LM._chip_stream(prompts[0], max_tokens, temperature, seed, top_k, guide))
+  else: yield from LM._batch_stream(prompts, max_tokens, temperature, seed, top_k, guide)
 
 def finish(row:int, last:dict) -> str:
   f = last.get("finished", False)
@@ -46,7 +46,7 @@ class Handler(BaseHTTPRequestHandler):
     path = self.path.split("?")[0]
     if path in ("/", "/health"):
       return self.send(200, dict(status="ok", model=MODEL_ID, device="Coral Edge TPU", path=LM.path, clock=LM.clock, context=LM.max_context,
-                                 checkpoint=str(LM.path_file), last=LM.last, uptime_s=round(time.time() - START, 1)))
+                                 checkpoint=str(LM.path_file), last=LM.last, guide=bool(GUIDE), uptime_s=round(time.time() - START, 1)))
     if path == "/v1/models":
       return self.send(200, dict(object="list", data=[dict(id=MODEL_ID, object="model", created=int(START), owned_by="coral-reborn",
                                                            context_window=LM.max_context)]))
@@ -77,6 +77,7 @@ class Handler(BaseHTTPRequestHandler):
       max_tokens = max(1, min(int(body.get("max_tokens", body.get("max_new_tokens", 200))), LM.max_context - 2 - max(LM.count(p) for p in prompts)))
       temperature, top_k, seed = float(body.get("temperature", 1.0)), int(body.get("top_k", 0)), body.get("seed")
       stream, echo = bool(body.get("stream", False)), bool(body.get("echo", False))
+      guide = GUIDE if (GUIDE is not None and body.get("guide", True)) else None     # a loaded guide is used unless the request says no
     except (ValueError, KeyError, TypeError) as e:
       return self.send(400, dict(error=dict(message=f"bad request: {e!r}", type="invalid_request_error")))
     cid, created = ("chatcmpl-" if chat else "cmpl-") + uuid.uuid4().hex[:24], int(time.time())
@@ -95,7 +96,7 @@ class Handler(BaseHTTPRequestHandler):
       try:
         if chat: chunk([dict(index=0, delta=dict(role="assistant", content=""), finish_reason=None)])
         with LM.lock:
-          gen = generate(prompts, max_tokens, temperature, seed, top_k)
+          gen = generate(prompts, max_tokens, temperature, seed, top_k, guide)
           try:
             for row, piece in gen:
               if not piece: continue
@@ -121,7 +122,7 @@ class Handler(BaseHTTPRequestHandler):
       return
     try:
       with LM.lock:
-        for row, piece in generate(prompts, max_tokens, temperature, seed, top_k):
+        for row, piece in generate(prompts, max_tokens, temperature, seed, top_k, guide):
           if piece: texts[row] += piece; gens[row] += 1
         last = dict(LM.last)
     except RuntimeError as e:                                  # the stick stopped answering: say so, keep serving
@@ -144,12 +145,14 @@ if __name__ == "__main__":
   ap.add_argument("--clock", default="max", choices=("high", "max"))
   ap.add_argument("--id", default=None, help="the model name clients ask for (default: from the checkpoint's)")
   ap.add_argument("--warm", default="", help="batch sizes to compile at start, like 4,16,64")
+  ap.add_argument("--guide", type=pathlib.Path, default=None, help="a Python file whose guide(lm) returns a decoding guide (docs\\llm.md)")
   a = ap.parse_args()
   for s in (sys.stdout, sys.stderr): s.reconfigure(encoding="utf-8", errors="replace")
   import llm_reborn as lr
   st = time.perf_counter()
   LM = lr.TinyLM(a.model, a.tokenizer, clock=a.clock, calib_text=a.calib)
   MODEL_ID = a.id or LM.name.lower().replace("stories", "tinystories-") + "-edge-tpu"
+  GUIDE = lr.load_guide(a.guide, LM)
   chaud = "Once upon a time" if LM.calib_text is lr.CALIB else LM.calib_text.split("|")[0][:80]     # in the model's language
   LM.generate(chaud, 4)
   for b in [int(x) for x in a.warm.split(",") if x.strip()]:

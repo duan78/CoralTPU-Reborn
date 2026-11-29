@@ -107,5 +107,18 @@ if __name__ == "__main__":
             passages == tm.ecrire_calib(sortie, jetons, ht, 2, 0) and sortie.read_text(encoding="utf-8") == "\n\n".join(passages) + "\n"
             and lr.calib_text_for(d / "entraine" / "model.bin") == "|".join(passages))
     else: print("INFO  no llama2-tokenizer.json: the trainer's calibration file not tried")
+  # the float twin of the stick's arithmetic (train\quant_twin.py): with nothing on a grid and the norm's epsilon of the float
+  # model, it is the model itself (the chip's norm has none: hence the twin's default); and the guide of examples\guide_basic.py
+  # forbids what it says
+  import quant_twin as qt, types
+  with torch.no_grad():
+    jumeau = qt.Twin(modele, "chip", [{} for _ in modele.layers], None, weights=False, acts=False, resid=False, eps=1e-5)(torch.tensor([toks]))[0].numpy()
+    ecart = float(np.abs(jumeau - modele(torch.tensor([toks]))[0].numpy()).max())
+  check("the float twin of the stick's arithmetic, nothing on a grid: the model's logits", ecart < 0.05, f"largest gap {ecart:.5f} over {len(toks)} tokens")
+  g = lr.load_guide(HERE / "examples" / "guide_basic.py", types.SimpleNamespace(tok=tok))
+  ids = [tok.lookup[p] for p in (b" the", b".", b" cat")]
+  p1, p2 = g(ids, "The cat saw the"), g(ids, "The cat sat. The cat sat")
+  check("the guide of examples\\guide_basic.py: a word after itself and a sentence already written are forbidden",
+        p1[0] == -np.inf and p1[1] == 0 and p2[1] == -np.inf and p2[2] == 0, f"after 'The cat saw the': {p1.tolist()}, after 'The cat sat. The cat sat': {p2.tolist()}")
   print("ALL PASS" if ok else "FAILURES", flush=True)
   sys.exit(0 if ok else 1)
