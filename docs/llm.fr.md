@@ -205,7 +205,7 @@ Deux limites à connaître. Le modèle de 15M paramètres reste petit : il produ
 | Le 260K et le 42M, que tinycoral ne connaît pas | `bench\llm_check.py tinystories260k` | l'histoire commence comme celle du modèle en flottant : 179 caractères identiques (260K), 56 (42M), puis un mot diffère |
 | Le serveur | `bench\server_check.py` | 21 vérifications : routes, flux, graines, quatre requêtes à la fois, erreurs 400 et 404, et le client Python officiel d'OpenAI |
 | La durée | `bench\llm_endurance.py` | 167 histoires en 150 s, sans erreur ni ralentissement |
-| Sans la clé, sur toute machine | `train\check_model.py` | 19 vérifications : le modèle, son export, le `.pt` de llama2.c, le vocabulaire contre celui de Hugging Face, le fichier de calibration, le jumeau flottant de la clé, un guide de décodage, la liste des jetons d'un point de contrôle, la sonde des tâches de démarrage (Windows seulement) |
+| Sans la clé, sur toute machine | `train\check_model.py` | 20 vérifications : le modèle, son export, le `.pt` de llama2.c, le vocabulaire contre celui de Hugging Face, le fichier de calibration, le jumeau flottant de la clé, un guide de décodage, la liste des jetons d'un point de contrôle, la sonde des tâches de démarrage (Windows seulement), que le chemin par lots en numpy et les pas de tinygrad donnent les mêmes logits sous MOCKCORAL |
 
 Deux calibrations du même modèle, en flottant, diffèrent au sixième chiffre : quelques poids s'arrondissent autrement, et le décodage glouton bifurque au premier mot qui change. Avec sa propre calibration, 13 histoires sur 16 commencent comme celles de tinycoral ; c'est pour cela que la comparaison stricte se fait avec les plages de tinycoral.
 

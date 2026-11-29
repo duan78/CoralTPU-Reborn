@@ -129,5 +129,9 @@ if __name__ == "__main__":
     check("the probe of the boot tasks tells whether a Coral waits by its exit code, and says nothing", r.returncode in (0, 1) and not r.stdout and not r.stderr,
           f"code {r.returncode}, output {r.stdout!r} {r.stderr!r}")
   else: print("INFO  not Windows: the probe of the boot tasks not tried")
+  # the two batch paths agree without a stick (bench\paths_agree.py under MOCKCORAL=1): the lean one in numpy, tinygrad's steps
+  r = subprocess.run([sys.executable, str(HERE / "bench" / "paths_agree.py"), "4", "24"], capture_output=True, text=True, encoding="utf-8", errors="replace",
+                     env={**os.environ, "MOCKCORAL": "1"})
+  check("the lean batch path (numpy) and tinygrad's steps give the same logits, MOCKCORAL=1", r.returncode == 0, (r.stdout.strip().splitlines() or r.stderr.strip().splitlines() or [""])[-1][:160])
   print("ALL PASS" if ok else "FAILURES", flush=True)
   sys.exit(0 if ok else 1)

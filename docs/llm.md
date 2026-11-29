@@ -205,7 +205,7 @@ Two limits to know. The 15M-parameter model stays small: it produces the turn of
 | The 260K and the 42M, which tinycoral does not know | `bench\llm_check.py tinystories260k` | the story begins like the float model's: 179 identical characters (260K), 56 (42M), then one word differs |
 | The server | `bench\server_check.py` | 21 checks: routes, streams, seeds, four requests at once, 400 and 404 errors, and OpenAI's official Python client |
 | The duration | `bench\llm_endurance.py` | 167 stories in 150 s, no error, no slowdown |
-| Without the stick, on any machine | `train\check_model.py` | 19 checks: the model, its export, llama2.c's `.pt`, the vocabulary against Hugging Face's, the calibration file, the float twin of the stick, a decoding guide, a checkpoint's token list, the boot tasks' probe (Windows only) |
+| Without the stick, on any machine | `train\check_model.py` | 20 checks: the model, its export, llama2.c's `.pt`, the vocabulary against Hugging Face's, the calibration file, the float twin of the stick, a decoding guide, a checkpoint's token list, the boot tasks' probe (Windows only), that the lean batch path and tinygrad's steps give the same logits under MOCKCORAL |
 
 Two calibrations of the same model, in float, differ at the sixth digit: a few weights round the other way, and greedy decoding turns at the first token that changes. With its own calibration, 13 of 16 stories begin as tinycoral's; that is why the strict comparison is made with tinycoral's ranges.
 
