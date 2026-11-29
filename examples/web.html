@@ -13,6 +13,7 @@
   header .info { color:var(--muted); font-size:13px; }
   header .dot { width:9px; height:9px; border-radius:50%; background:var(--accent); margin-left:auto; flex:none; }
   header .dot.busy { background:var(--busy); }
+  header .dot.away { background:#f85149; }
   main { display:grid; grid-template-columns: minmax(320px, 440px) 1fr; gap:18px; padding:18px 22px; align-items:start; }
   @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
   .panel { background:var(--panel); border:1px solid var(--border); border-radius:8px; padding:14px; }
@@ -82,7 +83,11 @@ async function health() {
   try {
     const h = await (await fetch("health")).json();
     $("model").textContent = h.model;
-    $("info").textContent = `${h.path} path · ${h.clock} clock · ${h.context} tokens of context at most · up for ${Math.floor(h.uptime_s / 60)} min`;
+    $("info").textContent = h.stick && h.stick !== "ok"
+      ? (h.stick === "bootloader" ? "the stick is in its bootloader: it boots by itself within a minute, this page follows it"
+                                  : "the stick is away: plug it in again, this page follows it")
+      : `${h.path} path · ${h.clock} clock · ${h.context} tokens of context at most · up for ${Math.floor(h.uptime_s / 60)} min`;
+    $("dot").classList.toggle("away", !!h.stick && h.stick !== "ok");
     $("guidediv").hidden = !h.guide;                              // the server was given a guide: the box appears, ticked
   } catch (e) { $("info").textContent = "the server does not answer"; }
 }

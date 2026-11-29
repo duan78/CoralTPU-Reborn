@@ -49,7 +49,7 @@ setup.cmd
 
 À chaque mise sous tension, la clé revient dans son chargeur de démarrage : `boot_coral.py` envoie le firmware, le relit, puis redémarre le port — par une invite administrateur sur ce PC (`pnputil /restart-device`) : acceptez-la. Sans `--elevated`, le script tente le redémarrage sans droits et s'arrête si le hub le refuse.
 
-Aussi : `examples\classify.py image.jpg` dit ce que montre une image ; `examples\llm_server.py` sert une API au format OpenAI sur http://127.0.0.1:8462/v1 ; `examples\web.py` sert une page pour essayer le modèle dans un navigateur, http://127.0.0.1:8463 ; [docs\llm.fr.md](docs/llm.fr.md) contient tout sur les modèles de langage ; `MOCKCORAL=1` remplace la clé par son modèle numpy, pour essayer sans le matériel.
+Aussi : `examples\classify.py image.jpg` dit ce que montre une image ; `examples\llm_server.py` sert une API au format OpenAI sur http://127.0.0.1:8462/v1 ; `examples\web.py` sert une page pour essayer le modèle dans un navigateur, http://127.0.0.1:8463 (sous Windows la page suit la clé : débranchée, elle le dit ; rebranchée, la clé démarre toute seule en moins d'une minute et la page revient d'elle-même) ; [docs\llm.fr.md](docs/llm.fr.md) contient tout sur les modèles de langage ; `MOCKCORAL=1` remplace la clé par son modèle numpy, pour essayer sans le matériel.
 
 ## Ce qui marche
 

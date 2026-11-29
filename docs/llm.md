@@ -85,6 +85,8 @@ print(r.choices[0].text)
 
 Then open http://127.0.0.1:8463. `--presets` takes a JSON list of `{"name", "prompt"}`: each becomes a button that fills the prompt box, a `|` in the prompt marking where the cursor goes.
 
+On Windows the page follows the stick. Every `/health` asks Windows whether a Coral is there (no device is opened): unplugged, the page says so and `/generate` answers 503; plugged in again, the stick sits in its bootloader until the boot tasks start it (a minute at most, `tools\install_boot_task.cmd`), and the server then starts again on it: its handles died with the unplug and a new model would meet the old one's lock, so the whole program goes again, the way it was started, and the page comes back by itself.
+
 **From Python.**
 
 ```python

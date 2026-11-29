@@ -6,12 +6,31 @@
 # compiles its kernels, a few seconds). --presets gives buttons that fill the prompt box: a JSON list of
 # {"name", "prompt"}, where a | in the prompt marks where the cursor goes. --guide loads a decoding guide
 # (docs\llm.md, "guided decoding"): a Python file whose guide(lm) returns it; the page then has a "Guided" box.
-import argparse, json, pathlib, sys, threading, time
+# The server follows the stick: on Windows every /health asks Windows whether a Coral is there (no device is opened).
+# Unplugged, the page says so and /generate answers 503; plugged in again, the stick boots by itself within a minute when
+# the boot tasks are installed (tools\install_boot_task.cmd), and the server then starts again on it: its handles died with
+# the unplug, a new model would meet the old one's lock, so the whole program goes again, the way it was started.
+import argparse, json, os, pathlib, sys, threading, time
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 
 LM, PRESETS, START, LOG, GUIDE = None, [], time.time(), threading.Lock(), None
+LOST = threading.Event()            # the stick was seen away, or failed: it is waited for, and followed when it is back
+
+def stick_state() -> str:
+  '''"ok": a Coral is there, running its firmware; "bootloader": one waits to be booted; "away"; "": nowhere to look
+  (not Windows, or MOCKCORAL). No device is opened: the question goes to Windows only'''
+  if sys.platform != "win32" or os.getenv("MOCKCORAL"): return ""
+  from coral import usbwin as W
+  from coral.dfu import APP_VID, APP_PID, DFU_VID, DFU_PID
+  return "ok" if W.find(APP_VID, APP_PID) else "bootloader" if W.instances(DFU_VID, DFU_PID) else "away"
+
+def follow():
+  '''the stick was unplugged and is back: this program starts again on it, the way it was started'''
+  print(f"{time.strftime('%Y-%m-%d %H:%M:%S')} the stick is back: the server starts again on it", flush=True)
+  for f in (sys.stdout, sys.stderr): f.flush()
+  os.execv(sys.executable, [sys.executable, *sys.argv])
 
 def generate(prompt:str, max_tokens:int, temperature:float, seed:int|None, top_k:int, n:int, guide=None):
   """yields (row, text piece) at every step, '' for a row that is still reading its prompt or has finished.
@@ -40,9 +59,14 @@ class Handler(BaseHTTPRequestHandler):
     if path in ("/", "/index.html"):
       return self.send(200, (HERE / "examples" / "web.html").read_bytes(), "text/html; charset=utf-8")
     if path == "/health":
-      return self.send(200, dict(status="ok", model=LM.name, device="Coral Edge TPU", path=LM.path, clock=LM.clock,
-                                 context=LM.max_context, checkpoint=str(LM.path_file), busy=LM.lock.locked(),
-                                 presets=[p.get("name", "") for p in PRESETS], guide=bool(GUIDE), uptime_s=round(time.time() - START, 1)))
+      state = stick_state()
+      if state not in ("ok", ""): LOST.set()                      # unplugged, or just plugged in and waiting for its boot
+      body = dict(status="ok" if state in ("ok", "") else state, stick=state, model=LM.name, device="Coral Edge TPU", path=LM.path,
+                  clock=LM.clock, context=LM.max_context, checkpoint=str(LM.path_file), busy=LM.lock.locked(),
+                  presets=[p.get("name", "") for p in PRESETS], guide=bool(GUIDE), uptime_s=round(time.time() - START, 1))
+      if state == "ok" and LOST.is_set():                         # back since: said first, then the server goes again on it
+        body["status"] = "back"; self.send(200, body); self.wfile.flush(); return follow()
+      return self.send(200, body)
     if path == "/presets":
       return self.send(200, PRESETS)
     self.send(404, dict(error=dict(message=f"no {path} here", type="invalid_request_error")))
@@ -67,6 +91,15 @@ class Handler(BaseHTTPRequestHandler):
       guide = GUIDE if (GUIDE is not None and body.get("guide", True)) else None     # a loaded guide is used unless the page says no
     except (ValueError, KeyError, TypeError) as e:
       return self.send(400, dict(error=dict(message=f"bad request: {e!r}", type="invalid_request_error")))
+    state = stick_state()
+    if state not in ("ok", ""):
+      LOST.set()
+      return self.send(503, dict(error=dict(message="the stick is away: plug it in again, this server follows it" if state == "away" else
+                                            "the stick is in its bootloader: it boots by itself within a minute (tools\\install_boot_task.cmd)", type="server_error")))
+    if LOST.is_set():                                              # back since: said first, then the server goes again on it
+      self.send(503, dict(error=dict(message="the stick came back: the server starts again on it, ask again in ten seconds", type="server_error")))
+      self.wfile.flush()
+      return follow()
     self.send_response(200)
     self.send_header("Content-Type", "text/event-stream")
     self.send_header("Cache-Control", "no-cache")
@@ -87,7 +120,8 @@ class Handler(BaseHTTPRequestHandler):
       event(dict(type="done", wall_s=round(time.perf_counter() - debut, 3), guided=guide is not None, **last))
     except (BrokenPipeError, ConnectionResetError):
       return                                                      # the page went away or asked to stop: the stick is free again
-    except RuntimeError as e:                                      # the stick stopped answering: say so, keep serving
+    except RuntimeError as e:                                      # the stick stopped answering: say so, keep serving, follow it
+      LOST.set()
       try: event(dict(type="error", message=f"the stick failed: {e}"))
       except OSError: pass
 

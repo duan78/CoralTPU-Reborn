@@ -85,6 +85,8 @@ print(r.choices[0].text)
 
 Puis ouvrir http://127.0.0.1:8463. `--presets` prend une liste JSON de `{"name", "prompt"}` : chacun devient un bouton qui remplit la zone de texte, un `|` dans le texte marquant l'endroit du curseur.
 
+Sous Windows, la page suit la clé. À chaque `/health` le serveur demande à Windows si une clé Coral est là (aucun périphérique n'est ouvert) : débranchée, la page le dit et `/generate` répond 503 ; rebranchée, la clé attend dans son chargeur que les tâches de démarrage la lancent (une minute au plus, `tools\install_boot_task.cmd`), puis le serveur repart sur elle : ses descripteurs sont morts avec le débranchement et un nouveau modèle heurterait le verrou de l'ancien, donc tout le programme recommence, comme il a été lancé, et la page revient d'elle-même.
+
 **Depuis Python.**
 
 ```python
