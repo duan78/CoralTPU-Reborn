@@ -1,10 +1,13 @@
 @echo off
-rem What the "Coral Reborn" tasks run (tools\install_boot_task.cmd installs them): at every sign-in, and again each time
-rem Windows configures or starts a device. The boot tool, with its administrator step (--elevated: no prompt, the tasks have
-rem the highest privileges). When the Coral is already up it says so and leaves at once; when no Coral is in its bootloader is
-rem to be seen (another device's event, or a stick plugged an instant ago) it is tried again twice, 3 s apart.
+rem What the "Coral Reborn" tasks run (tools\install_boot_task.cmd installs them): at every sign-in, and once a minute. Plugging
+rem the stick in writes nothing in any Windows log (29 November 2026: Kernel-PnP's Configuration log records a device's setup only,
+rem its Device Management log the removal only), so no event can wake the boot tool: the task first asks whether a Coral sits in
+rem its bootloader (tools\coral_waiting.py: a fifth of a second, silent, nothing written when there is none), and only then runs
+rem the boot tool with its administrator step (--elevated: no prompt, the tasks have the highest privileges). When the upload
+rem fails it is tried again twice, 3 s apart.
 rem Everything it says goes to boot_task.log, next to the repository.
 cd /d "%~dp0.."
+.venv\Scripts\python.exe tools\coral_waiting.py || goto :eof
 echo. >> boot_task.log
 echo %date% %time% >> boot_task.log
 for /L %%i in (1,1,3) do (

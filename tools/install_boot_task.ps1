@@ -1,12 +1,14 @@
-# Two scheduled tasks that boot the Coral by itself, without a prompt: "boot at sign-in" at every sign-in, "boot when
-# plugged" each time Windows configures or starts a device (tools\boot_on_plug.xml). They run tools\boot_task.cmd with the
-# highest privileges, so installing them asks for the administrator's agreement once (User Account Control).
+# Two scheduled tasks that boot the Coral by itself, without a prompt: "boot at sign-in" at every sign-in, and "boot when plugged"
+# once a minute. They run tools\boot_task.cmd with the highest privileges, so installing them asks for the administrator's
+# agreement once (User Account Control).
+# Why once a minute rather than on the plug: plugging the stick in writes nothing in any Windows log (29 November 2026: Kernel-PnP's
+# Configuration log records a device's setup only, its Device Management log the removal only; an event-triggered task installed
+# that afternoon never ran on two replugs), so no event can wake the boot tool. The minute task first asks tools\coral_waiting.py
+# whether a Coral sits in its bootloader (a fifth of a second, silent, nothing written when there is none) and runs the boot tool
+# only then.
 #   tools\install_boot_task.cmd            install (or install again: the tasks are replaced)
 #   tools\install_boot_task.cmd --remove   remove them
-# What was run is in boot_task.log, next to the repository. Tried on 29 November 2026 at ordinary privileges: Task Scheduler
-# ran boot_task.cmd on demand (return code 0, the log written), the event query gives the stick's own events, and the
-# console opens no window; what waits for an install with the agreement is the event-triggered task (its XML is refused
-# without it), the highest privileges and the boot by itself after a replug.
+# What was run is in boot_task.log, next to the repository.
 param([switch]$Remove)
 $ErrorActionPreference = 'Stop'
 $task = Join-Path $PSScriptRoot 'boot_task.cmd'
@@ -32,14 +34,10 @@ try {
     $regles = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 5) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable
     $t = New-ScheduledTask -Action $action -Trigger (New-ScheduledTaskTrigger -AtLogOn) -Principal $qui -Settings $regles
     Register-ScheduledTask -TaskPath "\$dossier\" -TaskName $nom1 -InputObject $t -Force | Out-Null; Write-Host "installed: $nom1"
-    # the event trigger comes from the XML: UTF-16 with its mark, the declaration saying so (schtasks refuses another encoding)
-    $xml = Join-Path $env:TEMP 'coral_boot_on_plug.xml'
-    $texte = (Get-Content -Raw -Encoding UTF8 (Join-Path $PSScriptRoot 'boot_on_plug.xml')).Replace('{{CONHOST}}', $conhost).Replace('{{TASK}}', $task)
-    [IO.File]::WriteAllText($xml, $texte, [Text.Encoding]::Unicode)
-    $out = cmd /c "schtasks /Create /F /TN `"$dossier\$nom2`" /XML `"$xml`" 2>&1" | Out-String
-    Write-Host $out
-    if ($LASTEXITCODE -ne 0) { throw "the event-triggered task could not be installed ($LASTEXITCODE)" }
-    Write-Host "installed: $nom2"
+    # every minute, for good: no repetition duration given means no end (a duration of [TimeSpan]::MaxValue is refused as out of range)
+    $menute = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Minutes 1)
+    $t = New-ScheduledTask -Action $action -Trigger $menute -Principal $qui -Settings $regles
+    Register-ScheduledTask -TaskPath "\$dossier\" -TaskName $nom2 -InputObject $t -Force | Out-Null; Write-Host "installed: $nom2"
   }
 } catch { Write-Host $_.Exception.Message -ForegroundColor Red }
 Write-Host ''

@@ -123,5 +123,11 @@ if __name__ == "__main__":
   p1, p2 = g(ids, "The cat saw the"), g(ids, "The cat sat. The cat sat")
   check("the guide of examples\\guide_basic.py: a word after itself and a sentence already written are forbidden",
         p1[0] == -np.inf and p1[1] == 0 and p2[1] == -np.inf and p2[2] == 0, f"after 'The cat saw the': {p1.tolist()}, after 'The cat sat. The cat sat': {p2.tolist()}")
+  # the probe of the boot tasks (tools\coral_waiting.py): Windows only; it answers by its exit code and says nothing
+  if sys.platform == "win32":
+    r = subprocess.run([sys.executable, str(HERE / "tools" / "coral_waiting.py")], capture_output=True, text=True)
+    check("the probe of the boot tasks tells whether a Coral waits by its exit code, and says nothing", r.returncode in (0, 1) and not r.stdout and not r.stderr,
+          f"code {r.returncode}, output {r.stdout!r} {r.stderr!r}")
+  else: print("INFO  not Windows: the probe of the boot tasks not tried")
   print("ALL PASS" if ok else "FAILURES", flush=True)
   sys.exit(0 if ok else 1)

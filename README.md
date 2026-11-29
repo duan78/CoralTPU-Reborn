@@ -75,7 +75,7 @@ Measured on 28 November 2026, on one stick and one PC (Windows 11, Ryzen AI, USB
 
 | What is still blocked, or not verified | Why |
 |---|---|
-| Booting the stick after a replug **without** an administrator | the firmware lives in RAM and starts only after a reset of the USB port; this PC's hub refuses it to ordinary programs. `tools\install_boot_task.cmd` asks for the administrator's agreement once and installs two scheduled tasks that then boot the stick by itself, at sign-in and when it is plugged (the command was run by Task Scheduler at ordinary privileges; the install with the highest privileges waits for the administrator's agreement) |
+| Booting the stick after a replug **without** an administrator | the firmware lives in RAM and starts only after a reset of the USB port; this PC's hub refuses it to ordinary programs. `tools\install_boot_task.cmd` asks for the administrator's agreement once and installs two scheduled tasks that then boot the stick by itself, at sign-in and when it is plugged (seen on 29 November 2026: the task booted the stick without a prompt once started; it runs once a minute, since plugging the stick in leaves no trace in the Windows logs) |
 | Models bigger than the chip, with activations sent back to the PC | `deeplab_cityscapes` hung the stick; `bench\catalog.py` now refuses them |
 | Pose (MoveNet) and segmentation (DeepLab v3, EfficientDet) on the PC side | done for detection and classification; pose and segmentation decoding is still to be written |
 | A MobileDet conversion (August) | it runs, but its detections cannot be verified (no twin model) and are strange on the test pictures, under both stacks |
@@ -184,7 +184,7 @@ The port, in `patches\tinycoral-windows.patch`:
 1. **Pose and segmentation on the PC side**: decode MoveNet (27 operations) and DeepLab v3 (resizes, two convolutions, argmax) in numpy, as is done for the SSDs.
 2. **Models in several programs**: make the runtime chain the chip parts, with the PC operations in between. That is the case of the YOLO models compiled by Ultralytics.
 3. **Detection with recent models** (YOLO11n, YOLO26n): a YOLO written in tinygrad must keep its activations on the chip between a convolution and its activation, or they go back and forth over USB at 55 MB/s.
-4. **Automatic boot** after a replug: `tools\install_boot_task.cmd` installs the two scheduled tasks (written from the documentation, waiting for a try on a stick: installing takes an administrator's agreement once).
+4. **Automatic boot** after a replug: `tools\install_boot_task.cmd` installs the two scheduled tasks, at sign-in and once a minute (seen on 29 November 2026: the boot tool run by the task, without a prompt; the minute trigger after a real replug waits to be seen; installing takes an administrator's agreement once).
 5. **The "one transfer at a time" path** of the runtime: report the hang, understand why `deeplab_cityscapes` derails.
 6. **The conversation's memory on the chip** for the language model: today it comes back over USB at every token, hence 300 words/s on a short story and 186 on a long one. Measured: it does not fit in the wide memory as the programs are laid out (8 KB free per tile at the 256th position, for 55 KB of it), so it takes a new placement in tinycoral's generator.
 7. **An installable package.** The Windows port is proposed upstream: [tinycoral#2](https://github.com/FrederikRogalski/tinycoral/pull/2).

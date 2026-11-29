@@ -36,7 +36,7 @@ The first use prepares things on the processor, once, kept in `tinycoral\models`
 
 The two other models, optional: `.venv\Scripts\python get_models.py --all` (1 MB and 167 MB to download).
 
-After a replug the stick is back in its bootloader and needs `boot_coral.py --elevated` again, with its administrator prompt. `tools\install_boot_task.cmd` installs two scheduled tasks that do it by themselves, at every sign-in and each time a device is plugged in, without a prompt (installing asks for the administrator's agreement once; what ran is in `boot_task.log`). Tried at ordinary privileges on 29 November 2026: Task Scheduler ran the command on demand (return code 0, the log written), the event query matches the stick's own events in that log, and the console opens no window. The event-triggered task, the highest privileges and the boot by itself after a replug wait for the install, which needs the administrator's agreement: tell us how it went in an issue.
+After a replug the stick is back in its bootloader and needs `boot_coral.py --elevated` again, with its administrator prompt. `tools\install_boot_task.cmd` installs two scheduled tasks that do it by themselves, without a prompt: at every sign-in, and once a minute (installing asks for the administrator's agreement once; what ran is in `boot_task.log`). Why once a minute: plugging the stick in writes nothing in any Windows log (Kernel-PnP's Configuration log records a device's setup only, its Device Management log the removal only), so no event can trigger anything; a first version on an event trigger, installed on 29 November 2026, never ran on two replugs. The minute task first asks `tools\coral_waiting.py` whether a Coral sits in its bootloader (a fifth of a second, silent, nothing written when there is none) and runs the boot tool only then. Seen on 29 November 2026: Task Scheduler runs the tool with the highest privileges and without a prompt (the stick came back in application mode in 0.73 s when the task was started by hand); the minute trigger after a real replug is the part that waits to be seen.
 
 ## Using it
 
@@ -203,7 +203,7 @@ Two limits to know. The 15M-parameter model stays small: it produces the turn of
 | The 260K and the 42M, which tinycoral does not know | `bench\llm_check.py tinystories260k` | the story begins like the float model's: 179 identical characters (260K), 56 (42M), then one word differs |
 | The server | `bench\server_check.py` | 21 checks: routes, streams, seeds, four requests at once, 400 and 404 errors, and OpenAI's official Python client |
 | The duration | `bench\llm_endurance.py` | 167 stories in 150 s, no error, no slowdown |
-| Without the stick, on any machine | `train\check_model.py` | 18 checks: the model, its export, llama2.c's `.pt`, the vocabulary against Hugging Face's, the calibration file, the float twin of the stick, a decoding guide, a checkpoint's token list |
+| Without the stick, on any machine | `train\check_model.py` | 19 checks: the model, its export, llama2.c's `.pt`, the vocabulary against Hugging Face's, the calibration file, the float twin of the stick, a decoding guide, a checkpoint's token list, the boot tasks' probe (Windows only) |
 
 Two calibrations of the same model, in float, differ at the sixth digit: a few weights round the other way, and greedy decoding turns at the first token that changes. With its own calibration, 13 of 16 stories begin as tinycoral's; that is why the strict comparison is made with tinycoral's ranges.
 
