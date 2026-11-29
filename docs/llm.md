@@ -97,6 +97,8 @@ stories = lm.generate_batch(["Once upon a time"] * 128)     # 128 stories in par
 lm = TinyLM("tinystories42m")                    # another checkpoint
 ```
 
+**Only the tokens of the corpus.** The Llama-2 vocabulary has 32,000 tokens; a corpus of one domain uses a third of them (9,615 for the private French one). Keep the list next to the checkpoint as `<name>.tokens.txt` (`train\used_tokens.py` writes it from the corpus's token file, `train\build_tokens.py` writes `used_tokens.txt`), and the classifier computes the logits of those only: three times fewer weights to read at every step, and a token of another language can no longer come out. `TinyLM(…, tokens=False)` ignores the list.
+
 `TinyLM(…, clock="high")` stays at 250 MHz. Without the stick, `MOCKCORAL=1` runs the chip's theoretical model on the processor, at 36 words/s: enough to try before plugging in.
 
 **Guided decoding.** A small model writes words that do not exist, a word twice in a row, phrases the corpus would not allow. A guide looks at every step's candidates before the draw, and says what each has against it:
@@ -159,6 +161,8 @@ A model of the 15M's shape (288 dimensions, 768 hidden, 6 layers, 6 heads, 256 o
    .venv\Scripts\python examples\chat.py --model mon-modele\model.bin
    .venv\Scripts\python examples\llm_server.py --model mon-modele\model.bin --id mon-modele
    ```
+
+   And `model.tokens.txt` next to it too: `python train\used_tokens.py donnees\train.bin > mon-modele\model.tokens.txt` (the token ids the corpus uses: with them the stick reads three times fewer weights a step, docs\results.md).
 
    On these passages the processor runs the float model to know between which bounds every 8-bit result goes: they must then be written in the model's language and domain. Another file is given with `--calib passages.txt` (passages separated by blank lines). Only the batch path needs it: for one prompt alone, the calibration depends on the weights only.
 

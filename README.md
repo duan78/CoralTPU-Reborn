@@ -68,6 +68,7 @@ Measured on 28 November 2026, on one stick and one PC (Windows 11, Ryzen AI, USB
 | A usable language model: library, terminal chat, OpenAI-compatible API server | verified with OpenAI's official client; 260K to 42M parameters; 150 s in a row without slowing down |
 | In continuous use | 20 s at 250 MHz and 30 s at 500 MHz without drift, identical outputs from the first call to the last |
 | The batch path's step in numpy between the chip's programs (29 November) | the same loss on the stick; **1,910 tokens/s added up over 32 stories** (708 in tinygrad's kernels), 1,815 over 63 stories at the 200th position (357) |
+| The classifier on the corpus's tokens only (a third of the vocabulary; `<name>.tokens.txt` next to a checkpoint) | 5 to 15 % faster on both paths, same texts, same loss |
 | A decoding guide on a private French model (a 130,000-word dictionary) | **99.2 to 100 % of the texts without an unknown word**, 92.7 to 95.4 % without the guide; no word twice; same likelihood under the model |
 | A checkpoint fine-tuned under the stick's 8 bits (`train\qat.py`) | on the stick the gap to the float model goes from +0.061 to +0.033 nats for one prompt, +0.068 to +0.035 in batches; the float model gives 0.010 |
 

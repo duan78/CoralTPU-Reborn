@@ -97,6 +97,8 @@ stories = lm.generate_batch(["Once upon a time"] * 128)     # 128 histoires en p
 lm = TinyLM("tinystories42m")                    # un autre point de contrôle
 ```
 
+**Seulement les jetons du corpus.** Le vocabulaire de Llama-2 a 32 000 jetons ; un corpus d'un seul domaine en utilise un tiers (9 615 pour le français privé). Garde la liste à côté du point de contrôle sous le nom `<nom>.tokens.txt` (`train\used_tokens.py` l'écrit depuis le fichier de jetons du corpus, `train\build_tokens.py` écrit `used_tokens.txt`), et le classifieur ne calcule les logits que de ceux-là : trois fois moins de poids à lire à chaque pas, et un jeton d'une autre langue ne peut plus sortir. `TinyLM(…, tokens=False)` ignore la liste.
+
 `TinyLM(…, clock="high")` reste à 250 MHz. Sans la clé, `MOCKCORAL=1` exécute sur le processeur le modèle théorique de la puce, à 36 mots/s : de quoi essayer avant de brancher.
 
 **Le décodage guidé.** Un petit modèle écrit des mots qui n'existent pas, un mot deux fois de suite, des tournures que le corpus n'aurait pas permises. Un guide regarde les candidats de chaque pas avant le tirage, et dit ce que chacun a contre lui :
@@ -159,6 +161,8 @@ Un modèle de la forme du 15M (288 dimensions, 768 cachées, 6 couches, 6 têtes
    .venv\Scripts\python examples\chat.py --model mon-modele\model.bin
    .venv\Scripts\python examples\llm_server.py --model mon-modele\model.bin --id mon-modele
    ```
+
+   Et `model.tokens.txt` à côté aussi : `python train\used_tokens.py donnees\train.bin > mon-modele\model.tokens.txt` (les identifiants des jetons que le corpus utilise : avec eux la clé lit trois fois moins de poids par pas, docs\results.fr.md).
 
    Sur ces passages, le processeur fait tourner le modèle flottant pour savoir entre quelles bornes ranger chaque résultat en 8 bits : ils doivent donc être écrits dans la langue et le domaine du modèle. Un autre fichier se donne avec `--calib passages.txt` (des passages séparés par des lignes vides). Seul le chemin par lots en a besoin : pour un prompt seul, la quantification ne dépend que des poids.
 

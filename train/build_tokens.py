@@ -41,4 +41,7 @@ if __name__ == "__main__":
     with (a.out / f"{nom}.bin").open("wb") as f:
       f.write(struct.pack("<3I", MAGIC, VOCAB, len(jetons))); f.write(np.array(jetons, np.uint16).tobytes())
     print(f"{nom}.bin: {len(docs)} documents, {len(jetons) / 1e6:.2f} M tokens ({trop} documents dropped as longer than {a.max_tokens} tokens)", flush=True)
+    if nom == "train":                                           # what a checkpoint of these tokens may write on the stick (llm_reborn.tokens_next_to)
+      (a.out / "used_tokens.txt").write_text("\n".join(map(str, np.unique(jetons).tolist())) + "\n")
+      print(f"used_tokens.txt: {len(np.unique(jetons))} token ids used; copy it next to the checkpoint as <its name>.tokens.txt", flush=True)
   print(f"done in {time.perf_counter() - st:.1f} s", flush=True)

@@ -203,6 +203,19 @@ La part de la clé bouge à peine (18 programmes par pas, 126 Ko d'instructions,
 
 La part de la clé dans un pas passe d'un cinquième à deux tiers : ce qui reste à gagner sur le chemin par lots est sur la clé (18 programmes par pas, environ 1 ms chacun quelle que soit leur taille).
 
+**Seulement les jetons du corpus.** Le corpus français privé utilise 9 615 des 32 000 jetons. Avec la liste gardée à côté du point de contrôle (`<nom>.tokens.txt`), le classifieur calcule 9 615 logits au lieu de 32 000 sur les deux chemins. Sur la clé, mêmes tirages, mêmes textes :
+
+| | Tout le vocabulaire | Les jetons du corpus |
+|---|---|---|
+| Prompt seul, un appel à la 12ᵉ position | 2,95 ms | 2,57 ms |
+| Prompt seul, un appel à la 211ᵉ position | 6,16 ms | 5,64 ms |
+| 8 histoires en lot, un pas | 11,0 ms (729 jetons/s) | 9,8 ms (820) |
+| 32 histoires, un pas | 16,9 ms (1 891 jetons/s) | 15,6 ms (2 053) |
+| 63 histoires, un pas | 28,3 ms (2 225 jetons/s) | 26,8 ms (2 355) |
+| Perte sur 64 passages, prompt seul / par lots | 1,0293 / 1,0315 | 1,0287 / 1,0311 |
+
+Cinq à quinze pour cent plus vite, rien de perdu : les 0,006 % des jetons des pages mises de côté que le corpus n'a jamais vus sont les seuls qu'il ne peut plus prédire.
+
 **Ce que dépense un appel du chemin du modèle entier.** Mesuré le 29 novembre 2026 sur la clé à 500 MHz, l'appel d'un jeton partagé entre le temps de l'exécutable (USB et puce) et celui de l'hôte :
 
 | Positions | Appel | USB et puce | Hôte |

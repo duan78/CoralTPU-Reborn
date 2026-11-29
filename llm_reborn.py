@@ -252,11 +252,13 @@ class FusedNumpy:
   63 rows: a step took 89 ms at the 20th position and 177 at the 200th, of which the chip's 19; the classifier alone took 53 in
   tinygrad's kernels, and the attention's share grew from 17 to 110 with the position"""
   numpy = True                                                   # _batch_stream reads the steps differently
-  def __init__(self, cfg:dict, w:dict, ranges:dict):
+  def __init__(self, cfg:dict, w:dict, ranges:dict, token_ids:np.ndarray|None=None):
     fused_blocks(cfg, w, ranges)
     self.cfg, self.L, self.D, self.H = cfg, cfg["n_layers"], cfg["dim"], cfg["n_heads"]
     self.hd, self.rep = self.D // self.H, cfg["n_heads"] // cfg["n_kv_heads"]
     self.emb, self.out, self.norm = w["tok_embeddings.weight"], np.ascontiguousarray(w["output.weight"].T), w["norm.weight"]
+    self.token_ids = token_ids                                  # the checkpoint's tokens (tokens_next_to): the classifier's rows for those only
+    self.out_r = None if token_ids is None else np.ascontiguousarray(self.out[:, token_ids].T)
     self.ga = np.stack([w[f"layers.{l}.attention_norm.weight"] for l in range(self.L)])
     self.gf = np.stack([w[f"layers.{l}.ffn_norm.weight"] for l in range(self.L)])
     self.freqs = (1.0 / (10000.0 ** (np.arange(0, self.hd, 2, dtype=np.float32)[: self.hd // 2] / self.hd))).astype(np.float32)
@@ -293,7 +295,9 @@ class FusedNumpy:
       p = np.exp(s - s.max(-1, keepdims=True)); p /= p.sum(-1, keepdims=True)
       x = x + self.block(f"L{l}.wo", (p[:, :, None, :] @ V)[:, :, 0].reshape(B, D))
       x = x + self.block(f"L{l}.ffn", self.rms(x) * self.gf[l])
-    return ((self.rms(x) * self.norm) @ self.out)[:, None, :]
+    hn = self.rms(x) * self.norm
+    if self.token_ids is None: return (hn @ self.out)[:, None, :]
+    return (hn @ self.out_r.T)[:, None, :]              # compact: the logits of the checkpoint's tokens, in the order of token_ids
 
 
 def chip_programs(Ps:list[int], qm:list, qb:list, pl:list, workers:int=8, local:bool=False) -> dict:
@@ -316,24 +320,66 @@ def chip_programs(Ps:list[int], qm:list, qb:list, pl:list, workers:int=8, local:
   return out
 
 
+def tokens_next_to(path:pathlib.Path) -> np.ndarray|None:
+  """the token ids a checkpoint may write, kept next to it (<stem>.tokens.txt, one a line: train\\used_tokens.py makes it from the
+  corpus's token file). The classifier then computes the logits of those only: 30 % of the vocabulary for a corpus of one
+  domain, three times fewer weights to read at every step, and a token of another language can no longer come out"""
+  f = path.with_name(path.stem + ".tokens.txt")
+  if not f.is_file(): return None
+  return np.unique(np.array([int(x) for x in f.read_text(encoding="utf-8-sig").split()], np.int64))
+
+def chip_object(lw:dict, qm:list, qb:list, max_context:int, token_ids:np.ndarray|None, mock:bool, tpu):
+  """tinycoral's chip object (stories_chip.Chip: the whole model in one program per token), its classifier on the checkpoint's
+  tokens only when there is a list of them: the step is tinycoral's, device branch, with the last line changed"""
+  import stories_chip
+  from coral.codegen import layer as LY
+  if token_ids is None or mock: return stories_chip.Chip(lw, qm, qb, max_context, mock=mock, local=True, tpu=tpu)   # the mock: the whole vocabulary, as tinycoral's
+  class Restricted(stories_chip.Chip):
+    def __init__(self, *a, token_ids, **k):
+      super().__init__(*a, **k)
+      self.token_ids = token_ids
+      self.out_r = np.ascontiguousarray(self.out_w[token_ids])         # the classifier's rows for those tokens
+      self.hors = np.full(self.out_w.shape[0], -np.inf, np.float32)     # every other logit
+    def step(self, tok:int, pos:int) -> np.ndarray:
+      t0, P, q = time.perf_counter(), pos + 1, self.quants(pos + 1)
+      x = np.clip(np.rint(self.w["emb"][tok] / q[0]["res"][0]) + q[0]["res"][1], 0, 255).astype(np.uint8)
+      cos, sin = LY.rope_inputs(pos, q[0])
+      buf = x.tobytes() + cos.tobytes() + sin.tobytes()
+      if P > 1: buf += b"".join(self.Kh[l, :, :P].tobytes() + self.Vh[l, :, :P].tobytes() for l in range(self.L))   # row P-1: zeros
+      t1 = time.perf_counter()
+      from coral.runtime import run_executable
+      x_out, kv = LY.model_outputs(run_executable(self.tpu, self.exes[P], buf), self.L)
+      t2 = time.perf_counter()
+      self.Kh[:, :, pos], self.Vh[:, :, pos] = kv[:, :288].reshape(self.L, 6, 48), kv[:, 288:].reshape(self.L, 6, 48)
+      qo = q[-1]["out"]
+      h = (x_out.astype(np.float32) - qo[1]) * np.float32(qo[0])
+      logits = self.hors.copy()
+      logits[self.token_ids] = self.out_r @ (h / np.sqrt((h * h).mean() + 1e-5) * self.norm_w)
+      self.times["tpu"].append(t2 - t1); self.times["host"].append((t1 - t0) + (time.perf_counter() - t2))
+      return logits
+  return Restricted(lw, qm, qb, max_context, token_ids=token_ids, mock=mock, local=True, tpu=tpu)
+
 # *** the object ***
 class TinyLM:
   """a llama2.c checkpoint on the stick. path: "chip" (the whole model in one program per token, one prompt at a time, only for
   CHIP_SHAPE), "fused", "matmuls", or "auto": chip for one prompt when the checkpoint has its shape, fused otherwise (matmuls
   when the layers are too heavy for the chip). One per process"""
   def __init__(self, model:str="tinystories15m", tokenizer:str|None=None, clock:str="max", path:str="auto", argmax_from:int=64, ranges:dict|None=None,
-               calib_text:str|pathlib.Path|None=None, name:str|None=None, lean:bool=True):
+               calib_text:str|pathlib.Path|None=None, name:str|None=None, lean:bool=True, tokens:bool=True):
     """ranges: calibration ranges to use instead of this checkpoint's own (bench/llm_vs_upstream.py compares with tinycoral's).
     calib_text: what the float model is run on to find them, in the checkpoint's language and domain (a few passages
     separated by |, or their file; none: the file next to the checkpoint, see calib_text_for); name: what to call the model
     (its server id), the file name by default. lean: the batch path's steps in numpy between the chip's programs (FusedNumpy);
-    False: tinygrad's, as tinycoral's examples do"""
+    False: tinygrad's, as tinycoral's examples do. tokens: False ignores the list of the checkpoint's tokens next to it
+    (tokens_next_to), when there is one"""
     self.path_file = model_path(model)
     self.tok_file = model_path(tokenizer) if tokenizer else MODELS / KNOWN.get(model.lower() if isinstance(model, str) else "", ("", "tokenizer.bin"))[1]
     self.cfg, self.w = load_checkpoint(self.path_file)
     self.tok = Tokenizer(self.tok_file, self.cfg["vocab_size"])
     self.name, self.argmax_from, self.lock, self.ranges = name or self.path_file.stem, argmax_from, threading.Lock(), ranges
     self.calib_text = calib_text_for(self.path_file, calib_text)
+    self.token_ids = tokens_next_to(self.path_file) if tokens else None
+    self._hors = None if self.token_ids is None else np.setdiff1d(np.arange(self.cfg["vocab_size"]), self.token_ids)
     use_stick(clock)
     self.clock, self.fits = clock, layer_bytes(self.cfg, self.w) <= ON_CHIP
     self.chip, self._batches, self.last, self.lean, self._lean = None, {}, {}, lean, None
@@ -350,12 +396,12 @@ class TinyLM:
       else:
         from coral.tpu import runner
         import stories_chip
-        from stories_chip import Chip, calibration
+        from stories_chip import calibration
         from coral.codegen import layer as LY
         stories_chip.programs = chip_programs            # built here, and kept: see chip_programs
         r = runner()                                     # the device: None with MOCKCORAL=1, then the chip's bit model runs on the PC
         _, lw = LY.load_checkpoint(self.path_file)
-        self.chip = Chip(lw, *calibration(lw), self.cfg["max_context"], mock=r is None, local=True, tpu=r and r.tpu)
+        self.chip = chip_object(lw, *calibration(lw), self.cfg["max_context"], self.token_ids, mock=r is None, tpu=r and r.tpu)
     if self.path == "chip" and self.chip is None: self.path = "fused"
     if self.path == "matmuls" and not self.fits:
       print(f"{self.name}: {layer_bytes(self.cfg, self.w) / 1e6:.1f} MB of layer weights, more than the chip keeps: they cross usb on every "
@@ -373,7 +419,7 @@ class TinyLM:
       ids = self.path != "matmuls" and B >= self.argmax_from
       ranges = self.ranges or calibrate(self.path_file, self.cfg, self.w, self.tok, self.calib_text)
       if self.lean and self.path != "matmuls" and not ids:
-        if self._lean is None: self._lean = FusedNumpy(self.cfg, self.w, ranges)
+        if self._lean is None: self._lean = FusedNumpy(self.cfg, self.w, ranges, self.token_ids)
         self._batches[B] = (self._lean, False)
       else:
         m = build(self.cfg, self.w, nn.Linear, jit=False)
@@ -445,6 +491,8 @@ class TinyLM:
       t = time.perf_counter()
       x = np.array([[s[-1]] for s in seqs], np.int32)
       out = fwd(x, pos) if lean else fwd(Tensor(x), Variable("start_pos", 0, self.max_context - 1).bind(pos)).numpy()
+      compact = lean and self.token_ids is not None       # the lean path answers the logits of the checkpoint's tokens only, compact
+      if self._hors is not None and not lean: out[..., self._hors] = -np.inf     # tinygrad's steps: the whole vocabulary was computed
       if ids: nxt = out[:, -1]
       elif temperature <= 0 and not top_k and guide is None: nxt = out[:, -1, :].argmax(1)
       else:
@@ -454,9 +502,12 @@ class TinyLM:
         score = np.take_along_axis(lg, top, 1).astype(np.float64)
         if guide is not None:                                    # a row still reading its prompt, or finished, is not shown to the guide
           for i in range(B):
-            if pos + 1 >= len(ps[i]) and not done[i]: score[i] += np.asarray(guide(top[i].tolist(), textes[i]), np.float64)
+            if pos + 1 >= len(ps[i]) and not done[i]:
+              candidats = self.token_ids[top[i]].tolist() if compact else top[i].tolist()
+              score[i] += np.asarray(guide(candidats, textes[i]), np.float64)
         pick = score.argmax(1) if temperature <= 0 else (score / temperature + rng.gumbel(size=score.shape)).argmax(1)
         nxt = top[np.arange(B), pick]
+      if compact and not ids: nxt = self.token_ids[nxt]       # back from the list's ranks to token ids
       ts.append(time.perf_counter() - t)
       for i, s in enumerate(seqs):
         if pos + 1 < len(ps[i]): s.append(ps[i][pos + 1]); yield i, ""; continue      # still reading the prompt

@@ -201,6 +201,19 @@ The chip's part hardly moves (18 programs a step, 126 KB of instructions, 330 KB
 
 The chip's share of a step goes from a fifth to two thirds: what is left to gain on the batch path is on the chip (18 programs a step, about 1 ms each whatever their size).
 
+**Only the corpus's tokens.** The private French corpus uses 9,615 of the 32,000 tokens. With the list kept next to the checkpoint (`<name>.tokens.txt`), the classifier computes 9,615 logits instead of 32,000 on both paths. On the stick, same draws, same texts:
+
+| | Whole vocabulary | The corpus's tokens |
+|---|---|---|
+| One prompt, a call at the 12th position | 2.95 ms | 2.57 ms |
+| One prompt, a call at the 211th position | 6.16 ms | 5.64 ms |
+| 8 stories in a batch, a step | 11.0 ms (729 tokens/s) | 9.8 ms (820) |
+| 32 stories, a step | 16.9 ms (1,891 tokens/s) | 15.6 ms (2,053) |
+| 63 stories, a step | 28.3 ms (2,225 tokens/s) | 26.8 ms (2,355) |
+| Loss on 64 passages, one prompt / batches | 1.0293 / 1.0315 | 1.0287 / 1.0311 |
+
+Five to fifteen per cent faster, nothing lost: the 0.006 % of the held-out pages' tokens that the corpus never saw are the only ones it can no longer predict.
+
 **What a call of the whole-model path spends.** Measured on 29 November 2026 with the stick at 500 MHz, the call of one token split into the executable's time (USB and device) and the host's:
 
 | Positions | Call | USB and device | Host |
