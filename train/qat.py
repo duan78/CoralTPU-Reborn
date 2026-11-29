@@ -2,7 +2,9 @@
 # what the Coral computes (train\quant_twin.py: every weight and activation on its uint8 grid, gradients straight through), so the
 # weights learn to lose less there. The result is a llama2.c checkpoint like any other: llm_reborn.TinyLM reads it as it is, the
 # stick calibrates it again on its own calibration.
-#   python train\qat.py --init model.bin --data <a folder with train.bin and val.bin> --out <a run folder> --tokens 20e6
+#   python train\qat.py --init model.bin --data <a folder with train.bin and val.bin> --out <a run folder> --tokens 4e6
+# The defaults are what was measured on a private 15M model (docs\results.md): 4 million tokens at a learning rate of 1e-5
+# falling to 1e-6. A rate of 1e-4, that of a warm restart, damaged that model within a hundred steps.
 # --chip-quants: the chip path's quantization (a json file from a calibration run; default: tinycoral's own, on float stories);
 # the fused path's ranges come from the calibration file next to the checkpoint (model.calib.txt: see train_model.py)
 import argparse, json, math, pathlib, shutil, sys, time
@@ -19,7 +21,7 @@ if __name__ == "__main__":
   ap.add_argument("--init", required=True, type=pathlib.Path, help="the checkpoint to start from (.bin)")
   ap.add_argument("--data", required=True, type=pathlib.Path, help="a folder with train.bin and val.bin")
   ap.add_argument("--out", required=True, type=pathlib.Path)
-  ap.add_argument("--tokens", type=float, default=20e6)
+  ap.add_argument("--tokens", type=float, default=4e6)
   ap.add_argument("--val", type=pathlib.Path, default=None, help="validation tokens (default: the data folder's val.bin)")
   ap.add_argument("--paths", default="chip,fused", help="what to train for, comma separated: chip (one prompt), fused (batches); the steps alternate")
   ap.add_argument("--chip-quants", type=pathlib.Path, default=None, help="the chip path's quantization as json; default: tinycoral's own calibration")
@@ -28,7 +30,7 @@ if __name__ == "__main__":
   ap.add_argument("--tokenizer", type=pathlib.Path, default=None, help="tokenizer.bin (default: tinycoral's)")
   ap.add_argument("--seq", type=int, default=128); ap.add_argument("--micro", type=int, default=16, help="sequences a forward pass")
   ap.add_argument("--accum", type=int, default=2, help="forward passes an optimizer step")
-  ap.add_argument("--lr", type=float, default=1e-4); ap.add_argument("--min-lr", type=float, default=1e-5)
+  ap.add_argument("--lr", type=float, default=1e-5); ap.add_argument("--min-lr", type=float, default=1e-6)     # 1e-4 damaged a 15M model in a hundred steps
   ap.add_argument("--warmup", type=int, default=50, help="optimizer steps"); ap.add_argument("--wd", type=float, default=0.01)
   ap.add_argument("--threads", type=int, default=32); ap.add_argument("--seed", type=int, default=0)
   ap.add_argument("--save-every", type=int, default=500); ap.add_argument("--val-every", type=int, default=100); ap.add_argument("--val-seqs", type=int, default=32)
