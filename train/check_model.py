@@ -93,6 +93,9 @@ if __name__ == "__main__":
     (d / "vide.calib.txt").write_text(" \n\n", encoding="utf-8")
     try: lr.calib_text_for(d / "vide.bin"); check("a file without a passage is refused", False)
     except ValueError: check("a file without a passage is refused", True)
+    (d / "model.tokens.txt").write_text("13 7 13 29934\n", encoding="utf-8-sig")
+    check("the list of a checkpoint's tokens is read next to it: ids sorted, each once, its BOM dropped",
+          list(lr.tokens_next_to(mck)) == [7, 13, 29934] and lr.tokens_next_to(d / "vide.bin") is None, repr(list(lr.tokens_next_to(mck))))
     tjs = HERE / "tinycoral" / "models" / "llama2-tokenizer.json"
     if tjs.exists():
       from tokenizers import Tokenizer
