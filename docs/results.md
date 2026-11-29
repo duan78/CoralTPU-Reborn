@@ -179,6 +179,19 @@ Through the public hook (the 256 best candidates looked over; the guide costs 0.
 
 A lesson from the measure itself: its first version counted "de les intégrer", "de le tenir" as faults, which are a pronoun before a verb and correct French; the first experiment's "2.7 % of faulty constructions" was that, and its ban forbade correct phrases. The rule now looks at the next word's category in Lexique 382, and such faults are rare anyway: 0.3 % of the model's texts, 0 % of the gold pages. A measure of the language is only as good as its rules.
 
+**Repeats.** The measure above did not see a text coming back to its own words. Counted on the gold pages of the corpus (a word of four letters or more that is not a tool word, seen again in the same text; by its five-letter root, so that a noun and its adjective count as one): 0.94 repeated words per 100 words, 0.12 within eight words of the first one. The model, the same count: 2.46 and 0.43. So one rule more in the guide: a candidate that starts or completes a word whose root is already in the text costs 1 point, 3 within eight words. 368 texts, the same draws:
+
+| Guide | Repeated words per 100 | Within eight words | Texts without a near repeat | Texts without an unknown word | Nats per token | Tokens/s in a batch of 48 |
+|---|---|---|---|---|---|---|
+| *the gold pages of the corpus, for reference* | *0.94* | *0.12* | *91.9 %* | *99.1 %* | | |
+| the rules above | 2.14 | 0.35 | 78.8 % | 99.5 % | 0.826 | 825 |
+| + 0.5 point, 2 near | 1.78 | 0.26 | 83.7 % | 98.9 % | 0.828 | 767 |
+| **+ 1 point, 3 near (kept)** | **1.69** | **0.22** | **85.9 %** | **98.9 %** | **0.828** | **771** |
+| + 2 points, 5 near | 1.61 | 0.22 | 85.9 % | 98.6 % | 0.836 | 768 |
+| + 3 points, 8 near | 1.44 | 0.14 | 91.0 % | 98.1 % | 0.876 | 765 |
+
+37 % fewer near repeats, at no cost in likelihood, for 5 % of speed and two texts in 368 with an unknown word more. A harder penalty reaches the gold pages' count of near repeats, but the model then makes words up and its likelihood rises: what remains is the model's active vocabulary, not the decoding. Two things learned: a penalty growing with the number of occurrences changed nothing (1.69 to 1.68); the two new unknown words were dead ends ("la cachemir"), states where no continuation of the word is among the model's 256 best candidates, so closing it at -8 was the least bad choice. What a guide cannot fix, choosing among proposals can: on 100 blocks of four proposals, ranking them by likelihood made heavier with 0.05 nats per repeated word per 100 words, and putting off-topic, cut and unknown-word proposals last, brought the kept texts from 20 % to 5 % with a near repeat and from 2.07 to 0.95 repeated words per 100. Measure a fault on the corpus's own pages first: missing elisions ("de élastiques") showed no gap there (1.6 per 100 texts against 0.5 on 16 cases) and got no rule.
+
 **The step of the batch path, and a leaner one.** `coral.runtime.run_executable` wrapped, the same model:
 
 | Rows | Step at the 20th position | of which the chip | Step at the 200th position | of which the chip |

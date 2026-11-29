@@ -70,6 +70,7 @@ Mesuré le 28 novembre 2026, sur une clé et un PC (Windows 11, Ryzen AI, USB 3)
 | Le pas du chemin par lots en numpy entre les programmes de la clé (29 novembre) | la même perte sur la clé ; **1 910 jetons/s cumulés sur 32 histoires** (708 dans les noyaux de tinygrad), 1 815 sur 63 histoires à la 200ᵉ position (357) |
 | Le classifieur sur les seuls jetons du corpus (un tiers du vocabulaire ; `<nom>.tokens.txt` à côté d'un point de contrôle) | 5 à 15 % plus vite sur les deux chemins, mêmes textes, même perte |
 | Un guide de décodage sur un modèle français privé (un dictionnaire de 130 000 mots) | **99,2 à 100 % des textes sans mot inconnu**, 92,7 à 95,4 % sans le guide ; aucun mot deux fois ; même probableté sous le modèle |
+| Une règle de répétition dans le guide de décodage, étalonnée sur les pages or du corpus (29 novembre) | **37 % de répétitions rapprochées en moins**, même probableté ; les pages or répètent 0,9 mot pour 100, le modèle 2,5, avec la règle 1,7 |
 | Un point de contrôle ajusté sous les 8 bits de la clé (`train\qat.py`) | sur la clé, l'écart au modèle flottant passe de +0,061 à +0,033 nats pour un prompt seul, de +0,068 à +0,035 par lots ; le modèle flottant perd 0,010 |
 
 | Ce qui reste bloqué ou à vérifier | Pourquoi |

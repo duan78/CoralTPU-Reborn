@@ -181,6 +181,19 @@ Par le crochet public (les 256 meilleurs candidats regardés ; le guide coûte 0
 
 Une leçon de la mesure elle-même : sa première version comptait « de les intégrer », « de le tenir » comme des fautes, un pronom devant un verbe, français correct ; le « 2,7 % de constructions fautives » du premier essai était cela, et son interdiction interdisait des phrases correctes. La règle regarde maintenant la catégorie du mot suivant dans Lexique 382, et ces fautes sont rares de toute façon : 0,3 % des textes du modèle, 0 % des pages or. Une mesure de la langue n'est meilleure que ses règles.
 
+**Les répétitions.** La mesure ci-dessus ne voyait pas qu'un texte revient à ses propres mots. Compté sur les pages or du corpus (un mot de quatre lettres au moins qui n'est pas un outil, revu dans le même texte ; par sa racine de cinq lettres, si bien qu'un nom et son adjectif n'en font qu'un) : 0,94 mot revu pour 100 mots, 0,12 à huit mots ou moins du premier. Le modèle, même compte : 2,46 et 0,43. Donc une règle de plus dans le guide : un candidat qui commence ou complète un mot dont la racine est déjà dans le texte coûte 1 point, 3 à huit mots ou moins. 368 textes, les mêmes tirages :
+
+| Guide | Mots revus pour 100 | À huit mots ou moins | Textes sans répétition rapprochée | Textes sans mot inconnu | Nats par jeton | Jetons/s dans un lot de 48 |
+|---|---|---|---|---|---|---|
+| *les pages or du corpus, pour référence* | *0,94* | *0,12* | *91,9 %* | *99,1 %* | | |
+| les règles ci-dessus | 2,14 | 0,35 | 78,8 % | 99,5 % | 0,826 | 825 |
+| + 0,5 point, 2 de près | 1,78 | 0,26 | 83,7 % | 98,9 % | 0,828 | 767 |
+| **+ 1 point, 3 de près (gardé)** | **1,69** | **0,22** | **85,9 %** | **98,9 %** | **0,828** | **771** |
+| + 2 points, 5 de près | 1,61 | 0,22 | 85,9 % | 98,6 % | 0,836 | 768 |
+| + 3 points, 8 de près | 1,44 | 0,14 | 91,0 % | 98,1 % | 0,876 | 765 |
+
+37 % de répétitions rapprochées en moins, sans coût de probableté, pour 5 % de vitesse et deux textes sur 368 avec un mot inconnu en plus. Une pénalité plus forte atteint le compte des pages or, mais le modèle fabrique alors des mots et sa probableté monte : ce qui reste tient au vocabulaire actif du modèle, pas au décodage. Deux choses apprises : une pénalité qui croît avec le nombre d'occurrences n'a rien changé (1,69 à 1,68) ; les deux mots inconnus ajoutés étaient des impasses (« la cachemir »), des états où aucune suite du mot n'est plus parmi les 256 meilleurs candidats du modèle, si bien que le fermer à -8 était le moindre mal. Ce qu'un guide ne peut pas corriger, le choix entre propositions le peut : sur 100 blocs de quatre propositions, les classer par probableté alourdie de 0,05 nats par mot revu pour 100 mots, et mettre en dernier les propositions hors sujet, coupées ou à mot inconnu, a fait passer les textes retenus de 20 % à 5 % avec une répétition rapprochée, et de 2,07 à 0,95 mots revus pour 100. Mesurer d'abord un défaut sur les pages or du corpus : les élisions absentes (« de élastiques ») n'y montraient aucun écart (1,6 pour 100 textes contre 0,5 sur 16 cas) et n'ont pas eu de règle.
+
 **Le pas du chemin par lots, et un plus léger.** `coral.runtime.run_executable` enveloppé, le même modèle :
 
 | Lignes | Pas à la 20ᵉ position | dont la clé | Pas à la 200ᵉ position | dont la clé |
