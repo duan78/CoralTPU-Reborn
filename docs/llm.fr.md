@@ -170,6 +170,6 @@ Deux calibrations du même modèle, en flottant, diffèrent au sixième chiffre 
 
 ## Pistes
 
-- **La mémoire de la conversation sur la puce.** Aujourd'hui elle revient par USB à chaque mot, jusqu'à 886 Ko au 256ᵉ : c'est ce qui fait passer de 300 à 186 mots/s sur une longue histoire. Le projet tinycoral l'a en tête.
+- **La mémoire de la conversation sur la puce.** Aujourd'hui elle revient par USB à chaque mot, jusqu'à 886 Ko au 256ᵉ : c'est ce qui fait passer de 300 à 186 mots/s sur une longue histoire. Le projet tinycoral l'a en tête. Mesuré le 29 novembre 2026, un appel du chemin du modèle entier : il envoie 306 Ko d'instructions à la première position (388 Ko à partir de la 200ᵉ), plus la mémoire, 3,4 Ko par position ; 3,2 ms à la première position, 5,2 ms à la 100ᵉ, 7,4 ms à la 200ᵉ. Deux choses en découlent : sans sa mémoire, un appel prendrait encore environ 3 ms, donc un prompt seul resterait vers 300 mots/s ; et c'est la mémoire qui grandit avec le nombre de lignes d'un lot, c'est donc là qu'une mémoire gardée sur la puce compterait le plus.
 - **Un modèle dans une autre langue, ou sur un autre sujet** : la recette ci-dessus. Sur un corpus privé, elle a donné un modèle qui écrit dans la tournure du corpus ; ses poids et ses textes restent privés.
 - **De la conversation** : un modèle de cette taille ajusté sur des dialogues.

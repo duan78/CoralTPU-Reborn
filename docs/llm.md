@@ -170,6 +170,6 @@ Two calibrations of the same model, in float, differ at the sixth digit: a few w
 
 ## Leads
 
-- **The conversation's memory on the chip.** Today it comes back over USB at every token, up to 886 KB at the 256th: that is what takes 300 words/s down to 186 on a long story. The tinycoral project has it in mind.
+- **The conversation's memory on the chip.** Today it comes back over USB at every token, up to 886 KB at the 256th: that is what takes 300 words/s down to 186 on a long story. The tinycoral project has it in mind. Measured on 29 November 2026, one call of the whole-model path: it streams 306 KB of instructions at the first position (388 KB from the 200th on), plus the memory, 3.4 KB per position; 3.2 ms at the first position, 5.2 ms at the 100th, 7.4 ms at the 200th. Two things follow: without its memory a call would still take about 3 ms, so one prompt would stay near 300 words/s; and the memory is what grows with the rows in a batch too, so that is where a memory kept on the chip would count most.
 - **A model in another language, or on another subject**: the recipe above. On a private corpus, it gave a model that writes in the turn of phrase of that corpus; its weights and its texts stay private.
 - **Conversation**: a model of this size tuned on dialogues.
