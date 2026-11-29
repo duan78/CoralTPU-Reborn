@@ -36,6 +36,8 @@ La première utilisation prépare des choses sur le processeur, une fois, gardé
 
 Les deux autres modèles, facultatifs : `.venv\Scripts\python get_models.py --all` (1 Mo et 167 Mo à télécharger).
 
+Après un rebranchement, la clé revient dans son chargeur de démarrage et redemande `boot_coral.py --elevated`, avec son invite administrateur. `tools\install_boot_task.cmd` installe deux tâches planifiées qui le font toutes seules, à chaque ouverture de session et chaque fois qu'un appareil est branché, sans invite (l'installation demande une fois l'accord de l'administrateur ; ce qui a été lancé est dans `boot_task.log`). Elles sont écrites d'après la documentation du Planificateur de tâches et pas encore essayées sur une clé : dites-nous dans un ticket.
+
 ## S'en servir
 
 **Dans le terminal.** On tape le début d'une histoire, le modèle écrit la suite mot par mot :
@@ -97,6 +99,16 @@ lm = TinyLM("tinystories42m")                    # un autre point de contrôle
 
 `TinyLM(…, clock="high")` reste à 250 MHz. Sans la clé, `MOCKCORAL=1` exécute sur le processeur le modèle théorique de la puce, à 36 mots/s : de quoi essayer avant de brancher.
 
+**Le décodage guidé.** Un petit modèle écrit des mots qui n'existent pas, un mot deux fois de suite, des tournures que le corpus n'aurait pas permises. Un guide regarde les candidats de chaque pas avant le tirage, et dit ce que chacun a contre lui :
+
+```python
+guide = lr.load_guide("examples/guide_basic.py", lm)          # un fichier Python dont guide(lm) renvoie la fonction
+print(lm.generate("Once upon a time", 100, temperature=0.8, guide=guide))
+stories = lm.generate_batch(["Once upon a time"] * 32, 100, 0.8, guide=guide)
+```
+
+La fonction reçoit les identifiants des jetons candidats (les 256 meilleurs du pas) et le texte écrit jusqu'ici, et rend une pénalité par candidat, ajoutée à son logit avant le top-k et le tirage : `-inf` interdit. `examples\guide_basic.py` interdit un mot après lui-même et une phrase déjà écrite. Un guide à vous peut tenir un vocabulaire (un mot qui se forme doit commencer comme un mot qui existe), des tournures interdites, des faits à ne pas contredire : tout ce qu'une fonction du texte peut voir. `chat.py --guide`, `llm_server.py --guide` et `web.py --guide` en chargent un (`"guide": false` dans une requête, ou la case de la page, s'en passe). Mesuré sur un modèle privé en français, avec un guide qui tient un dictionnaire de 130 000 mots : sans lui 92,7 à 95,4 % de 368 textes n'avaient aucun mot inconnu et 0,3 à 1,6 % répétaient un mot ; avec lui 99,2 à 100 % et 0 % — les pages de référence du corpus sont à 99,1 % — à la même probableté sous le modèle (0,870 nats par jeton), et sans ralentissement (docs\results.fr.md).
+
 ## Les trois chemins
 
 | Chemin | Ce qui se passe | Pour quels modèles |
@@ -116,6 +128,8 @@ Un point de contrôle au format llama2.c, c'est-à-dire sorti de `export_meta_ll
 | jusqu'à 7,4 Mo | les poids restent sur la puce : pleine vitesse |
 | au-delà | 25 Mo pour le 42M : 8,5 mots/s seul, 135 pour 32 en parallèle. Le passage par le câble est payé une fois par pas, pour toutes les lignes |
 | les suivants de karpathy (110M) | non essayés |
+
+**Le pas du chemin par lots, profilé le 29 novembre 2026 (63 lignes).** 89 ms à la 20ᵉ position et 177 à la 200ᵉ, dont 19 pour la clé (18 programmes, 126 Ko d'instructions, 330 Ko en entrée, 550 Ko en sortie). Le reste était le processeur : 53 ms pour le seul classifieur, une multiplication matricielle 288 × 32 000 en flottant dans les noyaux de tinygrad, et la part de l'attention, qui grandit avec la position, de 17 à 110 ms, dans des noyaux écrits pour la généralité. `FusedNumpy` garde les 18 programmes de la clé et fait le reste en numpy : la même perte sur la clé (1,054 contre 1,055 sur 64 passages, 88,4 % des mots les plus probables comme le flottant), et un pas de 27 ms pour 63 lignes à la 20ᵉ position et 35 à la 200ᵉ, là où ceux de tinygrad prenaient 89 et 177 : 2 320 puis 1 815 jetons/s cumulés sur les lignes (709 et 357), la part de la clé dans le pas passant d'un cinquième à deux tiers. `TinyLM(…, lean=False)` garde les pas de tinygrad (`bench\llm_vs_upstream.py` compare le chemin par lots à tinycoral par eux). Les deux donnent les mêmes logits jusqu'à un arrondi indécis, une valeur à mi-chemin de deux niveaux à 8 bits (la 34ᵉ position d'un passage ici), puis s'écartent comme le feraient deux appels à la clé.
 
 Le vocabulaire de 32 000 mots et son classifieur restent sur le processeur ; ils ne comptent pas dans la limite.
 
@@ -152,6 +166,26 @@ Un modèle de la forme du 15M (288 dimensions, 768 cachées, 6 couches, 6 têtes
 
 Deux limites à connaître. Le modèle de 15M paramètres reste petit : il produit la tournure du corpus, avec des répétitions et des fautes. Et la quantification en 8 bits de la clé écarte son texte de celui du modèle flottant quand le modèle hésite entre plusieurs mots, ce qui arrive souvent au début de l'entraînement.
 
+**Ce que coûtent les 8 bits, et s'entraîner dessous.** `train\quant_twin.py` est l'arithmétique de la clé sous la forme d'un modèle PyTorch en flottant, suivant les modèles qu'écrit tinycoral de ses propres programmes : chaque poids sur la grille que la clé lui donne, chaque résultat intermédiaire sur la sienne, les poids des normes repliés dans les multiplications comme le fait le programme du modèle entier. Avec les quantifications de la clé, sa perte est celle de la clé : sur 64 passages jamais entraînés, 1,0428 contre 1,0424 pour le modèle bit à bit de la puce, le modèle flottant étant à 0,9869. Il dit donc où partent les 0,056, une opération à la fois :
+
+| Sur des grilles de 8 bits (chemin du modèle entier) | Perte | Écart au flottant | Mot le plus probable comme le flottant |
+|---|---|---|---|
+| les poids | 0,9983 | +0,011 | 95,6 % |
+| le flux résiduel entre les couches | 1,0042 | +0,017 | 94,2 % |
+| ce qui passe entre les multiplications | 1,0153 | +0,028 | 91,9 % |
+| tout, comme sur la clé | 1,0428 | +0,056 | 89,5 % |
+| dont : les produits p·v | 0,9949 | +0,008 | 96,2 % |
+| dont : les sorties de `wo` et `w2` | 0,9935 | +0,007 | 95,4 % |
+| dont : le feed-forward | 0,9935 | +0,007 | 95,3 % |
+| dont : les probabilités de l'attention | 0,9875 | +0,001 | 99,3 % |
+
+```
+.venv\Scripts\python train\quant_twin.py --model mon-modele\model.bin --val donnees\val.bin
+.venv\Scripts\python train\qat.py --init mon-modele\model.bin --data donnees --out mon-modele-qat --tokens 8e6
+```
+
+`train\qat.py` ajuste un point de contrôle sous ce jumeau, le gradient passant tout droit à travers les arrondis, pour les deux chemins un pas sur deux : les poids apprennent à perdre moins une fois sur la clé, et le résultat est un point de contrôle comme un autre. Mesuré sur le modèle français privé : 4 millions de jetons à un taux de 1e-5 descendant à 1e-6 (un premier essai à 1e-4, le taux d'une reprise d'entraînement, a abîmé le modèle en cent pas et a été arrêté). Le modèle flottant perd 0,010 (0,916 à 0,926 sur les fenêtres de validation) ; la clé gagne deux fois plus. Prompt seul : 1,048 à 1,029 contre le flottant, l'écart passant de +0,061 à +0,033, le mot le plus probable comme celui du flottant de 89,4 à 90,4 %. Par lots : 1,054 à 1,032, l'écart de +0,068 à +0,035, 88,4 à 90,1 %. Le jumeau dit ce qui a bougé : les poids de +0,011 à +0,002, le flux résiduel de +0,017 à +0,006, ce qui passe entre les multiplications de +0,028 à +0,017. Deux choses à savoir. L'entraînement écrit les plages sous lesquelles il a travaillé à côté de son point de contrôle (`model.ranges.json`), et la clé les lit pour le chemin par lots : sous des plages recalculées sur les nouveaux poids, ce chemin perd 1,119, une valeur extrême d'une calibration sur six passages élargissant une grille. Et le modèle flottant vaut 0,010 de moins, ce que voit le classement des propositions par probabilité.
+
 ## Vérifications faites
 
 | Ce qui est vérifié | Comment | Résultat |
@@ -163,7 +197,7 @@ Deux limites à connaître. Le modèle de 15M paramètres reste petit : il produ
 | Le 260K et le 42M, que tinycoral ne connaît pas | `bench\llm_check.py tinystories260k` | l'histoire commence comme celle du modèle en flottant : 179 caractères identiques (260K), 56 (42M), puis un mot diffère |
 | Le serveur | `bench\server_check.py` | 21 vérifications : routes, flux, graines, quatre requêtes à la fois, erreurs 400 et 404, et le client Python officiel d'OpenAI |
 | La durée | `bench\llm_endurance.py` | 167 histoires en 150 s, sans erreur ni ralentissement |
-| Sans la clé, sur toute machine | `train\check_model.py` | 14 vérifications : le modèle, son export, le `.pt` de llama2.c, le vocabulaire contre celui de Hugging Face, le fichier de calibration |
+| Sans la clé, sur toute machine | `train\check_model.py` | 17 vérifications : le modèle, son export, le `.pt` de llama2.c, le vocabulaire contre celui de Hugging Face, le fichier de calibration, le jumeau flottant de la clé, un guide de décodage |
 
 Deux calibrations du même modèle, en flottant, diffèrent au sixième chiffre : quelques poids s'arrondissent autrement, et le décodage glouton bifurque au premier mot qui change. Avec sa propre calibration, 13 histoires sur 16 commencent comme celles de tinycoral ; c'est pour cela que la comparaison stricte se fait avec les plages de tinycoral.
 
@@ -178,6 +212,6 @@ Deux calibrations du même modèle, en flottant, diffèrent au sixième chiffre 
 
 ## Pistes
 
-- **La mémoire de la conversation sur la puce.** Aujourd'hui elle revient par USB à chaque mot, jusqu'à 886 Ko au 256ᵉ : c'est ce qui fait passer de 300 à 186 mots/s sur une longue histoire. Le projet tinycoral l'a en tête. Mesuré le 29 novembre 2026, un appel du chemin du modèle entier : il envoie 306 Ko d'instructions à la première position (388 Ko à partir de la 200ᵉ), plus la mémoire, 3,4 Ko par position ; 3,2 ms à la première position, 5,2 ms à la 100ᵉ, 7,4 ms à la 200ᵉ. Deux choses en découlent : sans sa mémoire, un appel prendrait encore environ 3 ms, donc un prompt seul resterait vers 300 mots/s ; et c'est la mémoire qui grandit avec le nombre de lignes d'un lot, c'est donc là qu'une mémoire gardée sur la puce compterait le plus.
+- **La mémoire de la conversation sur la puce.** Aujourd'hui elle revient par USB à chaque mot, jusqu'à 886 Ko au 256ᵉ : c'est ce qui fait passer de 300 à 186 mots/s sur une longue histoire. Le projet tinycoral l'a en tête. Mesuré le 29 novembre 2026, un appel du chemin du modèle entier : il envoie 306 Ko d'instructions à la première position (388 Ko à partir de la 200ᵉ), plus la mémoire, 3,4 Ko par position ; 3,2 ms à la première position, 5,2 ms à la 100ᵉ, 7,4 ms à la 200ᵉ. Deux choses en découlent : sans sa mémoire, un appel prendrait encore environ 3 ms, donc un prompt seul resterait vers 300 mots/s ; et c'est la mémoire qui grandit avec le nombre de lignes d'un lot, c'est donc là qu'une mémoire gardée sur la puce compterait le plus. Elle ne tient pas dans la disposition actuelle des programmes : dans la mémoire large d'une tuile, les poids finissent à l'unité 7196 et le programme de la 256ᵉ position écrit jusqu'à 7316 — 8 Ko libres par tuile, pour 55 Ko de mémoire par tuile à la 256ᵉ position. La mémoire étroite y a 57 Ko libres par tuile : il faudrait donc un autre placement dans le générateur de tinycoral, et la certitude que l'exécutable laisse cette mémoire tranquille entre deux appels.
 - **Un modèle dans une autre langue, ou sur un autre sujet** : la recette ci-dessus. Sur un corpus privé, elle a donné un modèle qui écrit dans la tournure du corpus ; ses poids et ses textes restent privés.
 - **De la conversation** : un modèle de cette taille ajusté sur des dialogues.

@@ -67,10 +67,13 @@ Measured on 28 November 2026, on one stick and one PC (Windows 11, Ryzen AI, USB
 | TinyStories-15M: **the whole transformer on the chip**, one call per token | **300 words/s** (186 over a 200-word story) |
 | A usable language model: library, terminal chat, OpenAI-compatible API server | verified with OpenAI's official client; 260K to 42M parameters; 150 s in a row without slowing down |
 | In continuous use | 20 s at 250 MHz and 30 s at 500 MHz without drift, identical outputs from the first call to the last |
+| The batch path's step in numpy between the chip's programs (29 November) | the same loss on the stick; **1,910 tokens/s added up over 32 stories** (708 in tinygrad's kernels), 1,815 over 63 stories at the 200th position (357) |
+| A decoding guide on a private French model (a 130,000-word dictionary) | **99.2 to 100 % of the texts without an unknown word**, 92.7 to 95.4 % without the guide; no word twice; same likelihood under the model |
+| A checkpoint fine-tuned under the stick's 8 bits (`train\qat.py`) | on the stick the gap to the float model goes from +0.061 to +0.033 nats for one prompt, +0.068 to +0.035 in batches; the float model gives 0.010 |
 
 | What is still blocked, or not verified | Why |
 |---|---|
-| Booting the stick after a replug **without** an administrator | the firmware lives in RAM and starts only after a reset of the USB port; this PC's hub refuses it to ordinary programs |
+| Booting the stick after a replug **without** an administrator | the firmware lives in RAM and starts only after a reset of the USB port; this PC's hub refuses it to ordinary programs. `tools\install_boot_task.cmd` asks for the administrator's agreement once and installs two scheduled tasks that then boot the stick by itself, at sign-in and when it is plugged (written, waiting for a try on a stick) |
 | Models bigger than the chip, with activations sent back to the PC | `deeplab_cityscapes` hung the stick; `bench\catalog.py` now refuses them |
 | Pose (MoveNet) and segmentation (DeepLab v3, EfficientDet) on the PC side | done for detection and classification; pose and segmentation decoding is still to be written |
 | A MobileDet conversion (August) | it runs, but its detections cannot be verified (no twin model) and are strange on the test pictures, under both stacks |
@@ -145,8 +148,11 @@ About 6,000 tokens per second on a 16-core processor in mixed precision: 100 mil
 | `examples\detect.py`, `examples\classify.py` | objects and faces on a picture; what it shows |
 | `labels\` | the lists of classes that go with Google's models |
 | `llm_reborn.py`, `get_models.py` | `TinyLM`: a llama2.c checkpoint on the stick, alone or in batches; fetch TinyStories and its vocabulary |
-| `examples\chat.py`, `examples\llm_server.py`, `examples\web.py` | write a story with the model; the OpenAI-compatible API; a page to try it in a browser |
+| `examples\chat.py`, `examples\llm_server.py`, `examples\web.py` | write a story with the model; the OpenAI-compatible API; a page to try it in a browser. All three take a decoding guide with `--guide` |
+| `examples\guide_basic.py` | a decoding guide (docs\llm.md): what every candidate token has against it. This one forbids a word after itself and a sentence already written |
 | `train\build_tokens.py`, `train\train_model.py`, `train\average_models.py`, `train\check_model.py` | train, without a GPU, a model of the 15M's shape on a corpus of your own, average its last checkpoints, export it for the stick, check all that without the stick |
+| `train\quant_twin.py`, `train\qat.py` | the stick's 8-bit arithmetic as a float model: what it costs, operation by operation; fine-tune a checkpoint under it |
+| `tools\` | two scheduled tasks that boot the stick by themselves, at sign-in and when it is plugged (`install_boot_task.cmd`) |
 | `docs\` | the language model and the detailed results, in English and in French |
 | `patches\tinycoral-windows.patch` | the Windows port of tinycoral (6 files, +288 / −15), applied as it is on a fresh clone of version 6079494 |
 | `bench\` | `anatomy.py` (what a compiled model asks of the stick, without touching it), `catalog.py` (time a folder of models), `compare.py`, `endurance.py`, `samesign.py`, `ssd_check.py`, `ssd_reference.py`, `native_py39.py` (the old stack), `llm_check.py`, `llm_vs_upstream.py`, `llm_endurance.py`, `server_check.py` |
@@ -176,9 +182,9 @@ The port, in `patches\tinycoral-windows.patch`:
 1. **Pose and segmentation on the PC side**: decode MoveNet (27 operations) and DeepLab v3 (resizes, two convolutions, argmax) in numpy, as is done for the SSDs.
 2. **Models in several programs**: make the runtime chain the chip parts, with the PC operations in between. That is the case of the YOLO models compiled by Ultralytics.
 3. **Detection with recent models** (YOLO11n, YOLO26n): a YOLO written in tinygrad must keep its activations on the chip between a convolution and its activation, or they go back and forth over USB at 55 MB/s.
-4. **Automatic boot** after a replug: a scheduled task, created once as administrator.
+4. **Automatic boot** after a replug: `tools\install_boot_task.cmd` installs the two scheduled tasks (written from the documentation, waiting for a try on a stick: installing takes an administrator's agreement once).
 5. **The "one transfer at a time" path** of the runtime: report the hang, understand why `deeplab_cityscapes` derails.
-6. **The conversation's memory on the chip** for the language model: today it comes back over USB at every token, hence 300 words/s on a short story and 186 on a long one.
+6. **The conversation's memory on the chip** for the language model: today it comes back over USB at every token, hence 300 words/s on a short story and 186 on a long one. Measured: it does not fit in the wide memory as the programs are laid out (8 KB free per tile at the 256th position, for 55 KB of it), so it takes a new placement in tinycoral's generator.
 7. **An installable package.** The Windows port is proposed upstream: [tinycoral#2](https://github.com/FrederikRogalski/tinycoral/pull/2).
 
 ## Contributing

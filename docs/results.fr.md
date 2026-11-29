@@ -125,3 +125,84 @@ Le firmware reste en RAM : il lui faut une réinitialisation du port USB pour d�
 - `IOCTL_USB_HUB_CYCLE_PORT` : la requête du hub qui fait ce que fait `pnputil /restart-device`. Les en-têtes du SDK lui donnent le code `0x220444`. Le hub racine la refuse (« périphérique ne fonctionne pas »), quel que soit le mode d'ouverture de son handle. En août, un essai avait utilisé `0x220421`, qui n'est pas cette requête.
 - Les requêtes « utilisateur » du pilote USB (`USBUSER_OP_RAW_RESET_PORT`) : le SDK les dit « actives seulement quand le hub racine est désactivé ». Cela coupe tous les périphériques de ce hub. Non tenté.
 - `libusb_reset_device` sous WinUSB : ne réinitialise que les tuyaux. La pile de Google s'en sort d'habitude par UsbDk, installé sur ce PC mais muet sur cette version de Windows.
+
+## 29 novembre 2026 : ce que coûtent les 8 bits, et un guide de décodage
+
+Même PC, même clé. Le modèle : un modèle privé, entraîné avec `train\` sur un corpus français privé (15M paramètres, la forme de TinyStories-15M). 64 passages de sa validation, jamais entraînés. Perte flottante 0,9869 ; sur la clé 1,048 ; 1,0424 pour le modèle bit à bit de la puce exécuté sur le processeur (`coral\codegen\layer.py`).
+
+**Où partent les 0,056.** `train\quant_twin.py` met l'arithmétique de la clé en flottant : chaque tenseur sur la grille que la clé lui donne. Son « tout » est le nombre de la puce à 0,0004 près. Une sorte de tenseur à la fois :
+
+| Sur des grilles de 8 bits | Perte | Écart au flottant | Mot le plus probable comme le flottant |
+|---|---|---|---|
+| les poids | 0,9983 | +0,011 | 95,6 % |
+| le flux résiduel entre les couches | 1,0042 | +0,017 | 94,2 % |
+| ce qui passe entre les multiplications | 1,0153 | +0,028 | 91,9 % |
+| tout | 1,0428 | +0,056 | 89,5 % |
+| dont : les produits p·v | 0,9949 | +0,008 | 96,2 % |
+| dont : les sorties de `wo` et `w2` | 0,9935 | +0,007 | 95,4 % |
+| dont : le feed-forward | 0,9935 | +0,007 | 95,3 % |
+| dont : les produits q·k | 0,9904 | +0,004 | 96,9 % |
+| dont : les normes | 0,9897 | +0,003 | 97,0 % |
+| dont : les probabilités de l'attention | 0,9875 | +0,001 | 99,3 % |
+
+Pas de coupable unique : des probabilités en 8 bits ne coûtent rien, l'erreur est répartie sur les arrondis ordinaires. Seul un entraînement dessous peut en reprendre une part (`train\qat.py`).
+
+**Neuf jeux de calibration, pour le chemin du modèle entier.** tinycoral le calibre sur huit récits que le modèle flottant écrit (le minimum et le maximum de chaque tenseur). Modèle bit à bit sur le processeur, mêmes 64 passages :
+
+| Sur quoi le modèle flottant est lancé pour trouver les plages | Perte | Écart au flottant |
+|---|---|---|
+| 8 récits, graine 0 (ce qu'utilise la clé) | 1,0424 | +0,0556 |
+| 8 récits, graine 1 | 1,0475 | +0,0607 |
+| 8 récits, graine 2 | 1,0406 | +0,0538 |
+| 32 récits | 1,0488 | +0,0620 |
+| 64 passages du corpus | 1,0545 | +0,0677 |
+| 256 passages du corpus | 1,0617 | +0,0748 |
+| 8 récits et 64 passages | 1,0512 | +0,0644 |
+| 32 récits et 256 passages | 1,0577 | +0,0709 |
+| 8 récits, chaque plage coupée à ses percentiles 0,1 % et 99,9 % | 1,6300 | +0,6432 |
+
+La graine compte pour ±0,004 ; plus de matière coûte plus que les quelques valeurs extrêmes que ça attrape (le texte réel a des extrêmes plus larges que les récits du modèle) ; couper les plages est une catastrophe. Le réglage par défaut est le meilleur des neuf.
+
+**Un guide de décodage.** `TinyLM.generate(…, guide=…)` : à chaque pas le guide voit les 256 meilleurs candidats et le texte écrit jusqu'ici, et ajoute une pénalité à chaque logit avant le tirage. Le guide ici tient un dictionnaire de 130 000 mots (les listes du corpus, Lexique 382, Grammalecte, les mots des cibles d'entraînement) et interdit un tic du corpus, une année, « de le », « à le », « des des », un mot juste après lui-même ; un mot qui se forme et n'est plus le début d'un mot connu (trois lettres au moins) coûte 8 points. 368 textes (chapôs, sections, réponses sur des plans que le modèle a proposés pour 12 mots-clés mis de côté), les mêmes tirages d'une règle à l'autre :
+
+| Règle | Mots inconnus pour 100 | Textes sans mot inconnu | Un mot deux fois | Nats par jeton | Jetons/s dans un lot de 48 |
+|---|---|---|---|---|---|
+| aucune, température 0,7 | 0,07 | 95,4 % | 1,1 % | 0,870 | 280 |
+| les interdits seuls (le tic, une année, un mot après lui-même) | 0,08 | 95,1 % | 1,1 % | 0,871 | 251 |
+| interdits + préfixes doux (4 points, 4 lettres) | 0,02 | 98,9 % | 0,8 % | 0,870 | 217 |
+| **interdits + préfixes fermes (8 points, 3 lettres)** | **0,01** | **99,2 %** | 0,8 % | 0,870 | 225 |
+| aucune, température 0,5 | 0,03 | 97,8 % | 0,3 % | 0,734 | 235 |
+| interdits + préfixes doux, température 0,5 | 0,01 | 99,5 % | 0,3 % | 0,737 | 232 |
+| *les pages or du corpus, pour référence* | *0,01* | *99,1 %* | *0,5 %* | | |
+
+La probableté des textes sous le modèle flottant ne bouge pas (0,870 nats par jeton avec ou sans les règles à 0,7) : le guide n'échange pas le sens contre l'orthographe, il retire les tirages qui étaient des glissades. Deux à deux, 14 textes assainis, aucun sali.
+
+Par le crochet public (les 256 meilleurs candidats regardés ; le guide coûte 0,04 ms par pas), sur les mêmes 368 débuts : sans règles 92,7 % des textes sans mot inconnu et 1,6 % avec un mot deux fois ; avec les règles 100 % et 0 %, à la même probableté (0,870 contre 0,866 nats par jeton) et au même débit (260 contre 257 jetons/s) ; le chemin par lots passé en numpy, 99,2 à 99,5 % et 0 %. Les huit pages d'essai réécrites avec le guide : 0,01 mot inconnu pour 100 (0,10 avant), 99,2 % des 240 propositions sans (92,9 % avant), aucune avec un mot deux fois (0,8 % avant).
+
+Une leçon de la mesure elle-même : sa première version comptait « de les intégrer », « de le tenir » comme des fautes, un pronom devant un verbe, français correct ; le « 2,7 % de constructions fautives » du premier essai était cela, et son interdiction interdisait des phrases correctes. La règle regarde maintenant la catégorie du mot suivant dans Lexique 382, et ces fautes sont rares de toute façon : 0,3 % des textes du modèle, 0 % des pages or. Une mesure de la langue n'est meilleure que ses règles.
+
+**Le pas du chemin par lots, et un plus léger.** `coral.runtime.run_executable` enveloppé, le même modèle :
+
+| Lignes | Pas à la 20ᵉ position | dont la clé | Pas à la 200ᵉ position | dont la clé |
+|---|---|---|---|---|
+| 8 | 23,6 ms | 7,8 | 33,5 | 7,8 |
+| 16 | 29,4 | 7,7 | 52,1 | 8,1 |
+| 32 | 45,2 | 10,9 | 86,8 | 11,5 |
+| 48 | 74,8 | 18,5 | 137,9 | 19,3 |
+| 63 | 88,8 | 18,6 | 176,6 | 19,5 |
+| 63, un classifieur de 64 sorties au lieu de 32 000 | 35,4 | 18,0 | 130,2 | 19,6 |
+
+La part de la clé bouge à peine (18 programmes par pas, 126 Ko d'instructions, 330 Ko en entrée, 550 Ko en sortie) ; le pas était celui du processeur. `FusedNumpy` garde les 18 programmes et fait le reste en numpy : la même perte sur la clé (1,054 contre 1,055 sur 64 passages, 88,4 % contre 88,3 % des mots les plus probables comme le flottant), et 
+| Lignes | tinygrad, 20ᵉ position | numpy, 20ᵉ | tinygrad, 200ᵉ | numpy, 200ᵉ | Jetons/s cumulés sur les lignes, numpy (20ᵉ, puis 200ᵉ) |
+|---|---|---|---|---|---|
+| 8 | 23,6 ms | 11,5 | 33,5 | 12,1 | 698, 662 |
+| 16 | 29,4 | 12,1 | 52,1 | 14,0 | 1 324, 1 143 |
+| 32 | 45,2 | 16,8 | 86,8 | 20,1 | 1 910, 1 595 |
+| 48 | 74,8 | 25,6 | 137,9 | 31,9 | 1 872, 1 507 |
+| 63 | 88,8 | 27,2 | 176,6 | 34,7 | 2 320, 1 815 |
+
+La part de la clé dans un pas passe d'un cinquième à deux tiers : ce qui reste à gagner sur le chemin par lots est sur la clé (18 programmes par pas, environ 1 ms chacun quelle que soit leur taille).
+
+**S'entraîner sous les 8 bits.** Mesuré sur le modèle français privé : 4 millions de jetons à un taux de 1e-5 descendant à 1e-6 (un premier essai à 1e-4, le taux d'une reprise d'entraînement, a abîmé le modèle en cent pas et a été arrêté). Le modèle flottant perd 0,010 (0,916 à 0,926 sur les fenêtres de validation) ; la clé gagne deux fois plus. Prompt seul : 1,048 à 1,029 contre le flottant, l'écart passant de +0,061 à +0,033, le mot le plus probable comme celui du flottant de 89,4 à 90,4 %. Par lots : 1,054 à 1,032, l'écart de +0,068 à +0,035, 88,4 à 90,1 %. Le jumeau dit ce qui a bougé : les poids de +0,011 à +0,002, le flux résiduel de +0,017 à +0,006, ce qui passe entre les multiplications de +0,028 à +0,017. Deux choses à savoir. L'entraînement écrit les plages sous lesquelles il a travaillé à côté de son point de contrôle (`model.ranges.json`), et la clé les lit pour le chemin par lots : sous des plages recalculées sur les nouveaux poids, ce chemin perd 1,119, une valeur extrême d'une calibration sur six passages élargissant une grille. Et le modèle flottant vaut 0,010 de moins, ce que voit le classement des propositions par probabilité.
+
+

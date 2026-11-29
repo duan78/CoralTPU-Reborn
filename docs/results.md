@@ -123,3 +123,84 @@ The firmware stays in RAM: it needs a reset of the USB port to start. Three ways
 - `IOCTL_USB_HUB_CYCLE_PORT`: the hub's request that does what `pnputil /restart-device` does. The SDK's headers give it the code `0x220444`. The root hub refuses it ("device does not work"), whatever the way its handle is opened. In August, an attempt had used `0x220421`, which is not this request.
 - The USB driver's "user" requests (`USBUSER_OP_RAW_RESET_PORT`): the SDK says they are "active only when the root hub is disabled". That cuts every device on that hub. Not tried.
 - `libusb_reset_device` under WinUSB: only resets the pipes. Google's stack usually gets through with UsbDk, installed on this PC but silent on this version of Windows.
+
+## 29 November 2026: what the 8 bits cost, and a decoding guide
+
+Same PC, same stick. The model: a private one, trained with `train\` on a private French corpus (15M parameters, the shape of TinyStories-15M). 64 passages of its validation set, never trained on. Float loss 0.9869; on the stick 1.048; 1.0424 for the bit-exact model of the chip run on the processor (`coral\codegen\layer.py`).
+
+**Where the 0.056 goes.** `train\quant_twin.py` puts the stick's arithmetic in float: every tensor on the grid the stick gives it. Its "everything" is the chip's number within 0.0004. One kind of tensor at a time:
+
+| On 8-bit grids | Loss | Against float | Most likely token as the float model's |
+|---|---|---|---|
+| the weights | 0.9983 | +0.011 | 95.6 % |
+| the residual stream between the layers | 1.0042 | +0.017 | 94.2 % |
+| what passes between the matmuls | 1.0153 | +0.028 | 91.9 % |
+| everything | 1.0428 | +0.056 | 89.5 % |
+| among it: the p·v products | 0.9949 | +0.008 | 96.2 % |
+| among it: the outputs of `wo` and `w2` | 0.9935 | +0.007 | 95.4 % |
+| among it: the feed-forward | 0.9935 | +0.007 | 95.3 % |
+| among it: the q·k products | 0.9904 | +0.004 | 96.9 % |
+| among it: the norms | 0.9897 | +0.003 | 97.0 % |
+| among it: the probabilities of the attention | 0.9875 | +0.001 | 99.3 % |
+
+No single culprit: eight-bit probabilities cost nothing, the error is spread over the ordinary roundings. Only training under them can recover part of it (`train\qat.py`).
+
+**Nine calibration sets, for the whole-model path.** tinycoral calibrates it on eight stories the float model writes (the minimum and maximum of every tensor). Bit-exact model on the processor, same 64 passages:
+
+| What the float model is run on to find the ranges | Loss | Against float |
+|---|---|---|
+| 8 stories, seed 0 (what the stick uses) | 1.0424 | +0.0556 |
+| 8 stories, seed 1 | 1.0475 | +0.0607 |
+| 8 stories, seed 2 | 1.0406 | +0.0538 |
+| 32 stories | 1.0488 | +0.0620 |
+| 64 passages of the corpus | 1.0545 | +0.0677 |
+| 256 passages of the corpus | 1.0617 | +0.0748 |
+| 8 stories and 64 passages | 1.0512 | +0.0644 |
+| 32 stories and 256 passages | 1.0577 | +0.0709 |
+| 8 stories, every range cut at its 0.1 % and 99.9 % percentiles | 1.6300 | +0.6432 |
+
+The seed matters for ±0.004; more material costs more than the few outliers it catches (real text has wider extremes than the model's own stories); cutting the ranges is a disaster. The default is the best of the nine.
+
+**A decoding guide.** `TinyLM.generate(…, guide=…)`: at every step the guide sees the 256 best candidates and the text so far, and adds a penalty to each logit before the sample. The guide here holds a 130,000-word dictionary (the corpus's own lists, Lexique 382, Grammalecte, the words of the training targets) and forbids a tic of the corpus, a year, "de le", "à le", "des des", a word right after itself; a word being written that is no longer the beginning of a known word (three letters at least) costs 8 points. 368 texts (chapôs, sections, answers on plans the model proposed for 12 held-out keywords), the same random draws from one rule to the next:
+
+| Rule | Unknown words per 100 | Texts without an unknown word | A word twice | Nats per token | Tokens/s in a batch of 48 |
+|---|---|---|---|---|---|
+| none, temperature 0.7 | 0.07 | 95.4 % | 1.1 % | 0.870 | 280 |
+| the bans alone (the tic, a year, a word after itself) | 0.08 | 95.1 % | 1.1 % | 0.871 | 251 |
+| bans + soft prefixes (4 points, 4 letters) | 0.02 | 98.9 % | 0.8 % | 0.870 | 217 |
+| **bans + firm prefixes (8 points, 3 letters)** | **0.01** | **99.2 %** | 0.8 % | 0.870 | 225 |
+| none, temperature 0.5 | 0.03 | 97.8 % | 0.3 % | 0.734 | 235 |
+| bans + soft prefixes, temperature 0.5 | 0.01 | 99.5 % | 0.3 % | 0.737 | 232 |
+| *the gold pages of the corpus, for reference* | *0.01* | *99.1 %* | *0.5 %* | | |
+
+The likelihood of the texts under the float model does not move (0.870 nats per token with or without the rules at temperature 0.7): the guide does not trade meaning for spelling, it takes away the draws that were slips. Paired, 14 texts cleaned and none spoiled.
+
+Through the public hook (the 256 best candidates looked over; the guide costs 0.04 ms a step), on the same 368 beginnings: without rules 92.7 % of the texts without an unknown word and 1.6 % with a word twice; with the rules 100 % and 0 %, at the same likelihood (0.870 against 0.866 nats per token) and the same speed (260 against 257 tokens/s); once the batch path ran in numpy, 99.2 to 99.5 % and 0 %. The eight pages of the test set, written again with the guide: 0.01 unknown word per 100 (0.10 before), 99.2 % of the 240 proposals without one (92.9 % before), none with a word twice (0.8 % before).
+
+A lesson from the measure itself: its first version counted "de les intégrer", "de le tenir" as faults, which are a pronoun before a verb and correct French; the first experiment's "2.7 % of faulty constructions" was that, and its ban forbade correct phrases. The rule now looks at the next word's category in Lexique 382, and such faults are rare anyway: 0.3 % of the model's texts, 0 % of the gold pages. A measure of the language is only as good as its rules.
+
+**The step of the batch path, and a leaner one.** `coral.runtime.run_executable` wrapped, the same model:
+
+| Rows | Step at the 20th position | of which the chip | Step at the 200th position | of which the chip |
+|---|---|---|---|---|
+| 8 | 23.6 ms | 7.8 | 33.5 | 7.8 |
+| 16 | 29.4 | 7.7 | 52.1 | 8.1 |
+| 32 | 45.2 | 10.9 | 86.8 | 11.5 |
+| 48 | 74.8 | 18.5 | 137.9 | 19.3 |
+| 63 | 88.8 | 18.6 | 176.6 | 19.5 |
+| 63, a classifier of 64 outputs instead of 32,000 | 35.4 | 18.0 | 130.2 | 19.6 |
+
+The chip's part hardly moves (18 programs a step, 126 KB of instructions, 330 KB in, 550 KB out); the step was the processor's. `FusedNumpy` keeps the 18 programs and does the rest in numpy: the same loss on the stick (1.054 against 1.055 on 64 passages, 88.4 % against 88.3 % of the most likely tokens as the float model's), and 
+| Rows | tinygrad, 20th position | numpy, 20th | tinygrad, 200th | numpy, 200th | Tokens/s added up over the rows, numpy (20th, then 200th) |
+|---|---|---|---|---|---|
+| 8 | 23.6 ms | 11.5 | 33.5 | 12.1 | 698, 662 |
+| 16 | 29.4 | 12.1 | 52.1 | 14.0 | 1,324, 1,143 |
+| 32 | 45.2 | 16.8 | 86.8 | 20.1 | 1,910, 1,595 |
+| 48 | 74.8 | 25.6 | 137.9 | 31.9 | 1,872, 1,507 |
+| 63 | 88.8 | 27.2 | 176.6 | 34.7 | 2,320, 1,815 |
+
+The chip's share of a step goes from a fifth to two thirds: what is left to gain on the batch path is on the chip (18 programs a step, about 1 ms each whatever their size).
+
+**Training under the 8 bits.** Measured on the private French model: 4 million tokens at a learning rate of 1e-5 falling to 1e-6 (a first run at 1e-4, the rate of a warm restart, damaged the model within a hundred steps and was stopped). The float model lost 0.010 (0.916 to 0.926 on the validation windows); the stick gained twice that. One prompt: 1.048 to 1.029 against float, the gap going from +0.061 to +0.033, the most likely token as the float model's from 89.4 to 90.4 %. Batches: 1.054 to 1.032, the gap from +0.068 to +0.035, 88.4 to 90.1 %. The twin says what moved: the weights +0.011 to +0.002, the residual stream +0.017 to +0.006, what passes between the matmuls +0.028 to +0.017. Two things to know. The run writes the ranges it trained under next to its checkpoint (`model.ranges.json`), and the stick reads them for the batch path: under ranges computed afresh on the new weights that path lost 1.119, one extreme value in a six-passage calibration widening one grid. And the float model is worth 0.010 less, which the ranking of proposals by likelihood sees.
+
+

@@ -67,10 +67,13 @@ Mesuré le 28 novembre 2026, sur une clé et un PC (Windows 11, Ryzen AI, USB 3)
 | TinyStories-15M : **le transformeur entier sur la puce**, un appel par mot | **300 mots/s** (186 sur une histoire de 200 mots) |
 | Un modèle de langage utilisable : bibliothèque, chat dans le terminal, serveur d'API au format OpenAI | vérifié avec le client officiel d'OpenAI ; de 260K à 42M paramètres, en 150 s en continu sans ralentir |
 | En continu | 20 s à 250 MHz et 30 s à 500 MHz sans dérive, sorties identiques du premier au dernier appel |
+| Le pas du chemin par lots en numpy entre les programmes de la clé (29 novembre) | la même perte sur la clé ; **1 910 jetons/s cumulés sur 32 histoires** (708 dans les noyaux de tinygrad), 1 815 sur 63 histoires à la 200ᵉ position (357) |
+| Un guide de décodage sur un modèle français privé (un dictionnaire de 130 000 mots) | **99,2 à 100 % des textes sans mot inconnu**, 92,7 à 95,4 % sans le guide ; aucun mot deux fois ; même probableté sous le modèle |
+| Un point de contrôle ajusté sous les 8 bits de la clé (`train\qat.py`) | sur la clé, l'écart au modèle flottant passe de +0,061 à +0,033 nats pour un prompt seul, de +0,068 à +0,035 par lots ; le modèle flottant perd 0,010 |
 
 | Ce qui reste bloqué ou à vérifier | Pourquoi |
 |---|---|
-| Démarrer la clé après un rebranchement **sans** administrateur | le firmware est en RAM et ne démarre qu'après une réinitialisation du port USB ; le hub de ce PC la refuse aux programmes ordinaires |
+| Démarrer la clé après un rebranchement **sans** administrateur | le firmware est en RAM et ne démarre qu'après une réinitialisation du port USB ; le hub de ce PC la refuse aux programmes ordinaires. `tools\install_boot_task.cmd` demande une fois l'accord de l'administrateur et installe deux tâches planifiées qui démarrent ensuite la clé toutes seules, à l'ouverture de session et au branchement (écrites, en attente d'un essai sur une clé) |
 | Modèles plus gros que la puce, aux activations renvoyées au PC | `deeplab_cityscapes` a bloqué la clé ; `bench\catalog.py` les refuse désormais |
 | Pose (MoveNet) et segmentation (DeepLab v3, EfficientDet) côté PC | fait pour la détection et la classification ; le décodage de la pose et de la segmentation reste à écrire |
 | Une conversion de MobileDet (août) | elle tourne, mais ses détections sont invérifiables (pas de modèle jumeau) et bizarres sur les images de test, sous l'une comme sous l'autre pile |
@@ -145,8 +148,11 @@ Environ 6 000 jetons par seconde sur un processeur de 16 cœurs, en précision m
 | `examples\detect.py`, `examples\classify.py` | objets et visages sur une image ; ce qu'elle montre |
 | `labels\` | les listes de classes qui vont avec les modèles de Google |
 | `llm_reborn.py`, `get_models.py` | `TinyLM` : un point de contrôle llama2.c sur la clé, seul ou par lots ; rapporter TinyStories et son vocabulaire |
-| `examples\chat.py`, `examples\llm_server.py`, `examples\web.py` | écrire une histoire avec le modèle ; l'API au format OpenAI ; une page pour l'essayer dans un navigateur |
+| `examples\chat.py`, `examples\llm_server.py`, `examples\web.py` | écrire une histoire avec le modèle ; l'API au format OpenAI ; une page pour l'essayer dans un navigateur. Tous trois acceptent un guide de décodage avec `--guide` |
+| `examples\guide_basic.py` | un guide de décodage (docs\llm.fr.md) : ce que chaque jeton candidat a contre lui. Celui-ci interdit un mot après lui-même et une phrase déjà écrite |
 | `train\build_tokens.py`, `train\train_model.py`, `train\average_models.py`, `train\check_model.py` | entraîner, sans GPU, un modèle de la forme du 15M sur votre propre corpus de texte, faire la moyenne de ses derniers points de contrôle, l'exporter pour la clé, et vérifier tout cela sans la clé |
+| `train\quant_twin.py`, `train\qat.py` | l'arithmétique 8 bits de la clé sous forme d'un modèle en flottant : ce qu'elle coûte, opération par opération ; ajuster un point de contrôle dessous |
+| `tools\` | deux tâches planifiées qui démarrent la clé toutes seules, à l'ouverture de session et au branchement (`install_boot_task.cmd`) |
 | `docs\` | le modèle de langage et les résultats détaillés, en anglais et en français |
 | `patches\tinycoral-windows.patch` | le portage Windows de tinycoral (6 fichiers, +288 / −15), applicable tel quel sur un clone neuf de la version 6079494 |
 | `bench\` | `anatomy.py` (ce qu'un modèle compilé demande à la clé, sans la toucher), `catalog.py` (chronométrer un dossier de modèles), `compare.py`, `endurance.py`, `samesign.py`, `ssd_check.py`, `ssd_reference.py`, `native_py39.py` (l'ancienne pile), `llm_check.py`, `llm_vs_upstream.py`, `llm_endurance.py`, `server_check.py` |
@@ -176,9 +182,9 @@ Le portage, dans `patches\tinycoral-windows.patch` :
 1. **Pose et segmentation côté PC** : décoder MoveNet (27 opérations) et DeepLab v3 (redimensionnements, deux convolutions, argmax) en numpy, comme cela est fait pour les SSD.
 2. **Modèles en plusieurs programmes** : faire enchaîner au runtime les parties de puce, avec les opérations de PC entre elles. C'est le cas des YOLO compilés par Ultralytics.
 3. **Détection avec des modèles récents** (YOLO11n, YOLO26n). Un YOLO écrit dans tinygrad demande de garder les activations sur la puce entre une convolution et son activation, sinon elles font l'aller-retour par USB à 55 Mo/s.
-4. **Démarrage automatique** après rebranchement : une tâche planifiée créée une seule fois en administrateur.
+4. **Démarrage automatique** après rebranchement : `tools\install_boot_task.cmd` installe les deux tâches planifiées (écrites d'après la documentation, en attente d'un essai sur une clé : l'installation demande une fois l'accord de l'administrateur).
 5. **Le chemin « un transfert à la fois »** du runtime : signaler le blocage, comprendre pourquoi `deeplab_cityscapes` décroche.
-6. **La mémoire de la conversation sur la puce** pour le modèle de langage : aujourd'hui elle revient par USB à chaque mot, d'où 300 mots/s sur une histoire courte et 186 sur une longue.
+6. **La mémoire de la conversation sur la puce** pour le modèle de langage : aujourd'hui elle revient par USB à chaque mot, d'où 300 mots/s sur une histoire courte et 186 sur une longue. Mesuré : elle ne tient pas dans la mémoire large telle que les programmes sont disposés (8 Ko libres par tuile à la 256ᵉ position, pour 55 Ko), il faut donc un autre placement dans le générateur de tinycoral.
 7. **Un paquet installable.** Le portage Windows est proposé en amont : [tinycoral#2](https://github.com/FrederikRogalski/tinycoral/pull/2).
 
 ## Contribuer

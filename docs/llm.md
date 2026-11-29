@@ -36,6 +36,8 @@ The first use prepares things on the processor, once, kept in `tinycoral\models`
 
 The two other models, optional: `.venv\Scripts\python get_models.py --all` (1 MB and 167 MB to download).
 
+After a replug the stick is back in its bootloader and needs `boot_coral.py --elevated` again, with its administrator prompt. `tools\install_boot_task.cmd` installs two scheduled tasks that do it by themselves, at every sign-in and each time a device is plugged in, without a prompt (installing asks for the administrator's agreement once; what ran is in `boot_task.log`). They are written from the documentation of Task Scheduler and not tried on a stick yet: tell us in an issue.
+
 ## Using it
 
 **In a terminal.** Type the beginning of a story, the model writes the rest word by word:
@@ -97,6 +99,16 @@ lm = TinyLM("tinystories42m")                    # another checkpoint
 
 `TinyLM(…, clock="high")` stays at 250 MHz. Without the stick, `MOCKCORAL=1` runs the chip's theoretical model on the processor, at 36 words/s: enough to try before plugging in.
 
+**Guided decoding.** A small model writes words that do not exist, a word twice in a row, phrases the corpus would not allow. A guide looks at every step's candidates before the draw, and says what each has against it:
+
+```python
+guide = lr.load_guide("examples/guide_basic.py", lm)          # a Python file whose guide(lm) returns the function
+print(lm.generate("Once upon a time", 100, temperature=0.8, guide=guide))
+stories = lm.generate_batch(["Once upon a time"] * 32, 100, 0.8, guide=guide)
+```
+
+The function receives the candidate token ids (the best 256 of the step) and the text so far, and returns a penalty per candidate, added to its logit before top-k and the sample: `-inf` forbids. `examples\guide_basic.py` forbids a word after itself and a sentence already written. A guide of your own can hold a vocabulary (a word being written must begin like an existing one), banned phrases, facts to keep straight: anything a function of the text can see. `chat.py --guide`, `llm_server.py --guide` and `web.py --guide` load one (`"guide": false` in a request, or the page's box, does without it). Measured on a private model in French, with a guide holding a 130,000-word dictionary: without it 92.7 to 95.4 % of 368 texts had no unknown word and 0.3 to 1.6 % repeated a word; with it 99.2 to 100 % and 0 % — the reference pages of the corpus are at 99.1 % — at the same likelihood under the model (0.870 nats per token), and no slower (docs\results.md).
+
 ## The three paths
 
 | Path | What happens | For which models |
@@ -116,6 +128,8 @@ A checkpoint in llama2.c's format — that is, out of llama2.c's `export_meta_ll
 | up to 7.4 MB | the weights stay on the chip: full speed |
 | beyond | 25 MB for the 42M: 8.5 words/s alone, 135 for 32 in parallel. The crossing of the cable is paid once per step, for every row |
 | karpathy's next ones (110M) | not tried |
+
+**The batch path's step, profiled on 29 November 2026 (63 rows).** 89 ms at the 20th position and 177 at the 200th, of which the chip's 19 (18 programs, 126 KB of instructions, 330 KB in, 550 KB out). The rest was the processor's: 53 ms for the classifier alone, a 288 × 32,000 float matmul in tinygrad's kernels, and the attention's share growing with the position, from 17 to 110 ms, in kernels written for generality. `FusedNumpy` keeps the 18 chip programs and does the rest in numpy: the same loss on the stick (1.054 against 1.055 on 64 passages, 88.4 % of the most likely tokens as the float model's), and a step of 27 ms for 63 rows at the 20th position and 35 at the 200th, where tinygrad's took 89 and 177: 2,320 then 1,815 tokens/s added up over the rows (709 and 357), the chip's share of the step going from a fifth to two thirds. `TinyLM(…, lean=False)` keeps tinygrad's steps (`bench\llm_vs_upstream.py` compares the batch path with tinycoral through them). The two give the same logits until a rounding tie, a value halfway between two 8-bit levels (the 34th position of a passage here), then part as two chip calls would.
 
 The vocabulary of 32,000 words and its classifier stay on the processor; they do not count in the limit.
 
@@ -152,6 +166,26 @@ A model of the 15M's shape (288 dimensions, 768 hidden, 6 layers, 6 heads, 256 o
 
 Two limits to know. The 15M-parameter model stays small: it produces the turn of phrase of the corpus, with repetitions and mistakes. And the stick's 8-bit quantization pulls its text away from the float model's when the model hesitates between several words, which happens a lot at the beginning of a training.
 
+**What the 8 bits cost, and training under them.** `train\quant_twin.py` is the stick's arithmetic as a float PyTorch model, following tinycoral's own models of its programs: every weight on the grid the stick gives it, every intermediate result on its own, the norm weights folded into the matmuls as the whole-model program does. Given the stick's quantizations, its loss is the stick's: on 64 passages never trained on, 1.0428 against 1.0424 for the bit-exact model of the chip, the float model being at 0.9869. So it tells where the 0.056 goes, one operation at a time (whole-model path):
+
+| On 8-bit grids | Loss | Against float | Most likely token as the float model's |
+|---|---|---|---|
+| the weights | 0.9983 | +0.011 | 95.6 % |
+| the residual stream between the layers | 1.0042 | +0.017 | 94.2 % |
+| what passes between the matmuls | 1.0153 | +0.028 | 91.9 % |
+| everything, as on the stick | 1.0428 | +0.056 | 89.5 % |
+| among it: the p·v products | 0.9949 | +0.008 | 96.2 % |
+| among it: the outputs of `wo` and `w2` | 0.9935 | +0.007 | 95.4 % |
+| among it: the feed-forward | 0.9935 | +0.007 | 95.3 % |
+| among it: the probabilities of the attention | 0.9875 | +0.001 | 99.3 % |
+
+```
+.venv\Scripts\python train\quant_twin.py --model mon-modele\model.bin --val donnees\val.bin
+.venv\Scripts\python train\qat.py --init mon-modele\model.bin --data donnees --out mon-modele-qat --tokens 8e6
+```
+
+`train\qat.py` fine-tunes a checkpoint under that twin, the gradient going straight through the roundings, for both paths a step at a time: the weights learn to lose less once on the stick, and the result is a checkpoint like any other. Measured on the private French model: 4 million tokens at a learning rate of 1e-5 falling to 1e-6 (a first run at 1e-4, the rate of a warm restart, damaged the model within a hundred steps and was stopped). The float model lost 0.010 (0.916 to 0.926 on the validation windows); the stick gained twice that. One prompt: 1.048 to 1.029 against float, the gap going from +0.061 to +0.033, the most likely token as the float model's from 89.4 to 90.4 %. Batches: 1.054 to 1.032, the gap from +0.068 to +0.035, 88.4 to 90.1 %. The twin says what moved: the weights +0.011 to +0.002, the residual stream +0.017 to +0.006, what passes between the matmuls +0.028 to +0.017. Two things to know. The run writes the ranges it trained under next to its checkpoint (`model.ranges.json`), and the stick reads them for the batch path: under ranges computed afresh on the new weights that path lost 1.119, one extreme value in a six-passage calibration widening one grid. And the float model is worth 0.010 less, which the ranking of proposals by likelihood sees.
+
 ## Checks made
 
 | What is checked | How | Result |
@@ -163,7 +197,7 @@ Two limits to know. The 15M-parameter model stays small: it produces the turn of
 | The 260K and the 42M, which tinycoral does not know | `bench\llm_check.py tinystories260k` | the story begins like the float model's: 179 identical characters (260K), 56 (42M), then one word differs |
 | The server | `bench\server_check.py` | 21 checks: routes, streams, seeds, four requests at once, 400 and 404 errors, and OpenAI's official Python client |
 | The duration | `bench\llm_endurance.py` | 167 stories in 150 s, no error, no slowdown |
-| Without the stick, on any machine | `train\check_model.py` | 14 checks: the model, its export, llama2.c's `.pt`, the vocabulary against Hugging Face's, the calibration file |
+| Without the stick, on any machine | `train\check_model.py` | 17 checks: the model, its export, llama2.c's `.pt`, the vocabulary against Hugging Face's, the calibration file, the float twin of the stick, a decoding guide |
 
 Two calibrations of the same model, in float, differ at the sixth digit: a few weights round the other way, and greedy decoding turns at the first token that changes. With its own calibration, 13 of 16 stories begin as tinycoral's; that is why the strict comparison is made with tinycoral's ranges.
 
@@ -178,6 +212,6 @@ Two calibrations of the same model, in float, differ at the sixth digit: a few w
 
 ## Leads
 
-- **The conversation's memory on the chip.** Today it comes back over USB at every token, up to 886 KB at the 256th: that is what takes 300 words/s down to 186 on a long story. The tinycoral project has it in mind. Measured on 29 November 2026, one call of the whole-model path: it streams 306 KB of instructions at the first position (388 KB from the 200th on), plus the memory, 3.4 KB per position; 3.2 ms at the first position, 5.2 ms at the 100th, 7.4 ms at the 200th. Two things follow: without its memory a call would still take about 3 ms, so one prompt would stay near 300 words/s; and the memory is what grows with the rows in a batch too, so that is where a memory kept on the chip would count most.
+- **The conversation's memory on the chip.** Today it comes back over USB at every token, up to 886 KB at the 256th: that is what takes 300 words/s down to 186 on a long story. The tinycoral project has it in mind. Measured on 29 November 2026, one call of the whole-model path: it streams 306 KB of instructions at the first position (388 KB from the 200th on), plus the memory, 3.4 KB per position; 3.2 ms at the first position, 5.2 ms at the 100th, 7.4 ms at the 200th. Two things follow: without its memory a call would still take about 3 ms, so one prompt would stay near 300 words/s; and the memory is what grows with the rows in a batch too, so that is where a memory kept on the chip would count most. It does not fit as the programs are laid out: in a tile's wide memory the weights end at unit 7196 and the program of the 256th position writes down to 7316 — 8 KB free per tile, for 55 KB of memory per tile at the 256th position. The narrow memory has 57 KB free per tile there, so it would take a new placement in tinycoral's generator, and the certainty that the runtime leaves that memory alone between two calls.
 - **A model in another language, or on another subject**: the recipe above. On a private corpus, it gave a model that writes in the turn of phrase of that corpus; its weights and its texts stay private.
 - **Conversation**: a model of this size tuned on dialogues.
