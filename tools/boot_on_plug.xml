@@ -1,8 +1,11 @@
-<?xml version="1.0" encoding="UTF-8"?>
+<?xml version="1.0" encoding="UTF-16"?>
 <!-- The task tools\install_boot_task.ps1 installs: the boot tool each time Windows configures or starts a device (the
-     event log "Microsoft-Windows-Kernel-PnP/Configuration"): when that device is the Coral in its bootloader, it boots it;
-     any other device, the tool finds no Coral to boot and leaves. {{TASK}} is replaced by the path of tools\boot_task.cmd.
-     The task runs with the highest privileges, so the boot tool's administrator step comes without a prompt. -->
+     event log "Microsoft-Windows-Kernel-PnP/Configuration": events 400 and 410 are what the Coral's bootloader and its
+     firmware give when they appear): when that device is the Coral in its bootloader, it boots it; any other device, the
+     tool finds no Coral to boot and leaves. {{CONHOST}} and {{TASK}} are replaced by the paths of conhost.exe and of
+     tools\boot_task.cmd: the console runs without a window. The task runs with the highest privileges, so the boot tool's
+     administrator step comes without a prompt. The declaration says UTF-16 because schtasks accepts the file it is given
+     only so: the installer rewrites it in that encoding. -->
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo>
     <Description>Boots the Coral USB Accelerator when it is plugged in (CoralTPU-Reborn, tools\boot_task.cmd).</Description>
@@ -37,7 +40,8 @@
   </Settings>
   <Actions Context="Author">
     <Exec>
-      <Command>{{TASK}}</Command>
+      <Command>{{CONHOST}}</Command>
+      <Arguments>--headless "{{TASK}}"</Arguments>
     </Exec>
   </Actions>
 </Task>

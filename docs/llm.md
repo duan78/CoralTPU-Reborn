@@ -36,7 +36,7 @@ The first use prepares things on the processor, once, kept in `tinycoral\models`
 
 The two other models, optional: `.venv\Scripts\python get_models.py --all` (1 MB and 167 MB to download).
 
-After a replug the stick is back in its bootloader and needs `boot_coral.py --elevated` again, with its administrator prompt. `tools\install_boot_task.cmd` installs two scheduled tasks that do it by themselves, at every sign-in and each time a device is plugged in, without a prompt (installing asks for the administrator's agreement once; what ran is in `boot_task.log`). They are written from the documentation of Task Scheduler and not tried on a stick yet: tell us in an issue.
+After a replug the stick is back in its bootloader and needs `boot_coral.py --elevated` again, with its administrator prompt. `tools\install_boot_task.cmd` installs two scheduled tasks that do it by themselves, at every sign-in and each time a device is plugged in, without a prompt (installing asks for the administrator's agreement once; what ran is in `boot_task.log`). Tried at ordinary privileges on 29 November 2026: Task Scheduler ran the command on demand (return code 0, the log written), the event query matches the stick's own events in that log, and the console opens no window. The event-triggered task, the highest privileges and the boot by itself after a replug wait for the install, which needs the administrator's agreement: tell us how it went in an issue.
 
 ## Using it
 

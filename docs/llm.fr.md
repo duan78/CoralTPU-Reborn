@@ -36,7 +36,7 @@ La première utilisation prépare des choses sur le processeur, une fois, gardé
 
 Les deux autres modèles, facultatifs : `.venv\Scripts\python get_models.py --all` (1 Mo et 167 Mo à télécharger).
 
-Après un rebranchement, la clé revient dans son chargeur de démarrage et redemande `boot_coral.py --elevated`, avec son invite administrateur. `tools\install_boot_task.cmd` installe deux tâches planifiées qui le font toutes seules, à chaque ouverture de session et chaque fois qu'un appareil est branché, sans invite (l'installation demande une fois l'accord de l'administrateur ; ce qui a été lancé est dans `boot_task.log`). Elles sont écrites d'après la documentation du Planificateur de tâches et pas encore essayées sur une clé : dites-nous dans un ticket.
+Après un rebranchement, la clé revient dans son chargeur de démarrage et redemande `boot_coral.py --elevated`, avec son invite administrateur. `tools\install_boot_task.cmd` installe deux tâches planifiées qui le font toutes seules, à chaque ouverture de session et chaque fois qu'un appareil est branché, sans invite (l'installation demande une fois l'accord de l'administrateur ; ce qui a été lancé est dans `boot_task.log`). Essayées aux privilèges ordinaires le 29 novembre 2026 : le Planificateur de tâches a lancé la commande à la demande (code de retour 0, le journal écrit), la requête d'événement retrouve les événements de la clé dans ce journal, et la console n'ouvre aucune fenêtre. La tâche déclenchée par événement, les privilèges élevés et le démarrage tout seul après un rebranchement attendent l'installation, qui demande l'accord de l'administrateur : dites-nous comment ça s'est passé dans un ticket.
 
 ## S'en servir
 

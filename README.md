@@ -73,7 +73,7 @@ Measured on 28 November 2026, on one stick and one PC (Windows 11, Ryzen AI, USB
 
 | What is still blocked, or not verified | Why |
 |---|---|
-| Booting the stick after a replug **without** an administrator | the firmware lives in RAM and starts only after a reset of the USB port; this PC's hub refuses it to ordinary programs. `tools\install_boot_task.cmd` asks for the administrator's agreement once and installs two scheduled tasks that then boot the stick by itself, at sign-in and when it is plugged (written, waiting for a try on a stick) |
+| Booting the stick after a replug **without** an administrator | the firmware lives in RAM and starts only after a reset of the USB port; this PC's hub refuses it to ordinary programs. `tools\install_boot_task.cmd` asks for the administrator's agreement once and installs two scheduled tasks that then boot the stick by itself, at sign-in and when it is plugged (the command was run by Task Scheduler at ordinary privileges; the install with the highest privileges waits for the administrator's agreement) |
 | Models bigger than the chip, with activations sent back to the PC | `deeplab_cityscapes` hung the stick; `bench\catalog.py` now refuses them |
 | Pose (MoveNet) and segmentation (DeepLab v3, EfficientDet) on the PC side | done for detection and classification; pose and segmentation decoding is still to be written |
 | A MobileDet conversion (August) | it runs, but its detections cannot be verified (no twin model) and are strange on the test pictures, under both stacks |

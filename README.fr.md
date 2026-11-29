@@ -73,7 +73,7 @@ Mesuré le 28 novembre 2026, sur une clé et un PC (Windows 11, Ryzen AI, USB 3)
 
 | Ce qui reste bloqué ou à vérifier | Pourquoi |
 |---|---|
-| Démarrer la clé après un rebranchement **sans** administrateur | le firmware est en RAM et ne démarre qu'après une réinitialisation du port USB ; le hub de ce PC la refuse aux programmes ordinaires. `tools\install_boot_task.cmd` demande une fois l'accord de l'administrateur et installe deux tâches planifiées qui démarrent ensuite la clé toutes seules, à l'ouverture de session et au branchement (écrites, en attente d'un essai sur une clé) |
+| Démarrer la clé après un rebranchement **sans** administrateur | le firmware est en RAM et ne démarre qu'après une réinitialisation du port USB ; le hub de ce PC la refuse aux programmes ordinaires. `tools\install_boot_task.cmd` demande une fois l'accord de l'administrateur et installe deux tâches planifiées qui démarrent ensuite la clé toutes seules, à l'ouverture de session et au branchement (la commande a été lancée par le Planificateur de tâches aux privilèges ordinaires ; l'installation avec privilèges élevés attend l'accord de l'administrateur) |
 | Modèles plus gros que la puce, aux activations renvoyées au PC | `deeplab_cityscapes` a bloqué la clé ; `bench\catalog.py` les refuse désormais |
 | Pose (MoveNet) et segmentation (DeepLab v3, EfficientDet) côté PC | fait pour la détection et la classification ; le décodage de la pose et de la segmentation reste à écrire |
 | Une conversion de MobileDet (août) | elle tourne, mais ses détections sont invérifiables (pas de modèle jumeau) et bizarres sur les images de test, sous l'une comme sous l'autre pile |
