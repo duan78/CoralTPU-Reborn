@@ -6,6 +6,7 @@
 [![Windows 11](https://img.shields.io/badge/Windows-11%20tested-0078D6?logo=windows&logoColor=white)](#quick-start)
 [![Python 3.12](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)](#quick-start)
 [![built on tinycoral and tinygrad](https://img.shields.io/badge/built%20on-tinycoral%20%2B%20tinygrad-8A2BE2)](#credits-and-licenses)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
 **Give a Google Coral USB Accelerator a second life.** Run a 15M-parameter language model at 300 tokens/s, serve it through an OpenAI-compatible API, train your own tiny model on a CPU, and run the models you compiled years ago — from Python 3.12 on Windows, on a fully open toolchain, with no libusb and no 2021 driver.
 
@@ -189,4 +190,4 @@ The port, in `patches\tinycoral-windows.patch`:
 
 ## Credits and licenses
 
-tinycoral and tinygrad: MIT. Firmware and registers: [libedgetpu](https://github.com/google-coral/libedgetpu), Apache 2.0. Test models: [edgetpu](https://github.com/google-coral/edgetpu), Apache 2.0. TinyStories: [llama2.c](https://github.com/karpathy/llama2.c), MIT.
+The code of this repository is under the [MIT licence](LICENSE). tinycoral and tinygrad: MIT. Firmware and registers: [libedgetpu](https://github.com/google-coral/libedgetpu), Apache 2.0. Test models: [edgetpu](https://github.com/google-coral/edgetpu), Apache 2.0. TinyStories: [llama2.c](https://github.com/karpathy/llama2.c), MIT.

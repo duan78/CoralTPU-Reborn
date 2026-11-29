@@ -6,6 +6,7 @@
 [![Windows 11](https://img.shields.io/badge/Windows-11%20test%C3%A9-0078D6?logo=windows&logoColor=white)](#démarrage-rapide)
 [![Python 3.12](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)](#démarrage-rapide)
 [![bâti sur tinycoral et tinygrad](https://img.shields.io/badge/b%C3%A2ti%20sur-tinycoral%20%2B%20tinygrad-8A2BE2)](#crédits-et-licences)
+[![Licence : MIT](https://img.shields.io/badge/Licence-MIT-yellow.svg)](LICENSE)
 
 **Donner une seconde vie à une clé Google Coral USB Accelerator.** Faire tourner un modèle de langage de 15 millions de paramètres à 300 jetons/s, le servir par une API au format OpenAI, entraîner votre propre mini modèle sur un processeur, et relancer les modèles compilés il y a des années — depuis Python 3.12 sous Windows, sur une chaîne entièrement ouverte, sans libusb ni pilote de 2021.
 
@@ -189,4 +190,4 @@ Le portage, dans `patches\tinycoral-windows.patch` :
 
 ## Crédits et licences
 
-tinycoral et tinygrad : MIT. Firmware et registres : [libedgetpu](https://github.com/google-coral/libedgetpu), Apache 2.0. Modèles de test : [edgetpu](https://github.com/google-coral/edgetpu), Apache 2.0. TinyStories : [llama2.c](https://github.com/karpathy/llama2.c), MIT.
+Le code de ce dépôt est sous [licence MIT](LICENSE). tinycoral et tinygrad : MIT. Firmware et registres : [libedgetpu](https://github.com/google-coral/libedgetpu), Apache 2.0. Modèles de test : [edgetpu](https://github.com/google-coral/edgetpu), Apache 2.0. TinyStories : [llama2.c](https://github.com/karpathy/llama2.c), MIT.
