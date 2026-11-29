@@ -75,13 +75,13 @@ Mesuré le 28 novembre 2026, sur une clé et un PC (Windows 11, Ryzen AI, USB 3)
 
 | Ce qui reste bloqué ou à vérifier | Pourquoi |
 |---|---|
-| Démarrer la clé après un rebranchement **sans** administrateur | le firmware est en RAM et ne démarre qu'après une réinitialisation du port USB ; le hub de ce PC la refuse aux programmes ordinaires. `tools\install_boot_task.cmd` demande une fois l'accord de l'administrateur et installe deux tâches planifiées qui démarrent ensuite la clé toutes seules, à l'ouverture de session et au branchement (vu le 29 novembre 2026 : la tâche a démarré la clé sans invite une fois lancée ; elle passe une fois par minute, puisque brancher la clé ne laisse aucune trace dans les journaux de Windows) |
+| Démarrer la clé après un rebranchement **sans** administrateur | le firmware est en RAM et ne démarre qu'après une réinitialisation du port USB ; le hub de ce PC la refuse aux programmes ordinaires. `tools\install_boot_task.cmd` demande une fois l'accord de l'administrateur et installe deux tâches planifiées qui démarrent ensuite la clé toutes seules, à l'ouverture de session et au branchement (vu le 29 novembre 2026 : après un rebranchement, la tâche a démarré la clé toute seule en moins d'une minute, et la page web est revenue d'elle-même ; la tâche passe une fois par minute, puisque brancher la clé ne laisse aucune trace dans les journaux de Windows) |
 | Modèles plus gros que la puce, aux activations renvoyées au PC | `deeplab_cityscapes` a bloqué la clé ; `bench\catalog.py` les refuse désormais |
 | Pose (MoveNet) et segmentation (DeepLab v3, EfficientDet) côté PC | fait pour la détection et la classification ; le décodage de la pose et de la segmentation reste à écrire |
 | Une conversion de MobileDet (août) | elle tourne, mais ses détections sont invérifiables (pas de modèle jumeau) et bizarres sur les images de test, sous l'une comme sous l'autre pile |
 | Modèles en plusieurs programmes (plusieurs opérations Edge TPU avec des opérations de PC entre elles) | le runtime n'enchaîne qu'un programme ; `bench\anatomy.py --list` les signale |
 | Comparaisons avec le compilateur de Google (programmes identiques à l'octet) | exigent Docker et le compilateur x86-64 ; non lancées ici |
-| Tests des couches et de l'attention sur la clé ; endurance au-delà de quelques minutes | non lancés (150 s d'histoires en continu à 500 MHz, sans ralentir) |
+| Tests des couches et de l'attention sur la clé | non lancés (150 s d'histoires en continu à 500 MHz, sans ralentir ; le 29 novembre 2026, sur un modèle privé, cinq minutes d'histoires en continu puis deux minutes et demie de lots : aucun échec, la clé répond comme avant ensuite) |
 | Un seul processus à la fois sur la clé | deux pilotes sur les mêmes points de terminaison la bloquent |
 
 ## Vitesse

@@ -242,4 +242,14 @@ The bytes sent are 318 KB at the 12th position and 1,097 KB at the 211th: from t
 
 **Training under the 8 bits.** Measured on the private French model: 4 million tokens at a learning rate of 1e-5 falling to 1e-6 (a first run at 1e-4, the rate of a warm restart, damaged the model within a hundred steps and was stopped). The float model lost 0.010 (0.916 to 0.926 on the validation windows); the stick gained twice that. One prompt: 1.048 to 1.029 against float, the gap going from +0.061 to +0.033, the most likely token as the float model's from 89.4 to 90.4 %. Batches: 1.054 to 1.032, the gap from +0.068 to +0.035, 88.4 to 90.1 %. The twin says what moved: the weights +0.011 to +0.002, the residual stream +0.017 to +0.006, what passes between the matmuls +0.028 to +0.017. Two things to know. The run writes the ranges it trained under next to its checkpoint (`model.ranges.json`), and the stick reads them for the batch path: under ranges computed afresh on the new weights that path lost 1.119, one extreme value in a six-passage calibration widening one grid. And the float model is worth 0.010 less, which the ranking of proposals by likelihood sees.
 
+**A bigger corpus by distillation, a pilot.** On a private French base, 500 subjects without a page judged good enough: a 27B model of the domain (the one that wrote the base's best pages) wrote 1,500 texts for them (an introduction, a section, a question and its answer each), 1,403 passed the filters, and the model was fine-tuned for 20 million tokens with these units at 30 copies among the corpus. Float losses, unit by unit:
+
+| Checkpoint | Gold pages | The teacher's texts for 44 subjects held out of the training |
+|---|---|---|
+| Delivered model, before its 8-bit step | 0.9219 | 1.0384 |
+| After the fine-tuning, last checkpoint | 0.9255 | 0.8765 |
+| After the fine-tuning, average of the last checkpoints | 0.9246 | 0.8866 |
+
+On the stick, after the 8-bit fine-tune at 1e-5: one prompt 1.0453 (last) and 1.0421 (average) against 1.0293 for the delivered model; batches 1.0397 and 1.0395 against 1.032; the same speed. Overlap of what the stick writes with the teacher's text for the same subject (ROUGE-L above chance, the score of a text written for another subject): introductions +2.1 (delivered model) to +4.3 and +4.9 on the 44 held-out subjects, sections +2.7 to +0.9 and +1.6, answers +7.4 to +8.8 and +7.8; on 44 subjects the model had read, introductions +1.3 to +2.4. Twelve test pages (4 subjects, 3 models): the same language quality (every kept block without an unknown word), a few more near repeats, longer texts (16 % of the generated texts cut at 160 tokens, 10 % for the delivered model). Not handed over: a 15M model takes the teacher's turn of phrase, not each subject's content. A pass on ten times more subjects is under way.
+
 

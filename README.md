@@ -75,13 +75,13 @@ Measured on 28 November 2026, on one stick and one PC (Windows 11, Ryzen AI, USB
 
 | What is still blocked, or not verified | Why |
 |---|---|
-| Booting the stick after a replug **without** an administrator | the firmware lives in RAM and starts only after a reset of the USB port; this PC's hub refuses it to ordinary programs. `tools\install_boot_task.cmd` asks for the administrator's agreement once and installs two scheduled tasks that then boot the stick by itself, at sign-in and when it is plugged (seen on 29 November 2026: the task booted the stick without a prompt once started; it runs once a minute, since plugging the stick in leaves no trace in the Windows logs) |
+| Booting the stick after a replug **without** an administrator | the firmware lives in RAM and starts only after a reset of the USB port; this PC's hub refuses it to ordinary programs. `tools\install_boot_task.cmd` asks for the administrator's agreement once and installs two scheduled tasks that then boot the stick by itself, at sign-in and when it is plugged (seen on 29 November 2026: after a replug the task booted the stick by itself within a minute, and the web page came back by itself; the task runs once a minute, since plugging the stick in leaves no trace in the Windows logs) |
 | Models bigger than the chip, with activations sent back to the PC | `deeplab_cityscapes` hung the stick; `bench\catalog.py` now refuses them |
 | Pose (MoveNet) and segmentation (DeepLab v3, EfficientDet) on the PC side | done for detection and classification; pose and segmentation decoding is still to be written |
 | A MobileDet conversion (August) | it runs, but its detections cannot be verified (no twin model) and are strange on the test pictures, under both stacks |
 | Models in several programs (several Edge TPU operations with PC operations in between) | the runtime only chains one program; `bench\anatomy.py --list` reports them |
 | Comparisons with Google's compiler (programs identical to the byte) | need Docker and the x86-64 compiler; not run here |
-| Layer and attention tests on the chip; endurance beyond a few minutes | not run (150 s of stories in a row at 500 MHz, without slowing down) |
+| Layer and attention tests on the chip | not run (150 s of stories in a row at 500 MHz, without slowing down; on 29 November 2026, on a private model, five minutes of stories in a row then two and a half minutes of batches: no failure, the stick answers as before afterwards) |
 | One process at a time on the stick | two drivers on the same endpoints hang it |
 
 ## How fast
