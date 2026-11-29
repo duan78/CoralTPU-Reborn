@@ -75,6 +75,14 @@ print(r.choices[0].text)
 - `"seed"` fixes the draw. `"temperature": 0` always gives the same story.
 - One generation at a time: the other requests wait. The first request of a batch size never seen compiles its kernels (about fifteen seconds): `--warm` does it at start.
 
+**In a browser.** A page to type a beginning and watch the text come, with the settings and up to 64 variants of the same prompt generated together:
+
+```
+.venv\Scripts\python examples\web.py --model mon-modele\model.bin --presets sujets.json
+```
+
+Then open http://127.0.0.1:8463. `--presets` takes a JSON list of `{"name", "prompt"}`: each becomes a button that fills the prompt box, a `|` in the prompt marking where the cursor goes.
+
 **From Python.**
 
 ```python

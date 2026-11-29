@@ -75,6 +75,14 @@ print(r.choices[0].text)
 - `"seed"` fixe le tirage. `"temperature": 0` donne toujours la même histoire.
 - Une génération à la fois : les autres requêtes attendent. La première requête d'une taille de lot jamais vue compile ses noyaux (une quinzaine de secondes) : `--warm` le fait au démarrage.
 
+**Dans un navigateur.** Une page pour taper un début et voir le texte arriver, avec les réglages et jusqu'à 64 variantes du même début générées ensemble :
+
+```
+.venv\Scripts\python examples\web.py --model mon-modele\model.bin --presets sujets.json
+```
+
+Puis ouvrir http://127.0.0.1:8463. `--presets` prend une liste JSON de `{"name", "prompt"}` : chacun devient un bouton qui remplit la zone de texte, un `|` dans le texte marquant l'endroit du curseur.
+
 **Depuis Python.**
 
 ```python

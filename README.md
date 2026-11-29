@@ -49,7 +49,7 @@ setup.cmd
 
 Each time the stick powers up it comes back in its bootloader: `boot_coral.py` uploads the firmware, reads it back, and restarts the port — through an administrator prompt on this PC (`pnputil /restart-device`): accept it. Without `--elevated` the script tries the restart without rights, and stops if the hub refuses it.
 
-More: `examples\classify.py image.jpg` says what a picture shows; `examples\llm_server.py` serves an OpenAI-compatible API on http://127.0.0.1:8462/v1; [docs\llm.md](docs/llm.md) holds everything about language models; `MOCKCORAL=1` replaces the stick by its numpy model, to try without the hardware.
+More: `examples\classify.py image.jpg` says what a picture shows; `examples\llm_server.py` serves an OpenAI-compatible API on http://127.0.0.1:8462/v1; `examples\web.py` serves a page to try the model in a browser, http://127.0.0.1:8463; [docs\llm.md](docs/llm.md) holds everything about language models; `MOCKCORAL=1` replaces the stick by its numpy model, to try without the hardware.
 
 ## What works
 
@@ -145,7 +145,7 @@ About 6,000 tokens per second on a 16-core processor in mixed precision: 100 mil
 | `examples\detect.py`, `examples\classify.py` | objects and faces on a picture; what it shows |
 | `labels\` | the lists of classes that go with Google's models |
 | `llm_reborn.py`, `get_models.py` | `TinyLM`: a llama2.c checkpoint on the stick, alone or in batches; fetch TinyStories and its vocabulary |
-| `examples\chat.py`, `examples\llm_server.py` | write a story with the model; the OpenAI-compatible API |
+| `examples\chat.py`, `examples\llm_server.py`, `examples\web.py` | write a story with the model; the OpenAI-compatible API; a page to try it in a browser |
 | `train\build_tokens.py`, `train\train_model.py`, `train\average_models.py`, `train\check_model.py` | train, without a GPU, a model of the 15M's shape on a corpus of your own, average its last checkpoints, export it for the stick, check all that without the stick |
 | `docs\` | the language model and the detailed results, in English and in French |
 | `patches\tinycoral-windows.patch` | the Windows port of tinycoral (6 files, +288 / −15), applied as it is on a fresh clone of version 6079494 |
