@@ -17,6 +17,9 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
+    defaults:
+      run:
+        shell: bash            # the same shell, and the same stopping on an error, on both systems
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -27,7 +30,7 @@ jobs:
           git -c core.autocrlf=false init -q tinycoral
           git -C tinycoral -c core.autocrlf=false fetch -q --depth 1 https://github.com/FrederikRogalski/tinycoral 60794943cca3ddc63a4438cfff91b520b12bcfef
           git -C tinycoral -c core.autocrlf=false checkout -q FETCH_HEAD
-          git -C tinycoral apply --whitespace=nowarn patches/tinycoral-windows.patch
+          git -C tinycoral apply --whitespace=nowarn ../patches/tinycoral-windows.patch
           git init -q tinycoral/tinygrad-src
           git -C tinycoral/tinygrad-src remote add origin https://github.com/tinygrad/tinygrad
           git -C tinycoral/tinygrad-src fetch -q --depth 1 origin d2892164e20e9c53350abaa7e7a8cc7b7376f8d4
