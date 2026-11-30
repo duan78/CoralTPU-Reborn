@@ -37,6 +37,7 @@ if __name__ == "__main__":
   ap.add_argument("--threads", type=int, default=32); ap.add_argument("--seed", type=int, default=0)
   ap.add_argument("--save-every", type=int, default=500); ap.add_argument("--val-every", type=int, default=100); ap.add_argument("--val-seqs", type=int, default=32)
   ap.add_argument("--garde-derniers", type=int, default=4, metavar="N", help="keep the last N checkpoints as dernier_<step>.bin, to average them")
+  ap.add_argument("--depuis-debut", action="store_true", help="train and validate on sequences that start where a document starts (a BOS token), as the page does on the stick (default: anywhere in the text)")
   a = ap.parse_args()
   torch.set_num_threads(a.threads); torch.manual_seed(a.seed); rng = np.random.default_rng(a.seed)
   for s in (sys.stdout, sys.stderr): s.reconfigure(encoding="utf-8", errors="replace")
@@ -62,7 +63,13 @@ if __name__ == "__main__":
   opt = torch.optim.AdamW([{"params": matrices, "weight_decay": a.wd}, {"params": autres, "weight_decay": 0.0}], lr=a.lr, betas=(0.9, 0.95), fused=True)
   par_pas = a.micro * a.accum * a.seq
   total = int(math.ceil(a.tokens / par_pas))
-  val_pos = np.linspace(0, max(0, len(val) - a.seq - 1), a.val_seqs).astype(np.int64)
+  def debuts(jetons:np.ndarray) -> np.ndarray:
+    """where the documents of at least seq + 1 tokens start (their BOS)"""
+    bos = np.flatnonzero(jetons == 1); fins = np.append(bos[1:], len(jetons))
+    return bos[fins - bos - 1 >= a.seq]
+  debuts_train, debuts_val = (debuts(train), debuts(val)) if a.depuis_debut else (None, None)
+  val_pos = (debuts_val[np.linspace(0, len(debuts_val) - 1, a.val_seqs).astype(int)] if a.depuis_debut else
+             np.linspace(0, max(0, len(val) - a.seq - 1), a.val_seqs).astype(np.int64))
   lots_val = [torch.from_numpy(np.stack([val[p:p + a.seq + 1] for p in val_pos[i:i + 8]]).astype(np.int64)) for i in range(0, len(val_pos), 8)]
   def lot(positions) -> torch.Tensor: return torch.from_numpy(np.stack([train[p:p + a.seq + 1] for p in positions]).astype(np.int64))
   def perte(j:qt.Twin, x:torch.Tensor) -> torch.Tensor:
@@ -88,7 +95,8 @@ if __name__ == "__main__":
     r = min(1.0, (pas - a.warmup) / max(1, total - a.warmup))
     return a.min_lr + 0.5 * (a.lr - a.min_lr) * (1 + math.cos(math.pi * r))
   print(f"{sum(p.numel() for p in model.parameters()) / 1e6:.1f} M parameters from {a.init.name}; paths {chemins}; corpus {len(train) / 1e6:.1f} M tokens; "
-        f"{par_pas} tokens a step, {total} steps = {total * par_pas / 1e6:.0f} M tokens", flush=True)
+        f"{par_pas} tokens a step, {total} steps = {total * par_pas / 1e6:.0f} M tokens"
+        + (f"; every sequence starts where a document does ({len(debuts_train)} such documents)" if a.depuis_debut else ""), flush=True)
   journal = (a.out / "log.txt").open("a", encoding="utf-8")
   def dire(s:str): print(s, flush=True); journal.write(s + "\n"); journal.flush()
   v = validation(); dire("before: " + "  ".join(f"{k} {x:.4f}" for k, x in v.items()))
@@ -97,7 +105,7 @@ if __name__ == "__main__":
   for g in opt.param_groups: g["lr"] = lr_now()
   while pas < total:
     for i in range(a.accum):
-      x = lot(rng.integers(0, max(1, len(train) - a.seq - 1), a.micro))
+      x = lot(rng.choice(debuts_train, a.micro) if a.depuis_debut else rng.integers(0, max(1, len(train) - a.seq - 1), a.micro))
       with torch.autocast("cpu", enabled=False):
         p = perte(jumeaux[pas % len(jumeaux)], x) / a.accum
       p.backward(); pertes.append(float(p.detach()) * a.accum)
