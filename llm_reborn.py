@@ -308,6 +308,12 @@ def residual_next_to(path:pathlib.Path) -> list|None:
   if not f.is_file(): return None
   return json.loads(f.read_text(encoding="utf-8"))
 
+def layers_next_to(path:pathlib.Path) -> bool:
+  """whether the checkpoint was fine-tuned for the batch path with one program a layer: an empty <stem>.layers file next to it
+  (train\\qat.py --paths layers writes one), so that every TinyLM takes that path by default: such a model is worth nothing
+  under the three-program path (measured on 30 November 2026: 1.049 against 1.188 nats)"""
+  return path.with_name(path.stem + ".layers").is_file()
+
 
 def layer_weights(cfg:dict, w:dict, l:int) -> tuple[dict, dict]:
   """the matmuls of the fused layer program of layer l in the program's order (wo, w1, w3, w2 and, unless l is the last layer,
@@ -520,14 +526,15 @@ class TinyLM:
   CHIP_SHAPE), "fused", "matmuls", or "auto": chip for one prompt when the checkpoint has its shape, fused otherwise (matmuls
   when the layers are too heavy for the chip). One per process"""
   def __init__(self, model:str="tinystories15m", tokenizer:str|None=None, clock:str="max", path:str="auto", argmax_from:int=64, ranges:dict|None=None,
-               calib_text:str|pathlib.Path|None=None, name:str|None=None, lean:bool=True, tokens:bool=True, layers:bool=False):
+               calib_text:str|pathlib.Path|None=None, name:str|None=None, lean:bool=True, tokens:bool=True, layers:bool|None=None):
     """ranges: calibration ranges to use instead of this checkpoint's own (bench/llm_vs_upstream.py compares with tinycoral's).
     calib_text: what the float model is run on to find them, in the checkpoint's language and domain (a few passages
     separated by |, or their file; none: the file next to the checkpoint, see calib_text_for); name: what to call the model
     (its server id), the file name by default. lean: the batch path's steps in numpy between the chip's programs (FusedNumpy);
     False: tinygrad's, as tinycoral's examples do. tokens: False ignores the list of the checkpoint's tokens next to it
     (tokens_next_to), when there is one. layers: the batch path with one program a layer (FusedLayers) when the checkpoint
-    has the ranges of its residual stream next to it (residual_next_to); without them, three programs a layer"""
+    has the ranges of its residual stream next to it (residual_next_to); without them, three programs a layer. None (default):
+    so when a <stem>.layers file sits next to the checkpoint (layers_next_to), else three programs a layer; True and False decide"""
     self.path_file = model_path(model)
     self.tok_file = model_path(tokenizer) if tokenizer else MODELS / KNOWN.get(model.lower() if isinstance(model, str) else "", ("", "tokenizer.bin"))[1]
     self.cfg, self.w = load_checkpoint(self.path_file)
@@ -539,6 +546,7 @@ class TinyLM:
     use_stick(clock)
     self.clock, self.fits = clock, layer_bytes(self.cfg, self.w) <= ON_CHIP
     self.chip, self._batches, self.last, self.lean, self._lean = None, {}, {}, lean, None
+    if layers is None: layers = layers_next_to(self.path_file)
     self.residual = residual_next_to(self.path_file) if (layers and lean) else None
     if layers and lean and self.residual is None:
       print(f"{self.name}: no {self.path_file.stem}.res.json next to the checkpoint (train\\residual_ranges.py): the batch path keeps three programs a layer")

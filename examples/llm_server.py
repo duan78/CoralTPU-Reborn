@@ -190,12 +190,13 @@ if __name__ == "__main__":
   ap.add_argument("--id", default=None, help="the model name clients ask for (default: from the checkpoint's)")
   ap.add_argument("--warm", default="", help="batch sizes to compile at start, like 4,16,64")
   ap.add_argument("--guide", type=pathlib.Path, default=None, help="a Python file whose guide(lm) returns a decoding guide (docs\\llm.md)")
-  ap.add_argument("--layers", action="store_true", help="one chip program a layer instead of three (faster): needs the residual ranges next to the checkpoint")
+  ap.add_argument("--layers", action="store_true", help="one chip program a layer instead of three (faster): needs the residual ranges next to the checkpoint; the default follows the checkpoint: one program a layer when a <stem>.layers file sits next to it")
+  ap.add_argument("--three-programs", action="store_true", help="three chip programs a layer, whatever sits next to the checkpoint")
   a = ap.parse_args()
   for s in (sys.stdout, sys.stderr): s.reconfigure(encoding="utf-8", errors="replace")
   import llm_reborn as lr
   st = time.perf_counter()
-  LM = lr.TinyLM(a.model, a.tokenizer, clock=a.clock, calib_text=a.calib, layers=a.layers)
+  LM = lr.TinyLM(a.model, a.tokenizer, clock=a.clock, calib_text=a.calib, layers=True if a.layers else (False if a.three_programs else None))
   MODEL_ID = model_id(LM, a.id)
   GUIDE = lr.load_guide(a.guide, LM)
   chaud = "Once upon a time" if LM.calib_text is lr.CALIB else LM.calib_text.split("|")[0][:80]     # in the model's language

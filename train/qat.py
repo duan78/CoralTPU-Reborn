@@ -7,7 +7,9 @@
 # falling to 1e-6. A rate of 1e-4, that of a warm restart, damaged that model within a hundred steps.
 # --chip-quants: the chip path's quantization (a json file from a calibration run; default: tinycoral's own, on float stories);
 # the fused path's ranges come from the calibration file next to the checkpoint (model.calib.txt: see train_model.py); the
-# layers path's (one program a layer) from the residual ranges next to it (model.res.json: train\residual_ranges.py)
+# layers path's (one program a layer) from the residual ranges next to it (model.res.json: train\residual_ranges.py).
+# --paths ...,float: one batch in two goes through the model itself, so that its float loss does not drift while it learns the grids
+# (measured on 30 November 2026 with the float twin on 64 page-like passages: 12 million tokens under the layers path alone gained 0.026 nats there and cost the float model 0.092)
 import argparse, json, math, pathlib, shutil, sys, time
 import numpy as np
 import torch
@@ -24,7 +26,7 @@ if __name__ == "__main__":
   ap.add_argument("--out", required=True, type=pathlib.Path)
   ap.add_argument("--tokens", type=float, default=4e6)
   ap.add_argument("--val", type=pathlib.Path, default=None, help="validation tokens (default: the data folder's val.bin)")
-  ap.add_argument("--paths", default="chip,fused", help="what to train for, comma separated: chip (one prompt), fused (batches, three programs a layer), layers (batches, one program a layer: llm_reborn.FusedLayers); the steps alternate")
+  ap.add_argument("--paths", default="chip,fused", help="what to train for, comma separated: chip (one prompt), fused (batches, three programs a layer), layers (batches, one program a layer: llm_reborn.FusedLayers), float (the model itself: one batch in two, so that its float loss does not drift); the steps alternate")
   ap.add_argument("--chip-quants", type=pathlib.Path, default=None, help="the chip path's quantization as json; default: tinycoral's own calibration")
   ap.add_argument("--stories", type=int, default=8, help="float stories of tinycoral's calibration, without --chip-quants")
   ap.add_argument("--calib", type=pathlib.Path, default=None, help="calibration passages of the fused path (default: <init>.calib.txt)")
@@ -45,6 +47,7 @@ if __name__ == "__main__":
   train, _ = tm.lire_jetons(a.data / "train.bin"); val, _ = tm.lire_jetons(a.val or a.data / "val.bin")
   model = qt.charger(a.init)
   chemins = [c.strip() for c in a.paths.split(",") if c.strip()]
+  if "layers" in chemins: (a.out / "model.layers").touch()                    # llm_reborn.layers_next_to: the batch path with one program a layer, by default, for this model
   chip = qt.quantifications(a.init, a.chip_quants, a.stories) if "chip" in chemins else None
   ranges = couches = None
   if "fused" in chemins or "layers" in chemins:
@@ -56,7 +59,8 @@ if __name__ == "__main__":
     if residual is None: sys.exit(f"{a.init}: no {a.init.stem}.res.json next to it (train\\residual_ranges.py writes it), or --res")
     couches = lr.layer_quants(cfg, w, ranges, residual)
     (a.out / "model.res.json").write_text(json.dumps(residual), encoding="utf-8")     # what it trained under: llm_reborn.FusedLayers reads it next to model.bin
-  jumeaux = [qt.Twin(model, p, chip, ranges, couches=couches) for p in chemins]
+  jumeaux = [qt.Twin(model, "chip", [{} for _ in model.layers], None, False, False, False) if p == "float" else qt.Twin(model, p, chip, ranges, couches=couches) for p in chemins]   # "float": the model itself, nothing on a grid
+  noms = list(chemins)
   # the embedding, the attention and the feed-forward weights decay; the norms do not
   matrices = [p for n, p in model.named_parameters() if p.dim() == 2]
   autres = [p for p in model.parameters() if p.dim() != 2]
@@ -78,11 +82,12 @@ if __name__ == "__main__":
     return F.cross_entropy(lg.reshape(-1, lg.shape[-1]).float(), x[:, 1:].reshape(-1))
   def validation() -> dict:
     """float loss and each twin's loss on val_seqs fixed sequences"""
-    model.eval(); out = {"float": 0.0, **{j.path: 0.0 for j in jumeaux}}
+    model.eval(); out = {"float": 0.0, **{n: 0.0 for n in noms if n != "float"}}
     with torch.no_grad():
       for x in lots_val:
         out["float"] += float(model.loss(x))
-        for j in jumeaux: out[j.path] += float(perte(j, x))
+        for n, j in zip(noms, jumeaux):
+          if n != "float": out[n] += float(perte(j, x))
     model.train()
     return {k: v / len(lots_val) for k, v in out.items()}
   def sauver():
@@ -107,7 +112,7 @@ if __name__ == "__main__":
     for i in range(a.accum):
       x = lot(rng.choice(debuts_train, a.micro) if a.depuis_debut else rng.integers(0, max(1, len(train) - a.seq - 1), a.micro))
       with torch.autocast("cpu", enabled=False):
-        p = perte(jumeaux[pas % len(jumeaux)], x) / a.accum
+        p = perte(jumeaux[(pas * a.accum + i) % len(jumeaux)] if "float" in chemins else jumeaux[pas % len(jumeaux)], x) / a.accum   # with float: each optimizer step mixes
       p.backward(); pertes.append(float(p.detach()) * a.accum)
     torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
     opt.step(); opt.zero_grad(set_to_none=True)
@@ -118,7 +123,7 @@ if __name__ == "__main__":
       ligne = f"step {pas:5d}/{total}  {faits / 1e6:6.2f} M tokens  loss {np.mean(pertes[-10:]):.3f}  lr {lr_now():.2e}  {debit:5.0f} tok/s  {(time.perf_counter() - deb) / 60:5.1f} min  reste {(total - pas) * par_pas / debit / 60:4.0f} min"
       if pas % a.val_every == 0 or pas == total:
         v = validation(); ligne += "  val " + " ".join(f"{k[:2]} {x:.4f}" for k, x in v.items())
-        (a.out / "val.tsv").open("a", encoding="utf-8").write(f"{pas}\t{faits}\t" + "\t".join(f"{v[k]:.4f}" for k in ["float"] + [j.path for j in jumeaux]) + "\n")
+        (a.out / "val.tsv").open("a", encoding="utf-8").write(f"{pas}\t{faits}\t" + "\t".join(f"{v[k]:.4f}" for k in ["float"] + [n for n in noms if n != "float"]) + "\n")
       dire(ligne)
     if pas % a.save_every == 0 or pas == total: sauver()
   journal.close()

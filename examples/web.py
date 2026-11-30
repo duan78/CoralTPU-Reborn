@@ -49,7 +49,7 @@ class Handler(BaseHTTPRequestHandler):
     if path == "/health":
       state = STICK.look()                                         # unplugged, or just plugged in and waiting for its boot: lost
       body = dict(status="ok" if state in ("ok", "") else state, stick=state, model=LM.name, device="Coral Edge TPU", path=LM.path,
-                  clock=LM.clock, context=LM.max_context, checkpoint=str(LM.path_file), busy=LM.lock.locked(),
+                  clock=LM.clock, context=LM.max_context, checkpoint=str(LM.path_file), busy=LM.lock.locked(), layers=LM.residual is not None,
                   presets=[p.get("name", "") for p in PRESETS], guide=bool(GUIDE), api_port=API_PORT, uptime_s=round(time.time() - START, 1))
       if state == "ok" and STICK.lost.is_set():                    # back since: said first, then the server goes again on it
         body["status"] = "back"; self.send(200, body); self.wfile.flush(); return STICK.follow()
@@ -120,12 +120,13 @@ if __name__ == "__main__":
   ap.add_argument("--guide", type=pathlib.Path, default=None, help="a Python file whose guide(lm) returns a decoding guide (docs\\llm.md)")
   ap.add_argument("--api-port", type=int, default=None, help="also serve the OpenAI-compatible api of examples\\llm_server.py on this port, from this process")
   ap.add_argument("--id", default=None, help="the model name api clients ask for (default: from the checkpoint's)")
-  ap.add_argument("--layers", action="store_true", help="one chip program a layer instead of three (faster, +18 to +30 %%): needs the residual ranges next to the checkpoint (train\\residual_ranges.py)")
+  ap.add_argument("--layers", action="store_true", help="one chip program a layer instead of three (faster, +18 to +30 %%): needs the residual ranges next to the checkpoint (train\\residual_ranges.py); the default follows the checkpoint: one program a layer when a <stem>.layers file sits next to it")
+  ap.add_argument("--three-programs", action="store_true", help="three chip programs a layer, whatever sits next to the checkpoint")
   a = ap.parse_args()
   for s in (sys.stdout, sys.stderr): s.reconfigure(encoding="utf-8", errors="replace")
   import llm_reborn as lr
   st = time.perf_counter()
-  LM = lr.TinyLM(a.model, a.tokenizer, clock="max", calib_text=a.calib, layers=a.layers)
+  LM = lr.TinyLM(a.model, a.tokenizer, clock="max", calib_text=a.calib, layers=True if a.layers else (False if a.three_programs else None))
   if a.presets: PRESETS = json.loads(a.presets.read_text(encoding="utf-8-sig"))
   GUIDE = lr.load_guide(a.guide, LM)
   LM.generate(LM.calib_text.split("|")[0][:60], 4)                 # in the model's language: the first call prepares things
