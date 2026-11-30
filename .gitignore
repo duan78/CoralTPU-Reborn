@@ -1,5 +1,7 @@
 # created by setup.cmd: the tinycoral checkout (patched by patches/), tinygrad, the reference clones, the models
 tinycoral/
+# a second checkout of tinycoral (git worktree) for work on its generator that is not ready for the patch
+tinycoral-fused/
 .venv*/
 
 # python

@@ -87,6 +87,14 @@ Puis ouvrir http://127.0.0.1:8463. `--presets` prend une liste JSON de `{"name",
 
 Sous Windows, la page suit la clé. À chaque `/health` le serveur demande à Windows si une clé Coral est là (aucun périphérique n'est ouvert) : débranchée, la page le dit et `/generate` répond 503 ; rebranchée, la clé attend dans son chargeur que les tâches de démarrage la lancent (une minute au plus, `tools\install_boot_task.cmd`), puis le serveur repart sur elle : ses descripteurs sont morts avec le débranchement et un nouveau modèle heurterait le verrou de l'ancien, donc tout le programme recommence, comme il a été lancé, et la page revient d'elle-même. Le serveur OpenAI (`examples\llm_server.py`) suit la clé de la même façon (`examples\stick_follow.py`) : `/health` dit `away` ou `bootloader`, une génération reçoit un 503, et la clé revenue, le serveur repart sur elle. Vu le 30 novembre 2026 sur de vrais rebranchements : la page a dit `bootloader` le temps que la clé attende, la tâche par minute l'a lancée, et à la première requête le serveur est reparti (`back`), prêt dix secondes plus tard, écrivant les mêmes textes qu'avant ; le serveur OpenAI a répondu `away` et 503, `bootloader` et 503, puis seize secondes après le débranchement est reparti (`back`), prêt en 8,7 s, et a répondu 200.
 
+**La page et l'api dans un seul processus.** La clé n'est qu'un périphérique : un serveur de page et un serveur d'api lancés à part se la disputent, et le second meurt sur le verrou du premier. Avec `--api-port`, le processus de la page sert aussi l'api, sur un autre port, avec le même modèle :
+
+```
+.venv\Scripts\python examples\web.py --model mon-modele\model.bin --api-port 8462 --id mon-modele
+```
+
+http://127.0.0.1:8463 est la page, http://127.0.0.1:8462/v1 l'api (les routes d'`examples\llm_server.py`) ; le `/health` de la page dit `api_port`. Une génération demandée d'un côté attend que celle de l'autre soit finie ; au retour de la clé après un débranchement, tout le programme recommence, les deux serveurs avec. `bench\web_check.py` les interroge tous deux comme des clients (aussi sous `MOCKCORAL=1`, pour la forme des réponses seulement).
+
 **Depuis Python.**
 
 ```python

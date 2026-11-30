@@ -13,31 +13,44 @@
 # The server follows the stick (examples\stick_follow.py): on Windows, unplugged, it says so in /health and answers 503 to a
 # generation; plugged in again, the stick boots by itself within a minute when the boot tasks are installed, and the server
 # then starts again on it.
+# The same api from the page's process: examples\web.py --api-port 8462 serves it next to its page (one process, one model,
+# one generation at a time over both: start_api).
 import argparse, json, pathlib, sys, threading, time, uuid
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
-
-LM, MODEL_ID, START, LOG, GUIDE = None, None, time.time(), threading.Lock(), None
 from stick_follow import Stick
-STICK = Stick()
 
-def generate(prompts:list[str], max_tokens:int, temperature:float, seed:int|None, top_k:int, guide=None):
-  """yields (row, text piece) at every step, '' for a row that is still reading its prompt or has finished.
-  The caller holds LM.lock until the generator is over: LM.last is this generation's as long as it does"""
-  if len(prompts) == 1 and LM.chip is not None: yield from ((0, piece) for piece in LM._chip_stream(prompts[0], max_tokens, temperature, seed, top_k, guide))
-  else: yield from LM._batch_stream(prompts, max_tokens, temperature, seed, top_k, guide)
+class Api:
+  """what the handler needs: the model, the name clients ask for, the guide, the stick it follows"""
+  def __init__(self, lm, model_id:str, guide, stick:Stick, start:float|None=None):
+    self.lm, self.model_id, self.guide, self.stick, self.start = lm, model_id, guide, stick, start or time.time()
+
+  def generate(self, prompts:list[str], max_tokens:int, temperature:float, seed:int|None, top_k:int, guide=None):
+    """yields (row, text piece) at every step, '' for a row that is still reading its prompt or has finished.
+    The caller holds lm.lock until the generator is over: lm.last is this generation's as long as it does"""
+    lm = self.lm
+    if len(prompts) == 1 and lm.chip is not None: yield from ((0, piece) for piece in lm._chip_stream(prompts[0], max_tokens, temperature, seed, top_k, guide))
+    else: yield from lm._batch_stream(prompts, max_tokens, temperature, seed, top_k, guide)
+
+def model_id(lm, given:str|None = None) -> str:
+  """the name clients ask for: given, or from the checkpoint's"""
+  return given or lm.name.lower().replace("stories", "tinystories-") + "-edge-tpu"
 
 def finish(row:int, last:dict) -> str:
   f = last.get("finished", False)
   return "stop" if (f[row] if isinstance(f, list) else f) else "length"
 
-class Handler(BaseHTTPRequestHandler):
+class ApiHandler(BaseHTTPRequestHandler):
   protocol_version = "HTTP/1.1"            # keep-alive: clients hold one connection for a whole stream
   server_version = "coral-reborn/1.0"
+  log_lock = threading.Lock()              # one for every api server of this process
+
+  @property
+  def api(self) -> Api: return self.server.api
 
   def log_message(self, fmt, *args):
-    with LOG: print(f"{self.log_date_time_string()} {self.address_string()} {fmt % args}", flush=True)
+    with self.log_lock: print(f"{self.log_date_time_string()} {self.address_string()} {fmt % args}", flush=True)
 
   def send(self, code:int, body, ctype:str="application/json"):
     data = body if isinstance(body, bytes) else json.dumps(body, ensure_ascii=False).encode("utf-8")
@@ -48,17 +61,18 @@ class Handler(BaseHTTPRequestHandler):
     self.wfile.write(data)
 
   def do_GET(self):
-    path = self.path.split("?")[0]
+    api, path = self.api, self.path.split("?")[0]
     if path in ("/", "/health"):
-      state = STICK.look()                                         # unplugged, or just plugged in and waiting for its boot: lost
-      body = dict(status="ok" if state in ("ok", "") else state, stick=state, model=MODEL_ID, device="Coral Edge TPU", path=LM.path,
-                  clock=LM.clock, context=LM.max_context, checkpoint=str(LM.path_file), last=LM.last, guide=bool(GUIDE), uptime_s=round(time.time() - START, 1))
-      if state == "ok" and STICK.lost.is_set():                    # back since: said first, then the server goes again on it
-        body["status"] = "back"; self.send(200, body); self.wfile.flush(); return STICK.follow()
+      state = api.stick.look()                                     # unplugged, or just plugged in and waiting for its boot: lost
+      body = dict(status="ok" if state in ("ok", "") else state, stick=state, model=api.model_id, device="Coral Edge TPU", path=api.lm.path,
+                  clock=api.lm.clock, context=api.lm.max_context, checkpoint=str(api.lm.path_file), last=api.lm.last, guide=api.guide is not None,
+                  uptime_s=round(time.time() - api.start, 1))
+      if state == "ok" and api.stick.lost.is_set():                 # back since: said first, then the server goes again on it
+        body["status"] = "back"; self.send(200, body); self.wfile.flush(); return api.stick.follow()
       return self.send(200, body)
     if path == "/v1/models":
-      return self.send(200, dict(object="list", data=[dict(id=MODEL_ID, object="model", created=int(START), owned_by="coral-reborn",
-                                                           context_window=LM.max_context)]))
+      return self.send(200, dict(object="list", data=[dict(id=api.model_id, object="model", created=int(api.start), owned_by="coral-reborn",
+                                                           context_window=api.lm.max_context)]))
     self.send(404, dict(error=dict(message=f"no {path} here", type="invalid_request_error")))
 
   def do_POST(self):
@@ -70,7 +84,8 @@ class Handler(BaseHTTPRequestHandler):
       except OSError: pass
 
   def post(self):
-    path = self.path.split("?")[0]
+    api, path = self.api, self.path.split("?")[0]
+    lm, STICK, GUIDE, MODEL_ID = api.lm, api.stick, api.guide, api.model_id
     if path not in ("/v1/completions", "/v1/chat/completions"): return self.send(404, dict(error=dict(message=f"no {path} here", type="invalid_request_error")))
     try:
       body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
@@ -83,7 +98,7 @@ class Handler(BaseHTTPRequestHandler):
       n = max(1, int(body.get("n", 1)))
       prompts = prompts * n if len(prompts) == 1 else prompts
       if not prompts[0].strip(): return self.send(400, dict(error=dict(message="nothing to continue", type="invalid_request_error")))
-      max_tokens = max(1, min(int(body.get("max_tokens", body.get("max_new_tokens", 200))), LM.max_context - 2 - max(LM.count(p) for p in prompts)))
+      max_tokens = max(1, min(int(body.get("max_tokens", body.get("max_new_tokens", 200))), lm.max_context - 2 - max(lm.count(p) for p in prompts)))
       temperature, top_k, seed = float(body.get("temperature", 1.0)), int(body.get("top_k", 0)), body.get("seed")
       stream, echo = bool(body.get("stream", False)), bool(body.get("echo", False))
       guide = GUIDE if (GUIDE is not None and body.get("guide", True)) else None     # a loaded guide is used unless the request says no
@@ -97,7 +112,7 @@ class Handler(BaseHTTPRequestHandler):
       return STICK.follow()
     cid, created = ("chatcmpl-" if chat else "cmpl-") + uuid.uuid4().hex[:24], int(time.time())
     obj = "chat.completion" if chat else "text_completion"
-    texts, gens, counts, usage_tokens = [""] * len(prompts), [0] * len(prompts), [LM.count(p) for p in prompts], 0
+    texts, gens, counts, usage_tokens = [""] * len(prompts), [0] * len(prompts), [lm.count(p) for p in prompts], 0
     if stream:
       self.send_response(200)
       self.send_header("Content-Type", "text/event-stream")
@@ -110,8 +125,8 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.flush()
       try:
         if chat: chunk([dict(index=0, delta=dict(role="assistant", content=""), finish_reason=None)])
-        with LM.lock:
-          gen = generate(prompts, max_tokens, temperature, seed, top_k, guide)
+        with lm.lock:
+          gen = api.generate(prompts, max_tokens, temperature, seed, top_k, guide)
           try:
             for row, piece in gen:
               if not piece: continue
@@ -119,7 +134,7 @@ class Handler(BaseHTTPRequestHandler):
               if chat: chunk([dict(index=0, delta=dict(content=piece), finish_reason=None)])
               else: chunk([dict(index=row, text=piece, logprobs=None, finish_reason=None)])
           finally: gen.close()                 # a client gone in the middle: the lock is given back
-          last = dict(LM.last)
+          last = dict(lm.last)
       except (BrokenPipeError, ConnectionResetError):
         return
       except RuntimeError as e:                # the stick stopped answering: say so, keep serving, follow it
@@ -137,10 +152,10 @@ class Handler(BaseHTTPRequestHandler):
       self.wfile.flush()
       return
     try:
-      with LM.lock:
-        for row, piece in generate(prompts, max_tokens, temperature, seed, top_k, guide):
+      with lm.lock:
+        for row, piece in api.generate(prompts, max_tokens, temperature, seed, top_k, guide):
           if piece: texts[row] += piece; gens[row] += 1
-        last = dict(LM.last)
+        last = dict(lm.last)
     except RuntimeError as e:                                  # the stick stopped answering: say so, keep serving, follow it
       STICK.lost.set()
       return self.send(503, dict(error=dict(message=f"the stick failed: {e}", type="server_error")))
@@ -151,6 +166,18 @@ class Handler(BaseHTTPRequestHandler):
       choices = [dict(text=(prompts[i] if echo else "") + texts[i], index=i, logprobs=None, finish_reason=finish(i, last)) for i in range(len(prompts))]
     self.send(200, dict(id=cid, object=obj, created=created, model=MODEL_ID, choices=choices,
                         usage=dict(prompt_tokens=sum(counts), completion_tokens=sum(gens), total_tokens=total)))
+
+def api_server(api:Api, port:int) -> ThreadingHTTPServer:
+  """an http server of the api on the loopback, not started: srv.serve_forever() runs it"""
+  srv = ThreadingHTTPServer(("127.0.0.1", port), ApiHandler)
+  srv.api = api
+  return srv
+
+def start_api(lm, model_id:str, guide, stick:Stick, port:int, start:float|None = None) -> ThreadingHTTPServer:
+  """the api served in a thread of the program that holds the model (examples/web.py --api-port): one process, one stick"""
+  srv = api_server(Api(lm, model_id, guide, stick, start), port)
+  threading.Thread(target=srv.serve_forever, daemon=True, name="api").start()
+  return srv
 
 if __name__ == "__main__":
   ap = argparse.ArgumentParser(description="TinyStories on the Coral stick behind an OpenAI-compatible http api")
@@ -168,7 +195,7 @@ if __name__ == "__main__":
   import llm_reborn as lr
   st = time.perf_counter()
   LM = lr.TinyLM(a.model, a.tokenizer, clock=a.clock, calib_text=a.calib)
-  MODEL_ID = a.id or LM.name.lower().replace("stories", "tinystories-") + "-edge-tpu"
+  MODEL_ID = model_id(LM, a.id)
   GUIDE = lr.load_guide(a.guide, LM)
   chaud = "Once upon a time" if LM.calib_text is lr.CALIB else LM.calib_text.split("|")[0][:80]     # in the model's language
   LM.generate(chaud, 4)
@@ -177,4 +204,4 @@ if __name__ == "__main__":
     LM.generate_batch([chaud] * b, 2, 0.0)
     print(f"warm: batch of {b} compiled in {time.perf_counter() - st1:.1f} s", flush=True)
   print(f"{MODEL_ID} on the stick ({LM.path} path, {LM.clock} clock), ready in {time.perf_counter() - st:.1f} s: http://127.0.0.1:{a.port}/v1", flush=True)
-  ThreadingHTTPServer(("127.0.0.1", a.port), Handler).serve_forever()
+  api_server(Api(LM, MODEL_ID, GUIDE, Stick()), a.port).serve_forever()

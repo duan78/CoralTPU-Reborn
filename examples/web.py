@@ -9,12 +9,14 @@
 # The server follows the stick (examples\stick_follow.py): on Windows every /health asks Windows whether a Coral is there (no
 # device is opened). Unplugged, the page says so and /generate answers 503; plugged in again, the stick boots by itself within
 # a minute when the boot tasks are installed (tools\install_boot_task.cmd), and the server then starts again on it.
+# --api-port also serves, from this same process, the OpenAI-compatible api of examples\llm_server.py: one model, one stick, one
+# generation at a time over the page and the api (a request of one waits for the other's).
 import argparse, json, pathlib, sys, threading, time
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 
-LM, PRESETS, START, LOG, GUIDE = None, [], time.time(), threading.Lock(), None
+LM, PRESETS, START, LOG, GUIDE, API_PORT = None, [], time.time(), threading.Lock(), None, None
 from stick_follow import Stick
 STICK = Stick()
 
@@ -48,7 +50,7 @@ class Handler(BaseHTTPRequestHandler):
       state = STICK.look()                                         # unplugged, or just plugged in and waiting for its boot: lost
       body = dict(status="ok" if state in ("ok", "") else state, stick=state, model=LM.name, device="Coral Edge TPU", path=LM.path,
                   clock=LM.clock, context=LM.max_context, checkpoint=str(LM.path_file), busy=LM.lock.locked(),
-                  presets=[p.get("name", "") for p in PRESETS], guide=bool(GUIDE), uptime_s=round(time.time() - START, 1))
+                  presets=[p.get("name", "") for p in PRESETS], guide=bool(GUIDE), api_port=API_PORT, uptime_s=round(time.time() - START, 1))
       if state == "ok" and STICK.lost.is_set():                    # back since: said first, then the server goes again on it
         body["status"] = "back"; self.send(200, body); self.wfile.flush(); return STICK.follow()
       return self.send(200, body)
@@ -116,6 +118,8 @@ if __name__ == "__main__":
   ap.add_argument("--calib", type=pathlib.Path, default=None, help="a file with passages of what the model writes (default: next to the checkpoint)")
   ap.add_argument("--presets", type=pathlib.Path, default=None, help="a JSON list of {name, prompt}: buttons that fill the prompt box")
   ap.add_argument("--guide", type=pathlib.Path, default=None, help="a Python file whose guide(lm) returns a decoding guide (docs\\llm.md)")
+  ap.add_argument("--api-port", type=int, default=None, help="also serve the OpenAI-compatible api of examples\\llm_server.py on this port, from this process")
+  ap.add_argument("--id", default=None, help="the model name api clients ask for (default: from the checkpoint's)")
   a = ap.parse_args()
   for s in (sys.stdout, sys.stderr): s.reconfigure(encoding="utf-8", errors="replace")
   import llm_reborn as lr
@@ -124,6 +128,11 @@ if __name__ == "__main__":
   if a.presets: PRESETS = json.loads(a.presets.read_text(encoding="utf-8-sig"))
   GUIDE = lr.load_guide(a.guide, LM)
   LM.generate(LM.calib_text.split("|")[0][:60], 4)                 # in the model's language: the first call prepares things
+  if a.api_port:
+    import llm_server
+    API_PORT = a.api_port
+    llm_server.start_api(LM, llm_server.model_id(LM, a.id), GUIDE, STICK, API_PORT, START)
   print(f"{LM.name} on the stick ({LM.path} path, {LM.clock} clock), ready in {time.perf_counter() - st:.1f} s, "
-        f"{len(PRESETS)} prompt presets{' , a decoding guide' if GUIDE is not None else ''}: http://127.0.0.1:{a.port}", flush=True)
+        f"{len(PRESETS)} prompt presets{' , a decoding guide' if GUIDE is not None else ''}: http://127.0.0.1:{a.port}"
+        + (f" , the api on http://127.0.0.1:{API_PORT}/v1" if API_PORT else ""), flush=True)
   ThreadingHTTPServer(("127.0.0.1", a.port), Handler).serve_forever()

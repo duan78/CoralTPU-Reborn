@@ -87,6 +87,14 @@ Then open http://127.0.0.1:8463. `--presets` takes a JSON list of `{"name", "pro
 
 On Windows the page follows the stick. Every `/health` asks Windows whether a Coral is there (no device is opened): unplugged, the page says so and `/generate` answers 503; plugged in again, the stick sits in its bootloader until the boot tasks start it (a minute at most, `tools\install_boot_task.cmd`), and the server then starts again on it: its handles died with the unplug and a new model would meet the old one's lock, so the whole program goes again, the way it was started, and the page comes back by itself. The OpenAI server (`examples\llm_server.py`) follows the stick the same way (`examples\stick_follow.py`): `/health` says `away` or `bootloader`, a generation is answered 503, and once the stick is back the server starts again on it. Seen on 30 November 2026, on real replugs: the page said `bootloader` while the stick waited, the minute task started it, and at the first request the server went `back`, ready again ten seconds later, writing the same texts as before; the OpenAI server answered `away` and 503, `bootloader` and 503, then sixteen seconds after the unplug went `back`, was ready in 8.7 s and answered 200.
 
+**The page and the api in one process.** The stick is one device: a page server and an api server started apart contend for it, and the second dies on the first's lock. `--api-port` has the page's process serve the api too, on another port, with the same model:
+
+```
+.venv\Scripts\python examples\web.py --model mon-modele\model.bin --api-port 8462 --id mon-modele
+```
+
+http://127.0.0.1:8463 is the page, http://127.0.0.1:8462/v1 the api (the routes of `examples\llm_server.py`); the page's `/health` says `api_port`. A generation asked from one side waits for the other's to end; when the stick comes back after an unplug the whole program starts again, both servers with it. `bench\web_check.py` asks both as clients would (under `MOCKCORAL=1` too, for the shape of the answers only).
+
 **From Python.**
 
 ```python
