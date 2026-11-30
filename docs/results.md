@@ -299,3 +299,21 @@ Same PC, same stick, the private French model.
 **Not faster yet, and blocked for this compiler.** A program's call takes 0.68 ms against 1.31 ms for the three it replaces, and a step would go from 18 calls to 6. But models compiled separately all put their parameters at address 0 of the chip's weight memory: each upload erases the one before (checked on the stick). Moving that address (the executables say where it is: a 32-bit field, the same in the loading and in the execution program) cannot hold six programs either: the weight memory is 16 tiles of 512 KiB, and the compiler cuts a 1 MB program into pieces of about 250 KiB on three or four tiles, every program compiled alone on the same tiles; six would need twenty of them. The way left is tinycoral's own generator, which places the pieces of today's eighteen blocks where it wants. It already has every operation of the layer in batch form except two: the convs, the FFN with its activation (`LOGISTIC`, `MUL`), and, verified on the device for one row, the residual's `ADD` and the L2 norm (`train` docs: `tinycoral\docs\isa\codegen_eltops.md`); what remains is to chain them over the rows of a batch in one program and to plan six of them. Until then an exact measurement sends a layer's weights again before each of its calls: 38 ms a step.
 
 **What this compiler does not do** (version 14.1): leave an operation to the host between two layers ("More than one subgraph is not supported"), so one model gives one program; of a model with several subgraphs it compiles the first only; an unknown custom operation is refused; int16 tensors make the model "not quantized".
+
+**The way left, done the same evening: tinycoral's own generator.** `coral/codegen/fused_layer.py` builds the same program without the compiler: every instruction from tinycoral's encoders, and the place of the weights decided by a plan of ours (six layers on 13 tiles; the matmuls whose last 64-output group is padded stay below 256 KiB in their tile). Byte for byte the compiler's for 16 to 256 rows (101 programs in the acceptance test, 96 more while fitting it). On the stick, with the user present: the six programs loaded once (6.04 MB in 17 ms) give the compiler's own bytes for every layer, in three orders of execution, with two calibrations of the residual's ranges: 48 checks of 48, no hang. The chip's part of a step goes from 8.1 ms (eighteen calls) to 4.4 ms (six).
+
+**In the batch path** (`llm_reborn.FusedLayers`, `TinyLM(layers=True)`, `--layers` in the servers; off by default). The residual stream crosses the link in 8 bits, so the checkpoint needs the ranges of its residual tensors: `train\residual_ranges.py` measures them on text of the model's domain, at a percentile of |value|. That percentile matters more than expected, and differs between two fine-tunes of the same base. In emulation, on the model of the morning: the maximum costs +0.066 nats, the 99.995th percentile +0.018. On the model of the evening: the maximum +0.61, the 99.995th +0.13, the 99.99th +0.038, the 99.992nd +0.10: a narrow optimum, since between 0.005 % and 0.01 % of the values sit the outliers that carry meaning. Ranges read on each side apart do no better.
+
+Measured on the stick with the model of the evening, its ranges at the 99.99th percentile:
+
+| | Three programs a layer | One program a layer |
+|---|---|---|
+| 64 validation passages, 16 rows | 1.0383 nats | 1.0626 (+0.024, perplexity +2.5 %) |
+| A step at the 150th position, 16 rows | 12.47 ms (1,283 tokens/s) | 9.91 ms (**+26 %**) |
+| A step at the 150th position, 4 rows | 9.69 ms (413 tokens/s) | 7.23 ms (**+34 %**) |
+| With a guide, 2 rows of 90 tokens | 197 tokens/s | 267 (+35 %) |
+| Overlap with the teacher's text above chance, 44 kept-out subjects: introductions / sections / answers | +5.5 / +2.3 / +9.5 | +3.2 / +3.2 / +9.5 |
+| Near repeats per 100 words | 1.50 | 2.78 |
+| Texts cut at 160 tokens | 21.6 % | 35.8 % |
+
+The loss says +0.024; what the page writes says more: about half of the day's gain in retention is handed back, and the near repeats double. So it stays an option. To have the speed and the pertinence, the model has to be fine-tuned under these quantizations too (the residual stream in 8 bits inside the float twin): not done.
