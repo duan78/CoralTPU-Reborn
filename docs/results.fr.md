@@ -254,6 +254,17 @@ Les octets envoyés sont 318 Ko à la 12ᵉ position et 1 097 Ko à la 211ᵉ : 
 
 Sur la clé, après l'ajustement sous les 8 bits à 1e-5 : un prompt seul 1,0453 (dernier point) et 1,0421 (moyenne) contre 1,0293 pour le modèle remis ; par lots 1,0397 et 1,0395 contre 1,032 ; même vitesse. Recouvrement de ce que la clé écrit avec le texte du professeur pour le même sujet (ROUGE-L au-dessus du hasard, le score d'un texte écrit pour un autre sujet) : chapôs +2,1 (modèle remis) à +4,3 et +4,9 sur les 44 sujets tenus à l'écart, sections +2,7 à +0,9 et +1,6, réponses +7,4 à +8,8 et +7,8 ; sur 44 sujets que le modèle avait lus, chapôs +1,3 à +2,4. Douze pages d'essai (4 sujets, 3 modèles) : même qualité de langue (aucun bloc retenu avec un mot inconnu), un peu plus de répétitions rapprochées, des textes plus longs (16 % des textes générés coupés à 160 jetons, 10 % pour le modèle remis). Pas remis : un modèle de 15M prend la tournure du professeur, pas le contenu de chaque sujet. Un passage sur dix fois plus de sujets est en cours.
 
+**Deux passages de plus (30 novembre 2026).** Même professeur, mêmes filtres, même recette (le dernier point, puis l'ajustement sous les 8 bits à 1e-5) : 4 694 sujets (13 200 textes), puis 7 449 (27 969 textes). Le premier a été remis sur la parole d'Arnaud ; le second est mesuré, pas remis. Chevauchement avec le texte du professeur au-dessus du hasard, en points de ROUGE-L, sur 44 sujets tenus à l'écart de tout entraînement et sur 44 sujets lus par les modèles :
+
+| Sujets distillés | Tenus à l'écart : chapôs / sections / réponses | Lus : chapôs / sections / réponses |
+|---|---|---|
+| aucun (le modèle du 29 novembre) | +2,1 / +2,7 / +7,4 | +1,3 / +1,3 / +7,5 |
+| 500 (le pilote) | +4,3 / +0,9 / +8,8 | +2,4 / +1,7 / +8,7 |
+| 4 694 | +3,5 / +2,9 / +8,4 | +3,0 / +1,1 / +9,4 |
+| 7 449 | +5,5 / +2,3 / +9,5 | +3,7 / +2,5 / +8,2 |
+
+Ce que ça coûte ailleurs, en nats (plus bas = mieux), pour aucun, 4 694 et 7 449 sujets : le modèle flottant sur les fenêtres de validation 0,9263, 0,9276, 0,9313 ; sur la clé un prompt seul 1,0293, 1,0407, 1,0413 ; par lots sur 16 passages 1,032, 1,0522, 1,0683. Même vitesse. La langue tient : 99,6 % des textes sans mot inconnu (99,8 % pour le modèle du 29 novembre), 1,5 répétition rapprochée pour 100 mots (1,7) ; les modèles distillés écrivent plus long : 22 % des textes coupés à 160 jetons, contre 10 %. Doubler les sujets a gagné 3,6, 1,2 et 1,9 points de ROUGE-L sur les sujets tenus à l'écart, pour 0,004 nats. Un passage sur les 26 990 sujets est en génération.
+
 ## 30 novembre 2026 : le travail du processeur entre deux appels
 
 Même PC, même clé. Deux mesures sur le modèle français privé de la forme de TinyStories-15M (textes de 200 jetons, température 0,7, top-k 40), une sur TinyStories-15M.

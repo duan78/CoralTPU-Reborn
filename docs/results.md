@@ -252,6 +252,17 @@ The bytes sent are 318 KB at the 12th position and 1,097 KB at the 211th: from t
 
 On the stick, after the 8-bit fine-tune at 1e-5: one prompt 1.0453 (last) and 1.0421 (average) against 1.0293 for the delivered model; batches 1.0397 and 1.0395 against 1.032; the same speed. Overlap of what the stick writes with the teacher's text for the same subject (ROUGE-L above chance, the score of a text written for another subject): introductions +2.1 (delivered model) to +4.3 and +4.9 on the 44 held-out subjects, sections +2.7 to +0.9 and +1.6, answers +7.4 to +8.8 and +7.8; on 44 subjects the model had read, introductions +1.3 to +2.4. Twelve test pages (4 subjects, 3 models): the same language quality (every kept block without an unknown word), a few more near repeats, longer texts (16 % of the generated texts cut at 160 tokens, 10 % for the delivered model). Not handed over: a 15M model takes the teacher's turn of phrase, not each subject's content. A pass on ten times more subjects is under way.
 
+**Two more passes (30 November 2026).** Same teacher, same filters, same recipe (the last checkpoint, then the 8-bit fine-tune at 1e-5): 4,694 subjects (13,200 texts), then 7,449 (27,969 texts). The first was handed over on the owner's word; the second is measured, not handed over. Overlap with the teacher's text above chance, in ROUGE-L points, on 44 subjects kept out of every training and on 44 subjects the models had read:
+
+| Subjects distilled | Kept out: introductions / sections / answers | Read: introductions / sections / answers |
+|---|---|---|
+| none (the model of 29 November) | +2.1 / +2.7 / +7.4 | +1.3 / +1.3 / +7.5 |
+| 500 (the pilot) | +4.3 / +0.9 / +8.8 | +2.4 / +1.7 / +8.7 |
+| 4,694 | +3.5 / +2.9 / +8.4 | +3.0 / +1.1 / +9.4 |
+| 7,449 | +5.5 / +2.3 / +9.5 | +3.7 / +2.5 / +8.2 |
+
+What it costs elsewhere, in nats (lower is better), for none, 4,694 and 7,449 subjects: the float model on the validation windows 0.9263, 0.9276, 0.9313; on the stick one prompt 1.0293, 1.0407, 1.0413; batches over 16 passages 1.032, 1.0522, 1.0683. The same speed. The language holds: 99.6 % of the texts without an unknown word (99.8 % for the model of 29 November), 1.5 near repeats per 100 words (1.7); the distilled models write longer: 22 % of the texts cut at 160 tokens, against 10 %. Doubling the subjects gained 3.6, 1.2 and 1.9 ROUGE-L points on the kept-out subjects for 0.004 nats. A pass on all 26,990 subjects is being generated.
+
 ## 30 November 2026: the processor's work between two calls
 
 Same PC, same stick. Two measures on the private French model of the shape of TinyStories-15M (texts of 200 tokens, temperature 0.7, top-k 40), one on TinyStories-15M itself.
