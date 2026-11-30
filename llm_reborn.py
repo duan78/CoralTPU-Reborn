@@ -309,6 +309,40 @@ def residual_next_to(path:pathlib.Path) -> list|None:
   return json.loads(f.read_text(encoding="utf-8"))
 
 
+def layer_weights(cfg:dict, w:dict, l:int) -> tuple[dict, dict]:
+  """the matmuls of the fused layer program of layer l in the program's order (wo, w1, w3, w2 and, unless l is the last layer,
+  the next layer's q, k, v) and its constant vectors: c1 = sqrt(D) . ffn_norm weight, c2 = sqrt(D) . next attention_norm weight"""
+  last, p = l == cfg["n_layers"] - 1, f"layers.{l}."
+  Wt = {"wo": w[p + "attention.wo.weight"], "w1": w[p + "feed_forward.w1.weight"], "w3": w[p + "feed_forward.w3.weight"], "w2": w[p + "feed_forward.w2.weight"]}
+  c = {"c1": np.sqrt(cfg["dim"]) * w[p + "ffn_norm.weight"].astype(np.float64)}
+  if not last:
+    Wt["wqkv"] = fused_qkv(w, cfg)[f"layers.{l + 1}.attention.wqkv.weight"]
+    c["c2"] = np.sqrt(cfg["dim"]) * w[f"layers.{l + 1}.attention_norm.weight"].astype(np.float64)
+  return Wt, c
+
+def layer_quants(cfg:dict, w:dict, ranges:dict, residual:list) -> list[dict]:
+  """the quantization ((scale, zero point), or (lowest, highest) for the q, k, v of the first layer) of every tensor of the fused
+  layer programs, layer by layer: the residual tensors on their calibrated range (widened as every range is), the rest as
+  tinycoral's three blocks take it. train\\quant_twin.py's twin of this path and FusedLayers read the same"""
+  from coral import fused
+  from coral.codegen import fused_layer as G
+  pad = lambda lo, hi: (lo - 0.05 * (hi - lo), hi + 0.05 * (hi - lo))
+  ispan = lambda *ks: pad(min(ranges[k][0] for k in ks), max(ranges[k][1] for k in ks))
+  span = lambda *ks: pad(min(ranges[k][2] for k in ks), max(ranges[k][3] for k in ks))
+  quants = []
+  for l in range(cfg["n_layers"]):
+    last, n = l == cfg["n_layers"] - 1, f"{l + 1}."      # n: the next layer's matmuls in the ranges (keys "1.wqkv", ...)
+    quant = {k: fused.quantize_params(*pad(*residual[l][k])) for k in ("X", "a", "x1", "y", "x2")}
+    quant.update(P=fused.quantize_params(*ispan(f"{l}.wo")), n1=G.NORM_Q, r1=fused.quantize_params(*ispan(f"{l}.w1", f"{l}.w3")),
+                 h1=fused.quantize_params(*span(f"{l}.w1")), h3=fused.quantize_params(*span(f"{l}.w3")), g=(1 / 256, 0),
+                 act=fused.quantize_params(*fused.silu_range(*span(f"{l}.w1"))), m=fused.quantize_params(*ispan(f"{l}.w2")))
+    if not last: quant.update(n2=G.NORM_Q, r2=fused.quantize_params(*ispan(n + "wqkv")), qkv=fused.quantize_params(*span(n + "wqkv")))
+    Wt, c = layer_weights(cfg, w, l)
+    quant.update({k: fused.quantize_params(float(t.min()), float(t.max())) for k, t in Wt.items()})
+    quant.update({k: fused.quantize_params(float(t.min()), float(t.max())) for k, t in c.items()})
+    quants.append(quant)
+  return quants
+
 class FusedLayers(FusedNumpy):
   """the batch path with ONE program a layer, from our generator (tinycoral's coral.codegen.fused_layer: the wo matmul, the
   residual's addition, the norm, the FFN and its activation, the residual again, the norm and the next layer's q, k, v, the
@@ -333,26 +367,13 @@ class FusedLayers(FusedNumpy):
     pad = lambda lo, hi: (lo - 0.05 * (hi - lo), hi + 0.05 * (hi - lo))
     ispan = lambda *ks: pad(min(ranges[k][0] for k in ks), max(ranges[k][1] for k in ks))
     span = lambda *ks: pad(min(ranges[k][2] for k in ks), max(ranges[k][3] for k in ks))
-    self.quants, self.blobs, self.consts = [], [], []
+    self.quants = layer_quants(cfg, w, ranges, residual)
+    self.blobs, self.consts = [], []
     for l in range(self.L):
-      last, p, n = l == self.L - 1, f"layers.{l}.", f"{l + 1}."      # n: the next layer's matmuls in the ranges (keys "1.wqkv", ...)
-      r = residual[l]                                   # the residual tensors: their calibrated range, widened as every range is
-      quant = {k: fused.quantize_params(*pad(*r[k])) for k in ("X", "a", "x1", "y", "x2")}
-      quant.update(P=fused.quantize_params(*ispan(f"{l}.wo")), n1=G.NORM_Q, r1=fused.quantize_params(*ispan(f"{l}.w1", f"{l}.w3")),
-                   h1=fused.quantize_params(*span(f"{l}.w1")), h3=fused.quantize_params(*span(f"{l}.w3")), g=(1 / 256, 0),
-                   act=fused.quantize_params(*fused.silu_range(*span(f"{l}.w1"))), m=fused.quantize_params(*ispan(f"{l}.w2")))
-      Wt = {"wo": w[p + "attention.wo.weight"], "w1": w[p + "feed_forward.w1.weight"], "w3": w[p + "feed_forward.w3.weight"], "w2": w[p + "feed_forward.w2.weight"]}
-      c = {"c1": np.sqrt(self.D) * w[p + "ffn_norm.weight"].astype(np.float64)}
-      if not last:
-        quant.update(n2=G.NORM_Q, r2=fused.quantize_params(*ispan(n + "wqkv")), qkv=fused.quantize_params(*span(n + "wqkv")))
-        Wt["wqkv"] = fused_qkv(w, cfg)[f"layers.{l + 1}.attention.wqkv.weight"]
-        c["c2"] = np.sqrt(self.D) * w[f"layers.{l + 1}.attention_norm.weight"].astype(np.float64)
-      quant.update({k: fused.quantize_params(float(t.min()), float(t.max())) for k, t in Wt.items()})
-      quant.update({k: fused.quantize_params(float(t.min()), float(t.max())) for k, t in c.items()})
-      self.quants.append(quant)
+      quant = self.quants[l]; Wt, c = layer_weights(cfg, w, l)
       self.blobs.append(G.layer_params(*[fused.quant(Wt[k], *quant[k]) for k in Wt], zps=tuple(quant[k][1] for k in Wt)))
       self.consts.append(G.layer_constants(fused.quant(c["c1"], *quant["c1"]), quant["c1"], quant["r1"],
-                                           *([] if last else [fused.quant(c["c2"], *quant["c2"]), quant["c2"], quant["r2"]])))
+                                           *([] if l == self.L - 1 else [fused.quant(c["c2"], *quant["c2"]), quant["c2"], quant["r2"]])))
     self.specs = G.layer_specs(self.L)
     self.plan = G.plan_layers(self.specs)
     assert not (bad := G.check_layer_plan(self.specs, self.plan)), bad

@@ -52,11 +52,13 @@ class Twin(nn.Module):
   weights / acts / resid: what is put on uint8 grids (resid: the residual stream, the chip path only); seuls: the chip path's
   tensors to quantize, none but these (a measurement one op at a time)"""
   def __init__(self, model:tm.Model, path:str="chip", chip:list[dict]|None=None, fused:dict|None=None, weights=True, acts=True, resid=True, bloc:int=64,
-               seuls:tuple=(), eps:float=0.0):
+               seuls:tuple=(), eps:float=0.0, couches:list[dict]|None=None):
     super().__init__()
     self.m, self.path, self.chip, self.fused, self.bloc, self.eps = model, path, chip, fused, bloc, eps
     self.on = dict(weights=weights, acts=acts, resid=resid); self.seuls = frozenset(seuls)
-    assert path in ("chip", "fused") and (path != "chip" or chip is not None) and (path != "fused" or fused is not None)
+    self.couches = couches                               # "layers": llm_reborn.layer_quants, the quantization of every tensor of the layer programs
+    assert path in ("chip", "fused", "layers") and (path != "chip" or chip is not None) and (path not in ("fused", "layers") or fused is not None) \
+           and (path != "layers" or couches is not None)
 
   def norm(self, x:torch.Tensor) -> torch.Tensor:
     """the chip path's norm before its grid: x / |x|, which is the float model's RMS norm with eps = 0 once the weight sqrt(D)
@@ -79,6 +81,11 @@ class Twin(nn.Module):
     return faux(x, quantize_params(*pad(*self.fused[f"{l}.{cle}"][2:]))) if self.on[cat] else x
 
   def w(self, W:torch.Tensor) -> torch.Tensor: return sur_grille(W) if self.on["weights"] else W
+
+  def g(self, x:torch.Tensor, quant:dict, key:str, cat:str="acts") -> torch.Tensor:
+    """the one-program-a-layer path: a tensor of a layer program on its grid (the residual stream itself only with resid)"""
+    if not self.on[cat]: return x
+    return faux(x, quant[key])
 
   @staticmethod
   @functools.lru_cache(maxsize=8)
@@ -130,6 +137,26 @@ class Twin(nn.Module):
         g = self.q(torch.sigmoid(h1), l, "g")                                    # LOGISTIC
         m_ = self.q(self.q(h1 * g, l, "a") * h3, l, "m")                         # MUL, MUL
         x = self.q(self.q(m_ @ self.w(FF.w2.weight.float()).T, l, "y") + mid, l, "out", "resid")
+      elif self.path == "layers":
+        quant = self.couches[l]; D_ = math.sqrt(D); N = {"n": FIXES["x"]}         # the L2 norm's output grid: (1/128, 128)
+        xin = self.g(x, quant, "X", "resid")                                    # the residual stream enters the program in 8 bits
+        if l == 0:                                                              # q, k, v of the first layer: a matmul of the host, the block's quantizations
+          h = self.sortie(self.entree(tm.Block.norm(x, ga), l, "wqkv") @ self.w(torch.cat([A.wq.weight, A.wk.weight, A.wv.weight], 0).float()).T, l, "wqkv")
+          q, k, v = (t.view(B, T, H, hd).transpose(1, 2) for t in h.split(D, -1))
+        else: q, k, v = (t.view(B, T, H, hd).transpose(1, 2) for t in h_suiv.split(D, -1))   # the previous program's output
+        a = F.scaled_dot_product_attention(blk.rope(q), blk.rope(k), v, is_causal=True).transpose(1, 2).reshape(B, T, D)
+        o = self.g(self.g(a, quant, "P") @ self.w(A.wo.weight.float()).T, quant, "a")
+        x1 = self.g(xin + o, quant, "x1")
+        c1 = self.g(D_ * gf, quant, "c1")                                      # the norm's weight as the program streams it: 8 bits
+        r1 = self.g(self.g(self.norm(x1), N, "n") * c1, quant, "r1")           # L2_NORMALIZATION, then the MUL by the constant
+        h1 = self.g(r1 @ self.w(FF.w1.weight.float()).T, quant, "h1"); h3 = self.g(r1 @ self.w(FF.w3.weight.float()).T, quant, "h3")
+        g_ = self.g(torch.sigmoid(h1), quant, "g"); act = self.g(h1 * g_, quant, "act"); m_ = self.g(act * h3, quant, "m")
+        x = self.g(x1 + self.g(m_ @ self.w(FF.w2.weight.float()).T, quant, "y"), quant, "x2", "resid")   # the residual stream leaves in 8 bits
+        if l + 1 < len(m.layers):
+          A2 = m.layers[l + 1].attention
+          c2 = self.g(D_ * m.layers[l + 1].attention_norm.weight.float(), quant, "c2")
+          r2 = self.g(self.g(self.norm(x), N, "n") * c2, quant, "r2")
+          h_suiv = self.g(r2 @ self.w(torch.cat([A2.wq.weight, A2.wk.weight, A2.wv.weight], 0).float()).T, quant, "qkv")
       else:
         h = self.sortie(self.entree(tm.Block.norm(x, ga), l, "wqkv") @ self.w(torch.cat([A.wq.weight, A.wk.weight, A.wv.weight], 0).float()).T, l, "wqkv")
         q, k, v = (t.view(B, T, H, hd).transpose(1, 2) for t in h.split(D, -1))
@@ -227,3 +254,9 @@ if __name__ == "__main__":
   print("== fused path (batches: matmuls and FFN on the chip, the rest in float)")
   for nom, kw in (("the weights", dict(weights=True, acts=False)), ("everything", dict(weights=True, acts=True))):
     print("  " + ligne(nom, "fused", resid=False, **kw))
+  if lr.residual_next_to(a.model) is not None:                    # one program a layer: needs the residual ranges next to the checkpoint
+    print("== one program a layer (batches: the whole layer on the chip, the residual stream in 8 bits)")
+    quants = lr.layer_quants(cfg, w, ranges, lr.residual_next_to(a.model))
+    for nom, kw in (("the weights", dict(weights=True, acts=False, resid=False)), ("weights + between", dict(weights=True, acts=True, resid=False)),
+                    ("everything", dict(weights=True, acts=True, resid=True))):
+      print("  " + ligne(nom, "layers", couches=quants, **kw))

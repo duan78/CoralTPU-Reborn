@@ -6,7 +6,8 @@
 # The defaults are what was measured on a private 15M model (docs\results.md): 4 million tokens at a learning rate of 1e-5
 # falling to 1e-6. A rate of 1e-4, that of a warm restart, damaged that model within a hundred steps.
 # --chip-quants: the chip path's quantization (a json file from a calibration run; default: tinycoral's own, on float stories);
-# the fused path's ranges come from the calibration file next to the checkpoint (model.calib.txt: see train_model.py)
+# the fused path's ranges come from the calibration file next to the checkpoint (model.calib.txt: see train_model.py); the
+# layers path's (one program a layer) from the residual ranges next to it (model.res.json: train\residual_ranges.py)
 import argparse, json, math, pathlib, shutil, sys, time
 import numpy as np
 import torch
@@ -23,10 +24,11 @@ if __name__ == "__main__":
   ap.add_argument("--out", required=True, type=pathlib.Path)
   ap.add_argument("--tokens", type=float, default=4e6)
   ap.add_argument("--val", type=pathlib.Path, default=None, help="validation tokens (default: the data folder's val.bin)")
-  ap.add_argument("--paths", default="chip,fused", help="what to train for, comma separated: chip (one prompt), fused (batches); the steps alternate")
+  ap.add_argument("--paths", default="chip,fused", help="what to train for, comma separated: chip (one prompt), fused (batches, three programs a layer), layers (batches, one program a layer: llm_reborn.FusedLayers); the steps alternate")
   ap.add_argument("--chip-quants", type=pathlib.Path, default=None, help="the chip path's quantization as json; default: tinycoral's own calibration")
   ap.add_argument("--stories", type=int, default=8, help="float stories of tinycoral's calibration, without --chip-quants")
   ap.add_argument("--calib", type=pathlib.Path, default=None, help="calibration passages of the fused path (default: <init>.calib.txt)")
+  ap.add_argument("--res", type=pathlib.Path, default=None, help="the residual ranges the layers path trains under (default: <init>.res.json, train\\residual_ranges.py)")
   ap.add_argument("--tokenizer", type=pathlib.Path, default=None, help="tokenizer.bin (default: tinycoral's)")
   ap.add_argument("--seq", type=int, default=128); ap.add_argument("--micro", type=int, default=16, help="sequences a forward pass")
   ap.add_argument("--accum", type=int, default=2, help="forward passes an optimizer step")
@@ -43,12 +45,17 @@ if __name__ == "__main__":
   model = qt.charger(a.init)
   chemins = [c.strip() for c in a.paths.split(",") if c.strip()]
   chip = qt.quantifications(a.init, a.chip_quants, a.stories) if "chip" in chemins else None
-  ranges = None
-  if "fused" in chemins:
+  ranges = couches = None
+  if "fused" in chemins or "layers" in chemins:
     cfg, w = lr.load_checkpoint(a.init)
     ranges = lr.calibrate(a.init, cfg, w, lr.Tokenizer(a.tokenizer or lr.MODELS / "tokenizer.bin", cfg["vocab_size"]), lr.calib_text_for(a.init, a.calib))
     (a.out / "model.ranges.json").write_text(json.dumps(ranges), encoding="utf-8")   # what it trained under: the stick's batch path reads them next to model.bin
-  jumeaux = [qt.Twin(model, p, chip, ranges) for p in chemins]
+  if "layers" in chemins:
+    residual = json.loads(a.res.read_text(encoding="utf-8")) if a.res else lr.residual_next_to(a.init)
+    if residual is None: sys.exit(f"{a.init}: no {a.init.stem}.res.json next to it (train\\residual_ranges.py writes it), or --res")
+    couches = lr.layer_quants(cfg, w, ranges, residual)
+    (a.out / "model.res.json").write_text(json.dumps(residual), encoding="utf-8")     # what it trained under: llm_reborn.FusedLayers reads it next to model.bin
+  jumeaux = [qt.Twin(model, p, chip, ranges, couches=couches) for p in chemins]
   # the embedding, the attention and the feed-forward weights decay; the norms do not
   matrices = [p for n, p in model.named_parameters() if p.dim() == 2]
   autres = [p for p in model.parameters() if p.dim() != 2]
