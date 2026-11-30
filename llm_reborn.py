@@ -300,6 +300,140 @@ class FusedNumpy:
     return (hn @ self.out_r.T)[:, None, :]              # compact: the logits of the checkpoint's tokens, in the order of token_ids
 
 
+def residual_next_to(path:pathlib.Path) -> list|None:
+  """the ranges of the residual stream kept next to a checkpoint (<stem>.res.json: train\\residual_ranges.py writes them), one
+  {tensor: [lowest, highest]} a layer for X (the layer's input), a (wo's output), x1 (X + a), y (the FFN's output) and x2
+  (x1 + y). The batch path with one program a layer (FusedLayers) needs them: there the residual stream crosses in 8 bits"""
+  f = path.with_name(path.stem + ".res.json")
+  if not f.is_file(): return None
+  return json.loads(f.read_text(encoding="utf-8"))
+
+
+class FusedLayers(FusedNumpy):
+  """the batch path with ONE program a layer, from our generator (tinycoral's coral.codegen.fused_layer: the wo matmul, the
+  residual's addition, the norm, the FFN and its activation, the residual again, the norm and the next layer's q, k, v, the
+  same bytes as edgetpu_compiler's): six calls to the chip a step instead of eighteen, every layer's weights staying on the
+  chip together. What it costs: the residual stream goes through the usb link in 8 bits, so the checkpoint needs the ranges of
+  its residual tensors (residual_next_to); the q, k, v of the first layer, read on the embedding that stays on the host, are
+  a matmul of the host. Measured on 30 November 2026 on the private French model: the chip's part of a step goes from 8.1 ms
+  to 4.4 ms over 16 rows"""
+  def __init__(self, cfg:dict, w:dict, ranges:dict, residual:list, token_ids:np.ndarray|None=None):
+    from coral import fused
+    from coral.codegen import fused_layer as G
+    self.cfg, self.L, self.D, self.H = cfg, cfg["n_layers"], cfg["dim"], cfg["n_heads"]
+    assert (self.D, cfg["hidden_dim"], self.H == cfg["n_kv_heads"]) == (288, 768, True), "fused_layer is written for 288 / 768"
+    self.hd, self.rep = self.D // self.H, 1
+    self.emb, self.out, self.norm = w["tok_embeddings.weight"], np.ascontiguousarray(w["output.weight"].T), w["norm.weight"]
+    self.token_ids = token_ids
+    self.out_r = None if token_ids is None else np.ascontiguousarray(self.out[:, token_ids].T)
+    self.ga = np.stack([w[f"layers.{l}.attention_norm.weight"] for l in range(self.L)])
+    self.gf = np.stack([w[f"layers.{l}.ffn_norm.weight"] for l in range(self.L)])
+    self.freqs = (1.0 / (10000.0 ** (np.arange(0, self.hd, 2, dtype=np.float32)[: self.hd // 2] / self.hd))).astype(np.float32)
+    self.K = self.V = None
+    pad = lambda lo, hi: (lo - 0.05 * (hi - lo), hi + 0.05 * (hi - lo))
+    ispan = lambda *ks: pad(min(ranges[k][0] for k in ks), max(ranges[k][1] for k in ks))
+    span = lambda *ks: pad(min(ranges[k][2] for k in ks), max(ranges[k][3] for k in ks))
+    self.quants, self.blobs, self.consts = [], [], []
+    for l in range(self.L):
+      last, p, n = l == self.L - 1, f"layers.{l}.", f"{l + 1}."      # n: the next layer's matmuls in the ranges (keys "1.wqkv", ...)
+      r = residual[l]                                   # the residual tensors: their calibrated range, widened as every range is
+      quant = {k: fused.quantize_params(*pad(*r[k])) for k in ("X", "a", "x1", "y", "x2")}
+      quant.update(P=fused.quantize_params(*ispan(f"{l}.wo")), n1=G.NORM_Q, r1=fused.quantize_params(*ispan(f"{l}.w1", f"{l}.w3")),
+                   h1=fused.quantize_params(*span(f"{l}.w1")), h3=fused.quantize_params(*span(f"{l}.w3")), g=(1 / 256, 0),
+                   act=fused.quantize_params(*fused.silu_range(*span(f"{l}.w1"))), m=fused.quantize_params(*ispan(f"{l}.w2")))
+      Wt = {"wo": w[p + "attention.wo.weight"], "w1": w[p + "feed_forward.w1.weight"], "w3": w[p + "feed_forward.w3.weight"], "w2": w[p + "feed_forward.w2.weight"]}
+      c = {"c1": np.sqrt(self.D) * w[p + "ffn_norm.weight"].astype(np.float64)}
+      if not last:
+        quant.update(n2=G.NORM_Q, r2=fused.quantize_params(*ispan(n + "wqkv")), qkv=fused.quantize_params(*span(n + "wqkv")))
+        Wt["wqkv"] = fused_qkv(w, cfg)[f"layers.{l + 1}.attention.wqkv.weight"]
+        c["c2"] = np.sqrt(self.D) * w[f"layers.{l + 1}.attention_norm.weight"].astype(np.float64)
+      quant.update({k: fused.quantize_params(float(t.min()), float(t.max())) for k, t in Wt.items()})
+      quant.update({k: fused.quantize_params(float(t.min()), float(t.max())) for k, t in c.items()})
+      self.quants.append(quant)
+      self.blobs.append(G.layer_params(*[fused.quant(Wt[k], *quant[k]) for k in Wt], zps=tuple(quant[k][1] for k in Wt)))
+      self.consts.append(G.layer_constants(fused.quant(c["c1"], *quant["c1"]), quant["c1"], quant["r1"],
+                                           *([] if last else [fused.quant(c["c2"], *quant["c2"]), quant["c2"], quant["r2"]])))
+    self.specs = G.layer_specs(self.L)
+    self.plan = G.plan_layers(self.specs)
+    assert not (bad := G.check_layer_plan(self.specs, self.plan)), bad
+    self.exe: dict[int, dict] = {}
+    # the first layer's q, k, v on the host, with the quantizations of the chip's block (coral.fused.conv_block): its input is the
+    # embedding of the current token, its output the first layer program does not make
+    self.qe0 = (fused.quantize_params(*ispan("0.wqkv")), fused.quantize_params(*span("0.wqkv")))
+    W0 = fused_qkv(w, cfg)["layers.0.attention.wqkv.weight"]; qw0 = fused.quantize_params(float(W0.min()), float(W0.max()))
+    self.W0 = fused.dequant(fused.quant(W0, *qw0), qw0).astype(np.float32)
+
+  @staticmethod
+  def q8(x:np.ndarray, q:tuple) -> np.ndarray: return np.clip(np.rint(x / q[0]) + q[1], 0, 255).astype(np.uint8)
+  @staticmethod
+  def dq8(x:np.ndarray, q:tuple) -> np.ndarray: return (x.astype(np.float32) - q[1]) * np.float32(q[0])
+
+  def programs(self, Mp:int) -> list:
+    """the six layer programs for Mp rows, their weights and constants in place: [(the execution program, [(where an output
+    block starts and ends in the answer, its gather index into it), ...], the caching program), ...]; generated once"""
+    if Mp not in self.exe:
+      from coral.codegen import fused_layer as G
+      exes = G.gen_layer_set(self.specs, Mp, self.plan, {f"L{l}": self.quants[l] for l in range(self.L)})
+      self.exe[Mp] = []
+      for l, ex in enumerate(exes.values()):
+        ex["PARAMETER_CACHING"].parameters, ex["EXECUTION_ONLY"].parameters = self.blobs[l], self.consts[l]
+        infer, debut, sorties = ex["EXECUTION_ONLY"], 0, []
+        for o in infer.outputs:                          # the answer: x2's tile blocks, then qkv's; a position's row sits at
+          lay = o.output_layout                           # tile_byte_offset[y_tile[y] + x_tile[x]] + y_local_y_offset[y] * x_local_row_size[x] + ...
+          s = np.array([lay["tile_byte_offset"][lay["y_tile"][y] + lay["x_tile"][x]] + lay["y_local_y_offset"][y] * lay["x_local_row_size"][x] + lay["x_local_byte_offset"][x]
+                        for y in range(len(lay["y_tile"])) for x in range(len(lay["x_tile"]))])
+          sorties.append((debut, debut + o.size_bytes, s[:, None] + np.arange(o.z)))
+          debut += o.size_bytes
+        self.exe[Mp].append((infer, sorties, ex["PARAMETER_CACHING"]))
+    return self.exe[Mp]
+
+  def _rows(self, a:np.ndarray, zp:int, Mp:int) -> bytes:
+    """Mp rows of uint8: the B rows of a, then the zero point"""
+    b = np.full((Mp, a.shape[1]), zp, np.uint8); b[:len(a)] = a; return b.tobytes()
+
+  def __call__(self, tok:np.ndarray, pos:int) -> np.ndarray:
+    """tok [B, 1] -> the logits of every row's next token [B, 1, vocabulary]"""
+    from coral.runtime import run_executable
+    from coral.programs import bucket
+    from coral.tpu import runner
+    B, D, H, hd = len(tok), self.D, self.H, self.hd
+    Mp = bucket(max(B, 16))                            # the layer program exists from 16 rows: fewer rows are padded
+    if self.K is None or self.K.shape[1] < B:
+      self.K = np.zeros((self.L, B, self.cfg["n_kv_heads"], self.cfg["max_context"], hd), np.float32); self.V = np.zeros_like(self.K)
+    r = runner()
+    exes = self.programs(Mp)
+    if r.owner != ("layers",):                       # the weights of the six layers go back on the chip when another path ran
+      r._own(("layers",))
+      for _, _, caching in exes: run_executable(r.tpu, caching)
+    r.stats["calls"] += 1
+    x = self.emb[tok[:, 0]].astype(np.float32)                     # [B, D]
+    cs, sn = np.cos(np.float32(pos) * self.freqs), np.sin(np.float32(pos) * self.freqs)
+    def rope(u:np.ndarray) -> np.ndarray:                           # llama2.c's pairs (2j, 2j+1), as tinygrad's llama turns them
+      a, b = u[..., 0::2], u[..., 1::2]
+      return np.stack([a * cs - b * sn, a * sn + b * cs], -1).reshape(u.shape)
+    X = self.q8(x, self.quants[0]["X"])                             # the residual stream, in 8 bits from here
+    for l in range(self.L):
+      quant = self.quants[l]
+      if l == 0:                                                    # q, k, v of the first layer: a matmul of the host
+        h = self.dq8(self.q8(self.dq8(self.q8(self.rms(x) * self.ga[0], self.qe0[0]), self.qe0[0]) @ self.W0.T, self.qe0[1]), self.qe0[1])
+      else: h = self.dq8(qkv, self.quants[l - 1]["qkv"])
+      hh = h.reshape(B, -1, self.rep + 2, hd); q, k, v = hh[:, :, :self.rep].reshape(B, H, hd), hh[:, :, self.rep], hh[:, :, self.rep + 1]
+      self.K[l, :B, :, pos], self.V[l, :B, :, pos] = rope(k), v
+      K, V = self.K[l, :B, :, :pos + 1], self.V[l, :B, :, :pos + 1]  # [B, memory heads, P, hd]
+      if self.rep > 1: K, V = np.repeat(K, self.rep, axis=1), np.repeat(V, self.rep, axis=1)
+      s = (rope(q)[:, :, None, :] @ np.swapaxes(K, -1, -2))[:, :, 0] * hd ** -0.5   # [B, H, P]
+      p = np.exp(s - s.max(-1, keepdims=True)); p /= p.sum(-1, keepdims=True)
+      att = (p[:, :, None, :] @ V)[:, :, 0].reshape(B, D)
+      infer, sorties, _ = exes[l]
+      out = np.frombuffer(run_executable(r.tpu, infer, self._rows(self.q8(att, quant["P"]), quant["P"][1], Mp) + self._rows(X, quant["X"][1], Mp)), np.uint8)
+      a, b, index = sorties[0]; X = out[a:b][index][:B]              # the tile blocks of an output gathered into its rows
+      if l < self.L - 1: a, b, index = sorties[1]; qkv = out[a:b][index][:B]
+    x = self.dq8(X, self.quants[self.L - 1]["x2"])
+    hn = self.rms(x) * self.norm
+    if self.token_ids is None: return (hn @ self.out)[:, None, :]
+    return (hn @ self.out_r.T)[:, None, :]              # compact: the logits of the checkpoint's tokens, in the order of token_ids
+
+
 def chip_programs(Ps:list[int], qm:list, qb:list, pl:list, workers:int=8, local:bool=False) -> dict:
   """{P: (caching, bitstreams, io)} for every P in Ps: the whole-model generator's programs, one per number of positions.
   They are the same at every run of a checkpoint, so they are kept in a file. tinycoral's Chip builds them in a pool of
@@ -365,13 +499,14 @@ class TinyLM:
   CHIP_SHAPE), "fused", "matmuls", or "auto": chip for one prompt when the checkpoint has its shape, fused otherwise (matmuls
   when the layers are too heavy for the chip). One per process"""
   def __init__(self, model:str="tinystories15m", tokenizer:str|None=None, clock:str="max", path:str="auto", argmax_from:int=64, ranges:dict|None=None,
-               calib_text:str|pathlib.Path|None=None, name:str|None=None, lean:bool=True, tokens:bool=True):
+               calib_text:str|pathlib.Path|None=None, name:str|None=None, lean:bool=True, tokens:bool=True, layers:bool=False):
     """ranges: calibration ranges to use instead of this checkpoint's own (bench/llm_vs_upstream.py compares with tinycoral's).
     calib_text: what the float model is run on to find them, in the checkpoint's language and domain (a few passages
     separated by |, or their file; none: the file next to the checkpoint, see calib_text_for); name: what to call the model
     (its server id), the file name by default. lean: the batch path's steps in numpy between the chip's programs (FusedNumpy);
     False: tinygrad's, as tinycoral's examples do. tokens: False ignores the list of the checkpoint's tokens next to it
-    (tokens_next_to), when there is one"""
+    (tokens_next_to), when there is one. layers: the batch path with one program a layer (FusedLayers) when the checkpoint
+    has the ranges of its residual stream next to it (residual_next_to); without them, three programs a layer"""
     self.path_file = model_path(model)
     self.tok_file = model_path(tokenizer) if tokenizer else MODELS / KNOWN.get(model.lower() if isinstance(model, str) else "", ("", "tokenizer.bin"))[1]
     self.cfg, self.w = load_checkpoint(self.path_file)
@@ -383,6 +518,9 @@ class TinyLM:
     use_stick(clock)
     self.clock, self.fits = clock, layer_bytes(self.cfg, self.w) <= ON_CHIP
     self.chip, self._batches, self.last, self.lean, self._lean = None, {}, {}, lean, None
+    self.residual = residual_next_to(self.path_file) if (layers and lean) else None
+    if layers and lean and self.residual is None:
+      print(f"{self.name}: no {self.path_file.stem}.res.json next to the checkpoint (train\\residual_ranges.py): the batch path keeps three programs a layer")
     if path not in ("auto", "chip", "fused", "matmuls"): raise ValueError(f"path {path!r}: auto, chip, fused or matmuls")
     # tinycoral's fused blocks (three programs a layer) and its whole-model generator were both written for TinyStories-15M's
     # dimensions: another checkpoint goes one matmul per program, when its layers fit the chip
@@ -419,7 +557,10 @@ class TinyLM:
       ids = self.path != "matmuls" and B >= self.argmax_from
       ranges = self.ranges or calibrate(self.path_file, self.cfg, self.w, self.tok, self.calib_text)
       if self.lean and self.path != "matmuls" and not ids:
-        if self._lean is None: self._lean = FusedNumpy(self.cfg, self.w, ranges, self.token_ids)
+        if self._lean is None:
+          st = time.perf_counter()
+          self._lean = FusedLayers(self.cfg, self.w, ranges, self.residual, self.token_ids) if self.residual is not None else FusedNumpy(self.cfg, self.w, ranges, self.token_ids)
+          if self.residual is not None: print(f"{self.name}: one program a layer (coral.codegen.fused_layer), prepared in {time.perf_counter() - st:.1f} s", flush=True)
         self._batches[B] = (self._lean, False)
       else:
         m = build(self.cfg, self.w, nn.Linear, jit=False)
