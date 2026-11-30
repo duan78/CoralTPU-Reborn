@@ -71,6 +71,7 @@ Mesuré le 28 novembre 2026, sur une clé et un PC (Windows 11, Ryzen AI, USB 3)
 | Le classifieur sur les seuls jetons du corpus (un tiers du vocabulaire ; `<nom>.tokens.txt` à côté d'un point de contrôle) | 5 à 15 % plus vite sur les deux chemins, mêmes textes, même perte |
 | Un guide de décodage sur un modèle français privé (un dictionnaire de 130 000 mots) | **99,2 à 100 % des textes sans mot inconnu**, 92,7 à 95,4 % sans le guide ; aucun mot deux fois ; même probableté sous le modèle |
 | Une règle de répétition dans le guide de décodage, étalonnée sur les pages or du corpus (29 novembre) | **37 % de répétitions rapprochées en moins**, même probableté ; les pages or répètent 0,9 mot pour 100, le modèle 2,5, avec la règle 1,7 |
+| Le travail du processeur entre deux appels (30 novembre) | sans guide, le tirage se fait parmi les k meilleurs trouvés par `argpartition`, au lieu de trier le vocabulaire et tirer un bruit par jeton : **21 % de jetons en plus sur 110 jetons, 14 % sur 200 avec TinyStories-15M** ; un pas du chemin par lots rapide vaut 8 ms d'appels à la clé quel que soit le nombre de lignes, et 1,6 à 3,5 ms du processeur pour 4 à 16 lignes (docs\results.md) |
 | Un point de contrôle ajusté sous les 8 bits de la clé (`train\qat.py`) | sur la clé, l'écart au modèle flottant passe de +0,061 à +0,033 nats pour un prompt seul, de +0,068 à +0,035 par lots ; le modèle flottant perd 0,010 |
 
 | Ce qui reste bloqué ou à vérifier | Pourquoi |

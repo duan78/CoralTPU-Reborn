@@ -252,4 +252,23 @@ The bytes sent are 318 KB at the 12th position and 1,097 KB at the 211th: from t
 
 On the stick, after the 8-bit fine-tune at 1e-5: one prompt 1.0453 (last) and 1.0421 (average) against 1.0293 for the delivered model; batches 1.0397 and 1.0395 against 1.032; the same speed. Overlap of what the stick writes with the teacher's text for the same subject (ROUGE-L above chance, the score of a text written for another subject): introductions +2.1 (delivered model) to +4.3 and +4.9 on the 44 held-out subjects, sections +2.7 to +0.9 and +1.6, answers +7.4 to +8.8 and +7.8; on 44 subjects the model had read, introductions +1.3 to +2.4. Twelve test pages (4 subjects, 3 models): the same language quality (every kept block without an unknown word), a few more near repeats, longer texts (16 % of the generated texts cut at 160 tokens, 10 % for the delivered model). Not handed over: a 15M model takes the teacher's turn of phrase, not each subject's content. A pass on ten times more subjects is under way.
 
+## 30 November 2026: the processor's work between two calls
 
+Same PC, same stick. Two measures on the private French model of the shape of TinyStories-15M (texts of 200 tokens, temperature 0.7, top-k 40), one on TinyStories-15M itself.
+
+**A step of the batch path** (the lean one: the chip's three programs a layer, numpy in between), timed line by line:
+
+| Rows | Positions | A step | The chip's 18 calls | The processor |
+|---|---|---|---|---|
+| 4 | 12 to 41 | 9.7 ms | 8.0 ms (83 %) | 1.6 ms |
+| 4 | 120 to 149 | 9.8 ms | 8.0 ms (82 %) | 1.8 ms: the attention's scores 0.35, the classifier 0.6 |
+| 16 | 12 to 41 | 10.1 ms | 8.1 ms (80 %) | 2.0 ms |
+| 16 | 120 to 149 | 11.7 ms | 8.2 ms (70 %) | 3.5 ms: scores 1.1 (K is recopied at every layer, the conversation's memory being stored position by position), the mixing 0.7, the classifier 0.8 |
+
+The chip's share does not depend on the number of rows: a batch gains from its rows until the processor's share meets it. Without a guide, 1,408 tokens/s over 16 rows, 408 over 4.
+
+**The sample without a guide** sorted the whole vocabulary and drew a noise for every token: on the whole-model path, 0.57 ms of a 4.09 ms step at the 200th token. `TinyLM.pick` takes the best k by `argpartition` and draws k noises (same law; with a given seed, no longer the same token). Measured in alternation on TinyStories-15M (temperature 0.8, top-k 40): 224 → 272 tokens/s over 110 tokens (+21 %), 204 → 232 over 200 (+14 %); on the private model (temperature 0.7): 245 → 284.
+
+**A guide** looks 256 candidates over at every step, and its cost is paid once per row. On the private model it cost 0.44 to 0.63 ms a call (twice its time in a tight loop: the caches are cold after the USB wait): 16 % of a step on the whole-model path, 40 % of a 16-row step. The same penalties, computed by operations over all the candidates at once instead of a loop over them (checked token for token against the first version): 0.18 to 0.27 ms, 27 % more tokens over 16 rows, 11 % over 4, 9 to 10 % on the whole-model path. With it, 16 rows write at 1,111 tokens/s with a guide, 1,408 without.
+
+Left: the conversation's memory stored transposed would spare K's copy (about 1 ms of a 16-row step at the 150th position); the chip's 8 ms are tinycoral's generator.

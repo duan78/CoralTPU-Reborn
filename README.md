@@ -71,6 +71,7 @@ Measured on 28 November 2026, on one stick and one PC (Windows 11, Ryzen AI, USB
 | The classifier on the corpus's tokens only (a third of the vocabulary; `<name>.tokens.txt` next to a checkpoint) | 5 to 15 % faster on both paths, same texts, same loss |
 | A decoding guide on a private French model (a 130,000-word dictionary) | **99.2 to 100 % of the texts without an unknown word**, 92.7 to 95.4 % without the guide; no word twice; same likelihood under the model |
 | A repetition rule in the decoding guide, calibrated on the corpus's own pages (29 November) | **37 % fewer near repeats**, same likelihood; the corpus's pages repeat 0.9 word per 100, the model 2.5, with the rule 1.7 |
+| The processor's work between two calls (30 November) | without a guide the sample draws among the best k found by `argpartition` instead of sorting the vocabulary and drawing a noise for every token: **21 % more tokens over 110 tokens, 14 % over 200 on TinyStories-15M**; a step of the lean batch path is 8 ms of the chip's calls whatever the number of rows, 1.6 to 3.5 ms of the processor's for 4 to 16 rows (docs\results.md) |
 | A checkpoint fine-tuned under the stick's 8 bits (`train\qat.py`) | on the stick the gap to the float model goes from +0.061 to +0.033 nats for one prompt, +0.068 to +0.035 in batches; the float model gives 0.010 |
 
 | What is still blocked, or not verified | Why |

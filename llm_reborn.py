@@ -455,15 +455,24 @@ class TinyLM:
       if pos == plen - 1: st = time.perf_counter()    # every token of the prompt fills the cache: time what follows it
       lg = self.chip.step(toks[pos], pos).astype(np.float64)
       if pos < len(toks) - 1: continue
-      if guide is None:
-        if top_k and top_k < lg.size: lg[np.argsort(-lg)[top_k:]] = -np.inf
-        nxt = int(np.argmax(lg if temperature <= 0 else lg / temperature + rng.gumbel(size=lg.shape)))
+      if guide is None: nxt = self.pick(lg, top_k, temperature, rng)
       else: nxt = self._choose(lg, top_k, temperature, rng, guide, texte)   # a guide looks the candidates over before the sample
       if nxt == END: self.ended = True; break
       piece = self.tok.decode(toks[-1], nxt); toks.append(nxt); n += 1; texte += piece
       yield piece
     self.last = dict(path="chip", tokens=n, seconds=time.perf_counter() - st if st else 0.0, tok_s=n / (time.perf_counter() - st) if st and n else 0.0,
                      prompt_tokens=plen, finished=self.ended)
+
+  @staticmethod
+  def pick(lg:np.ndarray, top_k:int, temperature:float, rng) -> int:
+    """the next token without a guide: among the best `top_k` (every token when top_k is 0), the most likely one at temperature 0,
+    else a sample. The best k come from argpartition and get k Gumbel noises: sorting the whole vocabulary and drawing one noise
+    a token cost 0.57 ms of a 4.09 ms step (measured on the stick, 30 November 2026: 9,615 logits at the 200th token, 14 % more
+    tokens over 200). The draw has the law it always had; with a given seed it is no longer the same token (the noises are fewer)"""
+    top = np.argpartition(-lg, top_k - 1)[:top_k] if top_k and top_k < lg.size else None
+    cand = lg if top is None else lg[top]
+    i = int(np.argmax(cand if temperature <= 0 else cand / temperature + rng.gumbel(size=cand.size)))
+    return i if top is None else int(top[i])
 
   def _choose(self, lg:np.ndarray, top_k:int, temperature:float, rng, guide, texte:str) -> int:
     """one row's next token under a guide: the best CANDIDATES of the row (what a temperature leaves any chance to), their

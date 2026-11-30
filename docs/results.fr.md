@@ -254,4 +254,23 @@ Les octets envoyés sont 318 Ko à la 12ᵉ position et 1 097 Ko à la 211ᵉ : 
 
 Sur la clé, après l'ajustement sous les 8 bits à 1e-5 : un prompt seul 1,0453 (dernier point) et 1,0421 (moyenne) contre 1,0293 pour le modèle remis ; par lots 1,0397 et 1,0395 contre 1,032 ; même vitesse. Recouvrement de ce que la clé écrit avec le texte du professeur pour le même sujet (ROUGE-L au-dessus du hasard, le score d'un texte écrit pour un autre sujet) : chapôs +2,1 (modèle remis) à +4,3 et +4,9 sur les 44 sujets tenus à l'écart, sections +2,7 à +0,9 et +1,6, réponses +7,4 à +8,8 et +7,8 ; sur 44 sujets que le modèle avait lus, chapôs +1,3 à +2,4. Douze pages d'essai (4 sujets, 3 modèles) : même qualité de langue (aucun bloc retenu avec un mot inconnu), un peu plus de répétitions rapprochées, des textes plus longs (16 % des textes générés coupés à 160 jetons, 10 % pour le modèle remis). Pas remis : un modèle de 15M prend la tournure du professeur, pas le contenu de chaque sujet. Un passage sur dix fois plus de sujets est en cours.
 
+## 30 novembre 2026 : le travail du processeur entre deux appels
 
+Même PC, même clé. Deux mesures sur le modèle français privé de la forme de TinyStories-15M (textes de 200 jetons, température 0,7, top-k 40), une sur TinyStories-15M.
+
+**Un pas du chemin par lots** (le chemin rapide : les trois programmes d'une couche sur la clé, numpy entre eux), chronométré ligne par ligne :
+
+| Lignes | Positions | Un pas | Les 18 appels à la clé | Le processeur |
+|---|---|---|---|---|
+| 4 | 12 à 41 | 9,7 ms | 8,0 ms (83 %) | 1,6 ms |
+| 4 | 120 à 149 | 9,8 ms | 8,0 ms (82 %) | 1,8 ms : les scores de l'attention 0,35, le classeur 0,6 |
+| 16 | 12 à 41 | 10,1 ms | 8,1 ms (80 %) | 2,0 ms |
+| 16 | 120 à 149 | 11,7 ms | 8,2 ms (70 %) | 3,5 ms : scores 1,1 (K est recopié à chaque couche, la mémoire de la conversation étant rangée position par position), le mélange 0,7, le classeur 0,8 |
+
+La part de la clé ne dépend pas du nombre de lignes : un lot gagne par ses lignes jusqu'à ce que la part du processeur la rejoigne. Sans guide : 1 408 jetons/s sur 16 lignes, 408 sur 4.
+
+**Le tirage sans guide** triait tout le vocabulaire et tirait un bruit par jeton : sur le chemin entier, 0,57 ms d'un pas de 4,09 ms au 200ᵉ jeton. `TinyLM.pick` prend les k meilleurs par `argpartition` et tire k bruits (même loi ; avec une graine donnée, plus le même jeton). Mesuré en alternance sur TinyStories-15M (température 0,8, top-k 40) : 224 → 272 jetons/s sur 110 jetons (+21 %), 204 → 232 sur 200 (+14 %) ; sur le modèle privé (température 0,7) : 245 → 284.
+
+**Un guide** regarde 256 candidats à chaque pas, et son coût est payé une fois par ligne. Sur le modèle privé : 0,44 à 0,63 ms par appel (deux fois son temps en boucle serrée : les caches sont froids après l'attente de l'USB), 16 % d'un pas du chemin entier, 40 % d'un pas de 16 lignes. Les mêmes pénalités, calculées par des opérations sur tous les candidats à la fois au lieu d'une boucle (vérifiées jeton par jeton contre la première version) : 0,18 à 0,27 ms, 27 % de jetons en plus sur 16 lignes, 11 % sur 4, 9 à 10 % sur le chemin entier. Avec lui, 16 lignes écrivent à 1 111 jetons/s avec guide, 1 408 sans.
+
+Reste : la mémoire de la conversation rangée transposée épargnerait la copie de K (environ 1 ms d'un pas de 16 lignes à la 150ᵉ position) ; les 8 ms de la clé sont au générateur de tinycoral.

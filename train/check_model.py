@@ -123,6 +123,15 @@ if __name__ == "__main__":
   p1, p2 = g(ids, "The cat saw the"), g(ids, "The cat sat. The cat sat")
   check("the guide of examples\\guide_basic.py: a word after itself and a sentence already written are forbidden",
         p1[0] == -np.inf and p1[1] == 0 and p2[1] == -np.inf and p2[2] == 0, f"after 'The cat saw the': {p1.tolist()}, after 'The cat sat. The cat sat': {p2.tolist()}")
+  # the sample without a guide (TinyLM.pick): the best top_k by argpartition, and no more; at temperature 0 the most likely token
+  rg = np.random.default_rng(3); lgr = rg.standard_normal(9615) * 4.0
+  r1, r2 = np.random.default_rng(11), np.random.default_rng(11)
+  sans_k = lr.TinyLM.pick(lgr, 0, 0.8, r1) == int(np.argmax(lgr / 0.8 + r2.gumbel(size=lgr.size)))
+  meilleurs = set(np.argsort(-lgr)[:40].tolist())
+  tirages = {lr.TinyLM.pick(lgr, 40, 0.8, np.random.default_rng(i)) for i in range(300)}
+  check("without a guide: without top-k the same token as the formula on the whole vocabulary; with top-k 40 every draw is one of the 40 best; at temperature 0 the most likely",
+        sans_k and tirages <= meilleurs and lr.TinyLM.pick(lgr, 40, 0.0, r1) == int(np.argmax(lgr)),
+        f"{len(tirages)} distinct tokens drawn among the 40 best in 300 draws")
   # the probe of the boot tasks (tools\coral_waiting.py): Windows only; it answers by its exit code and says nothing
   if sys.platform == "win32":
     r = subprocess.run([sys.executable, str(HERE / "tools" / "coral_waiting.py")], capture_output=True, text=True)
