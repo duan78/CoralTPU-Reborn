@@ -72,6 +72,7 @@ Mesuré le 28 novembre 2026, sur une clé et un PC (Windows 11, Ryzen AI, USB 3)
 | Un guide de décodage sur un modèle français privé (un dictionnaire de 130 000 mots) | **99,2 à 100 % des textes sans mot inconnu**, 92,7 à 95,4 % sans le guide ; aucun mot deux fois ; même probableté sous le modèle |
 | Une règle de répétition dans le guide de décodage, étalonnée sur les pages or du corpus (29 novembre) | **37 % de répétitions rapprochées en moins**, même probableté ; les pages or répètent 0,9 mot pour 100, le modèle 2,5, avec la règle 1,7 |
 | Le travail du processeur entre deux appels (30 novembre) | sans guide, le tirage se fait parmi les k meilleurs trouvés par `argpartition`, au lieu de trier le vocabulaire et tirer un bruit par jeton : **21 % de jetons en plus sur 110 jetons, 14 % sur 200 avec TinyStories-15M** ; un pas du chemin par lots rapide vaut 8 ms d'appels à la clé quel que soit le nombre de lignes, et 1,6 à 3,5 ms du processeur pour 4 à 16 lignes (docs\results.md) |
+| Attendre la clé en tournant (30 novembre) | sous Windows, le fil qui parle à la clé ne s'endort plus entre les appels d'un pas de lot (`CORAL_SPIN`, 200 µs) : **16 % de jetons en plus sur 4 lignes avec un guide de décodage** sur le modèle privé (363 → 420 jetons/s), 14 % sur 16 lignes sans guide, 3 % sur le chemin entier ; mêmes textes ; `CORAL_SPIN=0` dort comme avant |
 | Un point de contrôle ajusté sous les 8 bits de la clé (`train\qat.py`) | sur la clé, l'écart au modèle flottant passe de +0,061 à +0,033 nats pour un prompt seul, de +0,068 à +0,035 par lots ; le modèle flottant perd 0,010 |
 
 | Ce qui reste bloqué ou à vérifier | Pourquoi |
@@ -157,7 +158,7 @@ Environ 6 000 jetons par seconde sur un processeur de 16 cœurs, en précision m
 | `train\quant_twin.py`, `train\qat.py` | l'arithmétique 8 bits de la clé sous forme d'un modèle en flottant : ce qu'elle coûte, opération par opération ; ajuster un point de contrôle dessous |
 | `tools\` | deux tâches planifiées qui démarrent la clé toutes seules, à l'ouverture de session et au branchement (`install_boot_task.cmd`) |
 | `docs\` | le modèle de langage et les résultats détaillés, en anglais et en français |
-| `patches\tinycoral-windows.patch` | le portage Windows de tinycoral (6 fichiers, +288 / −15), applicable tel quel sur un clone neuf de la version 6079494 |
+| `patches\tinycoral-windows.patch` | le portage Windows de tinycoral (6 fichiers, +295 / −15), applicable tel quel sur un clone neuf de la version 6079494 |
 | `bench\` | `anatomy.py` (ce qu'un modèle compilé demande à la clé, sans la toucher), `catalog.py` (chronométrer un dossier de modèles), `compare.py`, `endurance.py`, `samesign.py`, `ssd_check.py`, `ssd_reference.py`, `native_py39.py` (l'ancienne pile), `llm_check.py`, `llm_vs_upstream.py`, `llm_endurance.py`, `server_check.py` |
 | `results\` | les mesures du 28 novembre 2026 |
 | `.github\` | ce qui n'a pas besoin de la clé, vérifié à chaque poussée ; les formulaires de ticket (un bug, un essai sur une autre machine) |
@@ -166,7 +167,7 @@ Le portage, dans `patches\tinycoral-windows.patch` :
 
 | Fichier de tinycoral | Changement |
 |---|---|
-| `coral/usbwin.py` (nouveau) | le pilote sur WinUSB : plus de libusb, plus de DLL à trouver. Lectures d'un lot toutes en attente avant le premier envoi, comme sous libusb ; transferts de contrôle, dont ceux du démarrage |
+| `coral/usbwin.py` (nouveau) | le pilote sur WinUSB : plus de libusb, plus de DLL à trouver. Lectures d'un lot toutes en attente avant le premier envoi, comme sous libusb ; transferts de contrôle, dont ceux du démarrage. Le fil attend la clé en tournant au plus `CORAL_SPIN` microsecondes (200), puis s'endort sur un événement : un bloc du modèle de langage répond en 175 µs, et dormir jusque là coûte des réveils et un cœur refroidi |
 | `coral/usbdev.py` | sous Windows, fournit les mêmes noms depuis `usbwin.py` |
 | `coral/device.py` | le verrou d'accès exclusif utilisait `fcntl`, propre à Unix : verrou par plage d'octets sous Windows |
 | `coral/install.py` | le lien symbolique vers tinygrad exige un privilège : copie à la place |

@@ -120,13 +120,13 @@ index cf7208d..0b50c54 100644
 +if WIN: from coral.usbwin import find, wait_for, USBDevice, AsyncBatch   # noqa: E402  (same names, same rules)
 diff --git a/coral/usbwin.py b/coral/usbwin.py
 new file mode 100644
-index 0000000..1cbe326
+index 0000000..a022d5b
 --- /dev/null
 +++ b/coral/usbwin.py
-@@ -0,0 +1,259 @@
+@@ -0,0 +1,266 @@
 +# windows: the same usb driver on WinUSB, the in-box driver: no libusb, no dll to find. Control and bulk transfers are overlapped
 +# i/o; AsyncBatch queues every bulk IN before any OUT starts, as the libusb path does (coral/usbdev.py)
-+import ctypes, time, uuid
++import ctypes, os, time, uuid
 +from ctypes import wintypes as wt
 +from tinygrad.helpers import DEBUG
 +
@@ -150,6 +150,7 @@ index 0000000..1cbe326
 +INVALID = ctypes.c_void_p(-1).value
 +ERROR_IO_PENDING, WAIT_OBJECT_0, WAIT_TIMEOUT, INFINITE = 997, 0, 258, 0xFFFFFFFF
 +LIST_PRESENT = 0x100
++SPIN_US = int(os.getenv("CORAL_SPIN", "200"))   # microseconds to wait for the stick by polling before sleeping on an event; 0: sleep at once
 +DIGCF_PRESENT, DIGCF_DEVICEINTERFACE = 0x02, 0x10
 +SPEED = {0: 1, 1: 2, 2: 3, 3: 4}   # winusb's device speed -> libusb's numbering (1 low .. 4 super), which our callers print
 +ERRORS = {995: "aborted", 121: "timed out", 31: "device not functioning", 2: "no such device", 6: "invalid handle", 1167: "device disconnected",
@@ -375,7 +376,13 @@ index 0000000..1cbe326
 +      raise
 +    return out
 +  def _wait(self, inflight:list[int], ops:list[tuple[int, bytes|int]]):
-+    """wait for any of the in-flight requests; the first one past its deadline raises"""
++    """wait for any of the in-flight requests; the first one past its deadline raises. Up to SPIN_US, by polling: a fused block
++    of the language model answers in 175 us, and a thread that sleeps meanwhile loses time to its wake-ups and to the core it
++    lets cool (30 November 2026 on a 6-block language model: 16 % more tokens over 16 rows, the texts the same)"""
++    if SPIN_US:
++      fin = time.perf_counter() + SPIN_US / 1e6
++      while time.perf_counter() < fin:
++        if any(self.xfers[i].done() for i in inflight): return
 +    first = min(inflight, key=lambda i: self.xfers[i].deadline)
 +    x = self.xfers[first]
 +    ms = max(0, round((x.deadline - time.perf_counter()) * 1000))

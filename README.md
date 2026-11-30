@@ -72,6 +72,7 @@ Measured on 28 November 2026, on one stick and one PC (Windows 11, Ryzen AI, USB
 | A decoding guide on a private French model (a 130,000-word dictionary) | **99.2 to 100 % of the texts without an unknown word**, 92.7 to 95.4 % without the guide; no word twice; same likelihood under the model |
 | A repetition rule in the decoding guide, calibrated on the corpus's own pages (29 November) | **37 % fewer near repeats**, same likelihood; the corpus's pages repeat 0.9 word per 100, the model 2.5, with the rule 1.7 |
 | The processor's work between two calls (30 November) | without a guide the sample draws among the best k found by `argpartition` instead of sorting the vocabulary and drawing a noise for every token: **21 % more tokens over 110 tokens, 14 % over 200 on TinyStories-15M**; a step of the lean batch path is 8 ms of the chip's calls whatever the number of rows, 1.6 to 3.5 ms of the processor's for 4 to 16 rows (docs\results.md) |
+| Waiting for the stick by polling (30 November) | on Windows the thread that talks to the stick no longer sleeps between the calls of a batch step (`CORAL_SPIN`, 200 us): **16 % more tokens over 4 rows with a decoding guide** on the private model (363 → 420 tokens/s), 14 % over 16 rows without a guide, 3 % on the whole-model path; the texts are the same; `CORAL_SPIN=0` sleeps as before |
 | A checkpoint fine-tuned under the stick's 8 bits (`train\qat.py`) | on the stick the gap to the float model goes from +0.061 to +0.033 nats for one prompt, +0.068 to +0.035 in batches; the float model gives 0.010 |
 
 | What is still blocked, or not verified | Why |
@@ -157,7 +158,7 @@ About 6,000 tokens per second on a 16-core processor in mixed precision: 100 mil
 | `train\quant_twin.py`, `train\qat.py` | the stick's 8-bit arithmetic as a float model: what it costs, operation by operation; fine-tune a checkpoint under it |
 | `tools\` | two scheduled tasks that boot the stick by themselves, at sign-in and when it is plugged (`install_boot_task.cmd`) |
 | `docs\` | the language model and the detailed results, in English and in French |
-| `patches\tinycoral-windows.patch` | the Windows port of tinycoral (6 files, +288 / −15), applied as it is on a fresh clone of version 6079494 |
+| `patches\tinycoral-windows.patch` | the Windows port of tinycoral (6 files, +295 / −15), applied as it is on a fresh clone of version 6079494 |
 | `bench\` | `anatomy.py` (what a compiled model asks of the stick, without touching it), `catalog.py` (time a folder of models), `compare.py`, `endurance.py`, `samesign.py`, `ssd_check.py`, `ssd_reference.py`, `native_py39.py` (the old stack), `llm_check.py`, `llm_vs_upstream.py`, `llm_endurance.py`, `server_check.py` |
 | `results\` | the measurements of 28 November 2026 |
 | `.github\` | what needs no stick, checked at every push; the issue forms (a bug, a run on another machine) |
@@ -166,7 +167,7 @@ The port, in `patches\tinycoral-windows.patch`:
 
 | File of tinycoral | Change |
 |---|---|
-| `coral/usbwin.py` (new) | the driver on WinUSB: no libusb, no DLL to find. The reads of a batch are all pending before the first send, as under libusb; control transfers, the boot ones included |
+| `coral/usbwin.py` (new) | the driver on WinUSB: no libusb, no DLL to find. The reads of a batch are all pending before the first send, as under libusb; control transfers, the boot ones included. The thread waits for the stick by polling for up to `CORAL_SPIN` microseconds (200), then sleeps on an event: a block of the language model answers in 175 us, and sleeping until then costs wake-ups and a cooled core |
 | `coral/usbdev.py` | under Windows, provides the same names from `usbwin.py` |
 | `coral/device.py` | the exclusive-access lock used `fcntl`, Unix only: a byte-range lock under Windows |
 | `coral/install.py` | the symbolic link to tinygrad needs a privilege: a copy instead |
