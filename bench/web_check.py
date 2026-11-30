@@ -3,7 +3,7 @@
 # of the answers is checked.
 #   .venv\Scripts\python bench\web_check.py            (the stick)
 #   MOCKCORAL=1 .venv\Scripts\python bench\web_check.py
-import json, os, socket, subprocess, sys, threading, time, pathlib, urllib.request, urllib.error
+import json, os, socket, subprocess, sys, tempfile, threading, time, pathlib, urllib.request, urllib.error
 HERE = pathlib.Path(__file__).resolve().parent.parent
 MOCK = bool(os.getenv("MOCKCORAL"))
 ok = True
@@ -46,7 +46,7 @@ def page_done(ev:list[dict]) -> dict|None:
 
 if __name__ == "__main__":
   port, api = free_port(), free_port()
-  log_path = HERE / "results" / "web_check.log"; log_path.parent.mkdir(exist_ok=True)
+  log_path = pathlib.Path(tempfile.gettempdir()) / "coral_web_check.log"      # outside the tree: nothing to ignore
   log = log_path.open("w", encoding="utf-8")
   srv = subprocess.Popen([sys.executable, "-u", str(HERE / "examples" / "web.py"), "--port", str(port), "--api-port", str(api), "--id", "check-model", "--presets", str(HERE / "examples" / "presets.json")]
                          if (HERE / "examples" / "presets.json").exists() else
