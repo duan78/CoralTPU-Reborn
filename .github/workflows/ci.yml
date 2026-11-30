@@ -30,6 +30,9 @@ jobs:
           python -m pip install -q --upgrade pip
           python -m pip install -q numpy tokenizers
           python -m pip install -q torch --index-url https://download.pytorch.org/whl/cpu
+          # tinycoral and tinygrad as setup.cmd installs them: two of the checks (the boot tasks' probe, the two batch paths
+          # compared under MOCKCORAL=1) import the coral package
+          python -m pip install -q -e tinycoral/tinygrad-src -e tinycoral
       - name: every Python file compiles
         run: python -m compileall -q boot_coral.py coral_reborn.py llm_reborn.py get_models.py examples train bench
       - name: TinyStories-15M and its vocabulary
