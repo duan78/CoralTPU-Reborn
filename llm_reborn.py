@@ -183,6 +183,7 @@ def calibrate(path:pathlib.Path, cfg:dict, w:dict, tok:Tokenizer, text:str=CALIB
   cache = MODELS / f"calib_reborn_{key}.json"
   if cache.exists(): return {k: tuple(v) for k, v in json.loads(cache.read_text()).items()}
   from tinygrad import Tensor
+  use_compiler()                                   # build() reads tinygrad's extra/models/llama.py: on the path only once this ran (1 December 2026: a checkpoint never calibrated before, in a fine-tune that skips the chip path)
   st, calib = time.perf_counter(), build(cfg, w, RangeLinear)
   cout = RangeLinear(cfg["dim"], cfg["vocab_size"]); cout.weight = calib.output.weight; calib.output = cout
   for part in text.split("|"):
