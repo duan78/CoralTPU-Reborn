@@ -579,11 +579,13 @@ class TinyLM:
   def max_context(self) -> int: return self.cfg["max_context"]
 
   def _batch(self, B:int):
-    """(forward, token ids out?) for B prompts. When the logits are wanted (B under argmax_from) and lean: FusedNumpy, one
-    for every size. Else one tinygrad model per batch size, each with its own KV cache, as tinycoral's examples do"""
+    """(forward, token ids out?) for B prompts. Lean: the numpy path at every size (FusedNumpy, one program a layer when the
+    checkpoint asks for it), which keeps the guide and the token list. Otherwise one tinygrad model per batch size, each with its
+    own KV cache, as tinycoral's examples do, and from argmax_from rows the argmax is done on the chip (token ids out, no
+    guide there)"""
     if B not in self._batches:
       from tinygrad import nn, TinyJit
-      ids = self.path != "matmuls" and B >= self.argmax_from
+      ids = self.path != "matmuls" and B >= self.argmax_from and not self.lean     # 1 December 2026: from 64 rows the page refused to answer (an int array given -inf with a token list) and the guide was ignored
       ranges = self.ranges or calibrate(self.path_file, self.cfg, self.w, self.tok, self.calib_text)
       if self.lean and self.path != "matmuls" and not ids:
         if self._lean is None:
@@ -671,7 +673,7 @@ class TinyLM:
       x = np.array([[s[-1]] for s in seqs], np.int32)
       out = fwd(x, pos) if lean else fwd(Tensor(x), Variable("start_pos", 0, self.max_context - 1).bind(pos)).numpy()
       compact = lean and self.token_ids is not None       # the lean path answers the logits of the checkpoint's tokens only, compact
-      if self._hors is not None and not lean: out[..., self._hors] = -np.inf     # tinygrad's steps: the whole vocabulary was computed
+      if self._hors is not None and not lean and not ids: out[..., self._hors] = -np.inf     # tinygrad's steps: the whole vocabulary was computed; token ids out: nothing to mask
       if ids: nxt = out[:, -1]
       elif temperature <= 0 and not top_k and guide is None: nxt = out[:, -1, :].argmax(1)
       else:
