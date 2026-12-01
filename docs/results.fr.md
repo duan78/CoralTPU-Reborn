@@ -356,3 +356,17 @@ Quatre candidats à un point près les uns des autres, alors que le niveau de ha
 Un piège en route : `torch.cuda.is_bf16_supported()` répond oui sur une T4, où bfloat16 n'est qu'émulé, 3,5 fois plus lent que float16. L'entraîneur garde float16 sur ces cartes, avec un multiplicateur de gradient, et ses premiers pas sont plus lents (42 000 jetons/s au pas 10 sur un passage qui s'est stabilisé à 60 000) : une carte se juge sur son dernier débit affiché.
 
 **Ce que coûte une session.** Tout ce qui n'est pas la mesure de la clé elle-même peut quitter ce PC : les jetons comprimés cinq pour un (34 Mo pour 194 millions), vérifiés par leur sha256 une fois montés ; les poids de TinyStories pris par la machine sur Hugging Face ; 35 s d'envoi à 2,5 Mo/s ; les points de contrôle revenus à 2 à 8 Mo/s. Sur la T4 : la répétition 2 min, le prétrain 68, l'ajustement sur 40 millions de jetons 12,7, l'ajustement fusionné (4 millions de jetons) 4,5 à 24 000 jetons/s ; 90 minutes en tout, 1,9 unité à 1,24 l'heure, là où le processeur aurait travaillé 12 h 30. Deux leçons, payées 1,5 unité : une connexion perdue n'est pas une machine morte (le premier passage a été fermé à 93 % de son prétrain par une chaîne qui a pris l'un pour l'autre), et le résultat d'une longue étape quitte la machine louée dès qu'il existe.
+
+## 1er décembre 2026 : un corpus trié par les règles éditoriales
+
+Les règles éditoriales d'une équipe de production (la fenêtre de longueur de chaque partie, les accords repérés par un lexique de 382 000 formes, un correcteur), appliquées en lecture seule aux 19 121 pages d'une base privée, pondèrent chaque page : aucune faute certaine, 5 ou 4 ; des fautes souples seulement, 3 ou 2 ; une faute dure ou la marque du correcteur, 0. Les pages qu'écrivait le modèle de 15M étaient 25 % publiables selon ces règles, et 4 à 6 % de ses textes portaient un accord certainement fautif. Deux candidats sont sortis du corpus trié (65 M de jetons, contre 86 M pour le corpus non trié plus ses pages distillées), chacun ajusté pour le chemin « une couche = un programme » et mesuré sur la clé :
+
+| | Le modèle remis (corpus non trié) | 40 millions de jetons sur le corpus trié, depuis le modèle d'avant ajustement | Tout l'entraînement refait sur le corpus trié (220 M, puis 40 M) |
+|---|---|---|---|
+| Perte sur la clé, 64 passages jamais entraînés | 1,0488 | 1,0513 | 1,0935 |
+| Recouvrement avec le texte du professeur au-dessus du hasard, 150 sujets (chapô / section / réponse) | +3,5 / +2,7 / +9,1 | +4,3 / +3,0 / +9,1 | +3,0 / +2,3 / +7,8 |
+| Textes à accord certainement fautif, 900 textes | 4,0 % | 5,2 % | 2,7 % |
+| Textes coupés à 160 jetons | 21,0 % | 23,0 % | 23,1 % |
+| Pages publiables selon les règles | 25 % | 25 % | non mesuré |
+
+Lecture : trier le corpus coûte plus qu'il ne rapporte. Retirer les pages fautives retire aussi de la diversité : le troisième candidat écrit moins d'accords fautifs (2,7 % contre 4,0 %) mais connaît moins bien la langue (+0,045 nats, et le contenu du professeur un peu moins retenu dans chaque forme), et le second ne change rien. Aucun des deux n'a été remis. Ce que cela suggère pour un corpus de cette taille (des dizaines de millions de jetons) : quand une faute est certaine et sa correction déterministe, corriger le texte plutôt que jeter la page ; quand elle ne l'est pas, le classement des propositions par les règles n'enlève rien à la vraisemblance.

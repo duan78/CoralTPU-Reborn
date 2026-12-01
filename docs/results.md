@@ -354,3 +354,17 @@ Four candidates within a point of each other, where the chance level itself move
 A trap on the way: `torch.cuda.is_bf16_supported()` answers yes on a T4, where bfloat16 is only emulated, 3.5 times slower than float16. The trainer keeps float16 on such cards, with a gradient scaler, and its first steps are slower (42,000 tokens/s at step 10 on a run that settled at 60,000): a card is judged on its last printed rate.
 
 **What a session costs.** Everything that is not the stick's own measure can leave this PC: the tokens compressed five to one (34 MB for 194 million) and verified by their sha256 once mounted, TinyStories' weights fetched by the machine from Hugging Face, 35 s of uploads at 2.5 MB/s, the checkpoints back at 2 to 8 MB/s. On the T4: the rehearsal 2 min, the pretraining 68, the fine-tune on 40 million tokens 12.7, the fused fine-tune (4 million tokens) 4.5 at 24,000 tokens/s; 90 minutes in all, 1.9 units at 1.24 the hour, where the processor would have worked 12 h 30. Two lessons, paid 1.5 units: a lost connection is not a dead machine (the first run was closed at 93 % of its pretraining by a chain that took one for the other), and a long stage's result leaves the rented machine as soon as it exists.
+
+## 1 December 2026: a corpus sorted by editorial rules
+
+The editorial rules of a production team (the length window of each part, agreements found with a lexicon of 382 000 forms, a corrector), applied read only to the 19 121 pages of a private base, weigh every page: none of the certain faults, 5 or 4; soft faults only, 3 or 2; a hard fault or the corrector's mark, 0. The pages the 15M model wrote were 25 % publishable by those rules, and 4 to 6 % of its texts carried a certain agreement fault. Two candidates came out of the sorted corpus (65 M tokens, against 86 M for the unsorted one plus its distilled pages), each fine-tuned for the one-program-a-layer path and measured on the stick:
+
+| | The delivered model (unsorted corpus) | 40 million tokens on the sorted corpus, from the model before its fine-tune | The whole training redone on the sorted corpus (220 M, then 40 M) |
+|---|---|---|---|
+| Loss on the stick, 64 passages never trained on | 1.0488 | 1.0513 | 1.0935 |
+| Overlap with the teacher's text above chance, 150 subjects (introductions / sections / answers) | +3.5 / +2.7 / +9.1 | +4.3 / +3.0 / +9.1 | +3.0 / +2.3 / +7.8 |
+| Texts with a certain agreement fault, 900 texts | 4.0 % | 5.2 % | 2.7 % |
+| Texts cut at 160 tokens | 21.0 % | 23.0 % | 23.1 % |
+| Pages publishable by the rules | 25 % | 25 % | not measured |
+
+Reading: sorting the corpus costs more than it gives. Removing the faulty pages removes diversity too: the third candidate writes fewer faulty agreements (2.7 % against 4.0 %) but knows the language less well (+0.045 nats, and the teacher's content retained a little less in every form), and the second changes nothing. Neither was delivered. What it suggests for a corpus of this size (tens of millions of tokens): when a fault is certain and its correction deterministic, correct the text rather than throw the page away; when it is not, the writer's ranking by the rules costs no likelihood.
