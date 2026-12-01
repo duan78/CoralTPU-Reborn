@@ -339,3 +339,18 @@ A checkpoint fine-tuned for one path goes with that path (on the stick, the firs
 | repeats / cut | 1.57 / 23.0 % | 1.61 / 25.9 % | 1.49 / 24.3 % | (1.50 / 18.8 %) | 1.48 / 23.2 % |
 
 Four candidates within a point of each other, where the chance level itself moves by a point between two measures: 80 million tokens more (54 000 distilled pages) brought nothing measurable on the stick, and the one-program path, once the model is fine-tuned for it, costs nothing in what the page writes. Its cost is 0.010 nats on the validation passages (+1 % perplexity) for +16 to +31 % over 16 rows and +32 to +49 % over 4. So the private model delivered since then is the evening's, fine-tuned for that path, with its `<stem>.layers` file: the page, the api and the tools take the path by default, and the single-prompt chat keeps the previous checkpoint, which is better there (1.040 against 1.110).
+
+## 1 December 2026: the training on a rented GPU
+
+`train\train_model.py` and `train\qat.py` run on a CUDA card (`--device cuda`, the default when there is one), the recipe unchanged. A 15M model is a small load for a card, but its vocabulary projection is not (32,000 outputs at every position): the card's speed counts. The same run, from TinyStories-15M on a private corpus of 65 M tokens, on the processor of this PC and on a T4 rented by the hour (Colab):
+
+| | 16-core processor, bfloat16 | T4, bfloat16 emulated | T4, float16 |
+|---|---|---|---|
+| tokens/s | 5,300 to 6,400 | 16,600 | 55,000 to 60,000 |
+| 220 million tokens | 10 h | 3 h 40 | 1 h 08 |
+
+**How the port was checked.** On the processor, the ported trainer gives the numbers of before digit for digit (10.028, 8.484, 7.371, 6.270, 5.484 at steps 10 to 50, validation 5.406). A card cannot be checked that way, since the trained losses move with the arithmetic alone: 0.04 on the validation between 8 and 30 threads of one processor, 0.14 between two float16 runs whose gradient scaler skips different first steps. What does not move is the validation loss before the first step, which the journal and `val.tsv` now begin with: 11.6454 on the processor, 11.6456 on the T4 in emulated bfloat16, 11.6473 in float16, 11.6453 on a machine of two cores. That fixed point is what a rehearsal of 50 steps is judged on, before a rented machine is trusted with a long run. Then the run itself: the card's validation stayed within 0.01 of the processor's the whole way (1.112 against 1.115 at step 4,100) and ended at 1.014.
+
+A trap on the way: `torch.cuda.is_bf16_supported()` answers yes on a T4, where bfloat16 is only emulated, 3.5 times slower than float16. The trainer keeps float16 on such cards, with a gradient scaler, and its first steps are slower (42,000 tokens/s at step 10 on a run that settled at 60,000): a card is judged on its last printed rate.
+
+**What a session costs.** Everything that is not the stick's own measure can leave this PC: the tokens compressed five to one (34 MB for 194 million) and verified by their sha256 once mounted, TinyStories' weights fetched by the machine from Hugging Face, 35 s of uploads at 2.5 MB/s, the checkpoints back at 2 to 8 MB/s. On the T4: the rehearsal 2 min, the pretraining 68, the fine-tune on 40 million tokens 12.7, the fused fine-tune (4 million tokens) 4.5 at 24,000 tokens/s; 90 minutes in all, 1.9 units at 1.24 the hour, where the processor would have worked 12 h 30. Two lessons, paid 1.5 units: a lost connection is not a dead machine (the first run was closed at 93 % of its pretraining by a chain that took one for the other), and a long stage's result leaves the rented machine as soon as it exists.
