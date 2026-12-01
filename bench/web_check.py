@@ -53,7 +53,8 @@ if __name__ == "__main__":
   else:
     port, api = free_port(), free_port()
     presets = str(HERE / "examples" / "presets.json")
-    cmd = [sys.executable, "-u", str(HERE / "examples" / "web.py"), "--port", str(port), "--api-port", str(api), "--id", "check-model"]
+    cmd = [sys.executable, "-u", str(HERE / "examples" / "web.py"), "--port", str(port), "--api-port", str(api), "--id", "check-model",
+           "--writer", str(HERE / "examples" / "writer_basic.py")]                    # the page gets its "Write a page" tab
     if pathlib.Path(presets).exists(): cmd += ["--presets", presets]
     log_path = pathlib.Path(tempfile.gettempdir()) / "coral_web_check.log"      # outside the tree: nothing to ignore
     log = log_path.open("w", encoding="utf-8")
@@ -70,6 +71,7 @@ if __name__ == "__main__":
     check("the page's server answers /health", health is not None and health.get("status") in ("ok", ""), json.dumps({k: health.get(k) for k in ("model", "path", "api_port")}) if health else "no answer")
     if health is None: sys.exit(1)
     check("/health says which port serves the api", health.get("api_port") == api, str(health.get("api_port")))
+    check("/health says whether there is a page writer", health.get("writer") is True if srv is not None else isinstance(health.get("writer"), bool), str(health.get("writer")))
     code, ctype, raw = call(port, "/")
     check("the page is served", code == 200 and ctype.startswith("text/html") and b"<html" in raw.lower(), f"{len(raw)} bytes, {ctype}")
 
@@ -118,6 +120,15 @@ if __name__ == "__main__":
     check("an unknown api route answers 404", code == 404)
     (code, _, raw) = call(port, "/generate", dict(prompt="   ", max_tokens=5))
     check("an empty prompt is refused with 400", code == 400)
+    # --- the page writer (only when this script started the server with the basic one; a server of yours is asked nothing that takes the stick)
+    avec_redacteur = srv is not None or bool(health.get("writer"))          # a server of yours may have one too: asked nothing but its refusals
+    (code, _, raw) = call(port, "/page", {})
+    check("a page without a keyword is refused with 400" if avec_redacteur else "/page without a writer answers 404", code == (400 if avec_redacteur else 404), raw[:80].decode("utf-8", "replace"))
+    if srv is not None:
+      ev = events(port, "/page", dict(keyword="a little dog", variantes=2))
+      fin = page_done(ev)
+      check("the page writer streams its steps, then the page", fin is not None and any(e.get("type") == "etape" for e in ev) and "# a little dog" in str(fin.get("markdown", "")),
+            f"{len(ev)} events, {str(fin.get('markdown', ''))[:70]!r}")
     print("ALL PASS" if ok else "FAILURES", flush=True)
   finally:
     if srv is not None:

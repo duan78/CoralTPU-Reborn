@@ -154,7 +154,7 @@ Environ 6 000 jetons par seconde sur un processeur de 16 cœurs, en précision m
 | `examples\detect.py`, `examples\classify.py` | objets et visages sur une image ; ce qu'elle montre |
 | `labels\` | les listes de classes qui vont avec les modèles de Google |
 | `llm_reborn.py`, `get_models.py` | `TinyLM` : un point de contrôle llama2.c sur la clé, seul ou par lots ; rapporter TinyStories et son vocabulaire |
-| `examples\chat.py`, `examples\llm_server.py`, `examples\web.py` | écrire une histoire avec le modèle ; l'API au format OpenAI ; une page pour l'essayer dans un navigateur. Tous trois acceptent un guide de décodage avec `--guide` |
+| `examples\chat.py`, `examples\llm_server.py`, `examples\web.py` | écrire une histoire avec le modèle ; l'API au format OpenAI ; une page pour l'essayer dans un navigateur. Tous trois acceptent un guide de décodage avec `--guide` ; la page accepte aussi un rédacteur de pages avec `--writer` (docs\llm.fr.md, « Écrire une page ») |
 | `examples\guide_basic.py` | un guide de décodage (docs\llm.fr.md) : ce que chaque jeton candidat a contre lui. Celui-ci interdit un mot après lui-même et une phrase déjà écrite |
 | `train\build_tokens.py`, `train\train_model.py`, `train\average_models.py`, `train\check_model.py` | entraîner, sur un processeur ou sur une carte CUDA, un modèle de la forme du 15M sur votre propre corpus de texte, faire la moyenne de ses derniers points de contrôle, l'exporter pour la clé, et vérifier tout cela sans la clé |
 | `train\quant_twin.py`, `train\qat.py` | l'arithmétique 8 bits de la clé sous forme d'un modèle en flottant : ce qu'elle coûte, opération par opération ; ajuster un point de contrôle dessous, sur un processeur ou sur une carte |

@@ -95,6 +95,8 @@ Sous Windows, la page suit la clé. À chaque `/health` le serveur demande à Wi
 
 http://127.0.0.1:8463 est la page, http://127.0.0.1:8462/v1 l'api (les routes d'`examples\llm_server.py`) ; le `/health` de la page dit `api_port`. Une génération demandée d'un côté attend que celle de l'autre soit finie ; au retour de la clé après un débranchement, tout le programme recommence, les deux serveurs avec. `bench\web_check.py` les interroge tous deux comme des clients (aussi sous `MOCKCORAL=1`, pour la forme des réponses seulement).
 
+**Écrire une page.** Un mot-clé entre, une page entière sort : `--writer` donne à la page un second onglet, « Écrire une page », à côté du playground. Le rédacteur est un fichier Python dont `ecrire(lm, keyword, guide, dire, **options)` rend un dict avec au moins `markdown` ; `dire(texte)` dit à la page ce qu'il fait, en direct, et les autres clés reviennent avec la page. `examples\writer_basic.py` est le plus simple (un plan, puis chaque partie en un lot, la première proposition complète retenue) : un point de départ. Un rédacteur à toi est l'endroit des règles d'une production (la fenêtre de longueur de chaque partie, un correcteur grammatical sur chaque proposition, la vraisemblance d'un modèle flottant pour les classer, l'avis du modèle lui-même sur une correction) : sur un modèle français privé, cela a mené les pages de 25 % à 8 sur 8 qui passent de telles règles (docs\results.fr.md, 1er décembre). Le rédacteur emprunte le modèle de la page : il prend le verrou de la clé à chaque appel (`lm.generate_batch` le fait seul), donc une requête du playground ou de l'api passe entre deux de ses appels ; une page à la fois.
+
 **Depuis Python.**
 
 ```python

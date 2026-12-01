@@ -95,6 +95,8 @@ On Windows the page follows the stick. Every `/health` asks Windows whether a Co
 
 http://127.0.0.1:8463 is the page, http://127.0.0.1:8462/v1 the api (the routes of `examples\llm_server.py`); the page's `/health` says `api_port`. A generation asked from one side waits for the other's to end; when the stick comes back after an unplug the whole program starts again, both servers with it. `bench\web_check.py` asks both as clients would (under `MOCKCORAL=1` too, for the shape of the answers only).
 
+**Write a page.** A keyword in, a whole page out: `--writer` gives the page a second tab, "Write a page", beside the playground. The writer is a Python file whose `ecrire(lm, keyword, guide, dire, **options)` returns a dict with at least `markdown`; `dire(text)` tells the page what it is doing, live, and the other keys go back with the page. `examples\writer_basic.py` is the simplest one (a plan, then every part in one batch, the first complete proposal kept): a starting point. A writer of your own is where the rules of a production go (the length window of each part, a grammar checker over every proposal, the likelihood of a float model to rank them, the model's own say on a correction): on a private French model that took the pages from 25 % to 8 of 8 that pass such rules (docs\results.md, 1 December). The writer borrows the page's model: it takes the stick's lock at each call (`lm.generate_batch` does it by itself), so a request of the playground or of the api passes between two of its calls; one page at a time.
+
 **From Python.**
 
 ```python

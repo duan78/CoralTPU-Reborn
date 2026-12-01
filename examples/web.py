@@ -1,11 +1,15 @@
 # The language model on the stick in a web page: a prompt, a few settings, the text as it comes.
-#   .venv\Scripts\python examples\web.py [--model M] [--port 8463] [--presets presets.json] [--guide my_guide.py]
+#   .venv\Scripts\python examples\web.py [--model M] [--port 8463] [--presets presets.json] [--guide my_guide.py] [--writer my_writer.py]
 # Then open http://127.0.0.1:8463 in a browser. The page talks to this server only, on the loopback.
 # One generation at a time: the stick is one device, a request waits for the one before. "Variants" asks
 # for several continuations of the same prompt, generated together (the first request for a new number
 # compiles its kernels, a few seconds). --presets gives buttons that fill the prompt box: a JSON list of
 # {"name", "prompt"}, where a | in the prompt marks where the cursor goes. --guide loads a decoding guide
 # (docs\llm.md, "guided decoding"): a Python file whose guide(lm) returns it; the page then has a "Guided" box.
+# --writer adds a second tab, "Write a page": a Python file whose ecrire(lm, keyword, guide, dire, **options) writes a whole page from a
+# keyword and returns a dict with at least `markdown` (the other keys go back with it); dire(text) tells the page what the writer is doing,
+# live. The writer borrows the page's model: it takes the stick's lock by itself at each call (lm.generate_batch does), so a request of
+# the playground or of the api passes between two of its calls; one page at a time. examples\writer_basic.py is a starting point.
 # The server follows the stick (examples\stick_follow.py): on Windows every /health asks Windows whether a Coral is there (no
 # device is opened). Unplugged, the page says so and /generate answers 503; plugged in again, the stick boots by itself within
 # a minute when the boot tasks are installed (tools\install_boot_task.cmd), and the server then starts again on it.
@@ -16,7 +20,8 @@ from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 
-LM, PRESETS, START, LOG, GUIDE, API_PORT = None, [], time.time(), threading.Lock(), None, None
+LM, PRESETS, START, LOG, GUIDE, API_PORT, WRITER = None, [], time.time(), threading.Lock(), None, None, None
+PAGE_LOCK = threading.Lock()                  # one page at a time
 from stick_follow import Stick
 STICK = Stick()
 
@@ -25,6 +30,15 @@ def generate(prompt:str, max_tokens:int, temperature:float, seed:int|None, top_k
   The caller holds LM.lock until the generator is over (LM.stream takes that lock itself)"""
   if n == 1: yield from ((0, piece) for piece in LM._chip_stream(prompt, max_tokens, temperature, seed, top_k, guide))
   else: yield from LM._batch_stream([prompt] * n, max_tokens, temperature, seed, top_k, guide)
+
+def load_writer(path:pathlib.Path|None):
+  """a page writer from a Python file: its ecrire(lm, keyword, guide, dire, **options); None without a file, or without ecrire"""
+  if path is None: return None
+  import importlib.util
+  path = pathlib.Path(path)
+  spec = importlib.util.spec_from_file_location(path.stem, path)
+  mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
+  return mod if callable(getattr(mod, "ecrire", None)) else None
 
 class Handler(BaseHTTPRequestHandler):
   protocol_version = "HTTP/1.1"            # keep-alive: the browser holds one connection for a whole stream
@@ -50,7 +64,7 @@ class Handler(BaseHTTPRequestHandler):
       state = STICK.look()                                         # unplugged, or just plugged in and waiting for its boot: lost
       body = dict(status="ok" if state in ("ok", "") else state, stick=state, model=LM.name, device="Coral Edge TPU", path=LM.path,
                   clock=LM.clock, context=LM.max_context, checkpoint=str(LM.path_file), busy=LM.lock.locked(), layers=LM.residual is not None,
-                  presets=[p.get("name", "") for p in PRESETS], guide=bool(GUIDE), api_port=API_PORT, uptime_s=round(time.time() - START, 1))
+                  presets=[p.get("name", "") for p in PRESETS], guide=bool(GUIDE), writer=bool(WRITER), api_port=API_PORT, uptime_s=round(time.time() - START, 1))
       if state == "ok" and STICK.lost.is_set():                    # back since: said first, then the server goes again on it
         body["status"] = "back"; self.send(200, body); self.wfile.flush(); return STICK.follow()
       return self.send(200, body)
@@ -66,7 +80,28 @@ class Handler(BaseHTTPRequestHandler):
       try: self.send(500, dict(error=dict(message=f"server error: {e!r}", type="server_error")))
       except OSError: pass
 
+  def stream(self):
+    """the answer will be server-sent events, one connection for the whole answer"""
+    self.send_response(200)
+    self.send_header("Content-Type", "text/event-stream")
+    self.send_header("Cache-Control", "no-cache")
+    self.send_header("Connection", "close")
+    self.end_headers()
+    self.close_connection = True
+
+  def refused(self) -> bool:
+    """the stick is away, or just back: the answer (503) is sent, and the server starts again on the stick when it is back"""
+    state = STICK.look()
+    if state not in ("ok", ""):
+      self.send(503, dict(error=dict(message=STICK.refused(state), type="server_error"))); return True
+    if STICK.lost.is_set():                                         # back since: said first, then the server goes again on it
+      self.send(503, dict(error=dict(message="the stick came back: the server starts again on it, ask again in ten seconds", type="server_error")))
+      self.wfile.flush()
+      STICK.follow(); return True
+    return False
+
   def post(self):
+    if self.path.split("?")[0] == "/page": return self.page()
     if self.path.split("?")[0] != "/generate": return self.send(404, dict(error=dict(message="no such route", type="invalid_request_error")))
     try:
       body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
@@ -78,19 +113,8 @@ class Handler(BaseHTTPRequestHandler):
       guide = GUIDE if (GUIDE is not None and body.get("guide", True)) else None     # a loaded guide is used unless the page says no
     except (ValueError, KeyError, TypeError) as e:
       return self.send(400, dict(error=dict(message=f"bad request: {e!r}", type="invalid_request_error")))
-    state = STICK.look()
-    if state not in ("ok", ""):
-      return self.send(503, dict(error=dict(message=STICK.refused(state), type="server_error")))
-    if STICK.lost.is_set():                                         # back since: said first, then the server goes again on it
-      self.send(503, dict(error=dict(message="the stick came back: the server starts again on it, ask again in ten seconds", type="server_error")))
-      self.wfile.flush()
-      return STICK.follow()
-    self.send_response(200)
-    self.send_header("Content-Type", "text/event-stream")
-    self.send_header("Cache-Control", "no-cache")
-    self.send_header("Connection", "close")
-    self.end_headers()
-    self.close_connection = True
+    if self.refused(): return
+    self.stream()
     def event(obj):                                                # server-sent events, as the page expects them
       self.wfile.write(f"data: {json.dumps(obj, ensure_ascii=False)}\n\n".encode("utf-8")); self.wfile.flush()
     try:
@@ -110,6 +134,35 @@ class Handler(BaseHTTPRequestHandler):
       try: event(dict(type="error", message=f"the stick failed: {e}"))
       except OSError: pass
 
+  def page(self):
+    """a page written by the writer, as server-sent events: etape (a line of what the writer says), done (the page), error.
+    The keyword and the page's options are the request; the writer borrows LM (one page at a time)"""
+    if WRITER is None: return self.send(404, dict(error=dict(message="no page writer on this server: start it with --writer", type="invalid_request_error")))
+    try:
+      body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
+      keyword = str(body.pop("keyword", "")).strip()
+      if not keyword: return self.send(400, dict(error=dict(message="no keyword", type="invalid_request_error")))
+      options = {k: v for k, v in body.items() if v is not None}
+    except (ValueError, KeyError, TypeError, AttributeError) as e:
+      return self.send(400, dict(error=dict(message=f"bad request: {e!r}", type="invalid_request_error")))
+    if self.refused(): return
+    with PAGE_LOCK:
+      self.stream()
+      def event(obj):
+        self.wfile.write(f"data: {json.dumps(obj, ensure_ascii=False)}\n\n".encode("utf-8")); self.wfile.flush()
+      try:
+        debut = time.perf_counter()
+        resultat = dict(WRITER.ecrire(LM, keyword, GUIDE, dire=lambda texte: event(dict(type="etape", text=texte)), **options))
+        if not isinstance(resultat.get("markdown"), str): raise ValueError("the writer gave no markdown")
+        resultat.update(type="done", wall_s=round(time.perf_counter() - debut, 1))
+        event(resultat)
+      except (BrokenPipeError, ConnectionResetError):
+        return                                                    # the page went away: the writer stops at its next line
+      except Exception as e:                                       # a bug of the writer: say so, keep serving
+        import traceback; traceback.print_exc()
+        try: event(dict(type="error", message=f"the writer failed: {e!r}"))
+        except OSError: pass
+
 if __name__ == "__main__":
   ap = argparse.ArgumentParser(description="The language model on the stick in a web page")
   ap.add_argument("--port", type=int, default=8463)
@@ -118,6 +171,7 @@ if __name__ == "__main__":
   ap.add_argument("--calib", type=pathlib.Path, default=None, help="a file with passages of what the model writes (default: next to the checkpoint)")
   ap.add_argument("--presets", type=pathlib.Path, default=None, help="a JSON list of {name, prompt}: buttons that fill the prompt box")
   ap.add_argument("--guide", type=pathlib.Path, default=None, help="a Python file whose guide(lm) returns a decoding guide (docs\\llm.md)")
+  ap.add_argument("--writer", type=pathlib.Path, default=None, help="a Python file whose ecrire(lm, keyword, guide, dire, **options) writes a page: the page gets a \"Write a page\" tab (examples\\writer_basic.py)")
   ap.add_argument("--api-port", type=int, default=None, help="also serve the OpenAI-compatible api of examples\\llm_server.py on this port, from this process")
   ap.add_argument("--id", default=None, help="the model name api clients ask for (default: from the checkpoint's)")
   ap.add_argument("--layers", action="store_true", help="one chip program a layer instead of three (faster, +18 to +30 %%): needs the residual ranges next to the checkpoint (train\\residual_ranges.py); the default follows the checkpoint: one program a layer when a <stem>.layers file sits next to it")
@@ -129,12 +183,13 @@ if __name__ == "__main__":
   LM = lr.TinyLM(a.model, a.tokenizer, clock="max", calib_text=a.calib, layers=True if a.layers else (False if a.three_programs else None))
   if a.presets: PRESETS = json.loads(a.presets.read_text(encoding="utf-8-sig"))
   GUIDE = lr.load_guide(a.guide, LM)
+  WRITER = load_writer(a.writer)
   LM.generate(LM.calib_text.split("|")[0][:60], 4)                 # in the model's language: the first call prepares things
   if a.api_port:
     import llm_server
     API_PORT = a.api_port
     llm_server.start_api(LM, llm_server.model_id(LM, a.id), GUIDE, STICK, API_PORT, START)
   print(f"{LM.name} on the stick ({LM.path} path, {LM.clock} clock), ready in {time.perf_counter() - st:.1f} s, "
-        f"{len(PRESETS)} prompt presets{' , a decoding guide' if GUIDE is not None else ''}: http://127.0.0.1:{a.port}"
+        f"{len(PRESETS)} prompt presets{' , a decoding guide' if GUIDE is not None else ''}{', a page writer' if WRITER is not None else ''}: http://127.0.0.1:{a.port}"
         + (f" , the api on http://127.0.0.1:{API_PORT}/v1" if API_PORT else ""), flush=True)
   ThreadingHTTPServer(("127.0.0.1", a.port), Handler).serve_forever()

@@ -14,12 +14,18 @@
   header .dot { width:9px; height:9px; border-radius:50%; background:var(--accent); margin-left:auto; flex:none; }
   header .dot.busy { background:var(--busy); }
   header .dot.away { background:#f85149; }
-  main { display:grid; grid-template-columns: minmax(320px, 440px) 1fr; gap:18px; padding:18px 22px; align-items:start; }
-  @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+  .tabs { display:flex; gap:6px; padding:14px 22px 0; }
+  .tabs button { border-radius:8px 8px 0 0; border-bottom:none; }
+  .tabs button.on { background:var(--panel); color:var(--text); font-weight:600; }
+  main { padding:0 22px 18px; }
+  .view { display:grid; grid-template-columns: minmax(320px, 440px) 1fr; gap:18px; padding-top:18px; align-items:start; }
+  .view[hidden] { display:none; }
+  @media (max-width: 900px) { .view { grid-template-columns: 1fr; } }
   .panel { background:var(--panel); border:1px solid var(--border); border-radius:8px; padding:14px; }
   label { display:block; font-size:12px; color:var(--muted); margin:10px 0 3px; }
   textarea { width:100%; min-height:170px; resize:vertical; background:var(--bg); color:var(--text); border:1px solid var(--border); border-radius:6px; padding:10px; font:14px/1.45 ui-monospace, Consolas, monospace; }
   input[type=number] { width:92px; background:var(--bg); color:var(--text); border:1px solid var(--border); border-radius:6px; padding:4px 7px; font:inherit; }
+  input[type=text] { width:100%; background:var(--bg); color:var(--text); border:1px solid var(--border); border-radius:6px; padding:8px 10px; font:15px/1.3 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
   .row { display:flex; flex-wrap:wrap; gap:6px 16px; }
   button { background:#21262d; color:var(--text); border:1px solid var(--border); border-radius:6px; padding:6px 12px; cursor:pointer; font:inherit; }
   button.primary { background:var(--accent); border-color:var(--accent); color:#fff; font-weight:600; padding:8px 18px; }
@@ -33,6 +39,15 @@
   .hint { color:var(--muted); font-size:12px; margin-top:10px; min-height:18px; }
   .text.cursor::after { content:"▍"; color:var(--busy); animation: blink 1s steps(1) infinite; }
   @keyframes blink { 50% { opacity:0; } }
+  details { margin-top:10px; font-size:12px; color:var(--muted); }
+  summary { cursor:pointer; }
+  #pjournal { max-height:260px; overflow:auto; background:var(--bg); border:1px solid var(--border); border-radius:6px; padding:8px; margin-top:6px; white-space:pre-wrap; overflow-wrap:anywhere; font:12px/1.45 ui-monospace, Consolas, monospace; color:var(--text); }
+  #page { line-height:1.6; min-height:200px; }
+  #page h1 { font-size:21px; margin:0 0 12px; }
+  #page h2 { font-size:17px; margin:20px 0 6px; color:#7ee787; }
+  #page h3 { font-size:15px; margin:16px 0 4px; color:var(--text); }
+  #page p { margin:0 0 8px; }
+  #page.vide { color:var(--muted); font-size:14px; }
 </style>
 </head>
 <body>
@@ -41,31 +56,53 @@
   <span class="info" id="info">asking the server…</span>
   <span class="dot" id="dot" title="ready"></span>
 </header>
+<nav class="tabs">
+  <button class="tab on" data-tab="playground">Playground</button>
+  <button class="tab" data-tab="page" id="tabpage" hidden>Écrire une page</button>
+</nav>
 <main>
-  <section class="panel">
-    <label for="prompt">Prompt: the beginning of the text. The model writes what follows.</label>
-    <textarea id="prompt" spellcheck="false" placeholder="Once upon a time"></textarea>
-    <div class="presets" id="presets"></div>
-    <div class="row">
-      <div><label for="temperature">Temperature (0: always the same)</label><input id="temperature" type="number" min="0" max="2" step="0.05" value="0.7"></div>
-      <div><label for="topk">Top-k (0: all)</label><input id="topk" type="number" min="0" max="32000" step="1" value="40"></div>
-      <div><label for="tokens">Max tokens</label><input id="tokens" type="number" min="1" max="255" step="1" value="150"></div>
-      <div><label for="n">Variants</label><input id="n" type="number" min="1" max="64" step="1" value="1"></div>
-      <div><label for="seed">Seed</label><input id="seed" type="number" min="0" max="99999999" step="1" value="0"></div>
-      <div id="guidediv" hidden><label for="guided">Guided decoding <span id="guideinfo"></span></label><input id="guided" type="checkbox" checked style="width:auto"></div>
-    </div>
-    <div class="row" style="margin-top:14px">
-      <button class="primary" id="go">Generate</button>
-      <button id="stop" disabled>Stop</button>
-      <button id="clear">Clear</button>
-    </div>
-    <div class="hint" id="status">Ctrl+Enter generates. With several variants, the first request for a new number compiles its kernels: a few seconds.</div>
-  </section>
-  <section id="outputs"></section>
+  <div class="view" id="view-playground">
+    <section class="panel">
+      <label for="prompt">Prompt: the beginning of the text. The model writes what follows.</label>
+      <textarea id="prompt" spellcheck="false" placeholder="Once upon a time"></textarea>
+      <div class="presets" id="presets"></div>
+      <div class="row">
+        <div><label for="temperature">Temperature (0: always the same)</label><input id="temperature" type="number" min="0" max="2" step="0.05" value="0.7"></div>
+        <div><label for="topk">Top-k (0: all)</label><input id="topk" type="number" min="0" max="32000" step="1" value="40"></div>
+        <div><label for="tokens">Max tokens</label><input id="tokens" type="number" min="1" max="255" step="1" value="150"></div>
+        <div><label for="n">Variants</label><input id="n" type="number" min="1" max="64" step="1" value="1"></div>
+        <div><label for="seed">Seed</label><input id="seed" type="number" min="0" max="99999999" step="1" value="0"></div>
+        <div id="guidediv" hidden><label for="guided">Guided decoding <span id="guideinfo"></span></label><input id="guided" type="checkbox" checked style="width:auto"></div>
+      </div>
+      <div class="row" style="margin-top:14px">
+        <button class="primary" id="go">Generate</button>
+        <button id="stop" disabled>Stop</button>
+        <button id="clear">Clear</button>
+      </div>
+      <div class="hint" id="status">Ctrl+Enter generates. With several variants, the first request for a new number compiles its kernels: a few seconds.</div>
+    </section>
+    <section id="outputs"></section>
+  </div>
+  <div class="view" id="view-page" hidden>
+    <section class="panel">
+      <label for="keyword">Mot-clé : ce dont la page parle, comme une requête du site.</label>
+      <input id="keyword" type="text" placeholder="Bottes en cuir femme" spellcheck="false">
+      <div class="row">
+        <div><label for="variantes">Propositions par bloc</label><input id="variantes" type="number" min="2" max="12" step="1" value="6"></div>
+      </div>
+      <div class="row" style="margin-top:14px">
+        <button class="primary" id="ecrire">Écrire la page</button>
+        <button id="copier" disabled>Copier</button>
+      </div>
+      <div class="hint" id="pstatus">Le modèle propose plusieurs textes pour chaque partie de la page, chacun passe par les règles, la page retient les propres.</div>
+      <details><summary>Le déroulé et toutes les propositions</summary><pre id="pjournal"></pre></details>
+    </section>
+    <section class="panel"><article id="page" class="vide">La page apparaîtra ici.</article></section>
+  </div>
 </main>
 <script>
 const $ = (id) => document.getElementById(id);
-let controller = null, cards = [];
+let controller = null, pcontroller = null, cards = [], markdown = "";
 
 async function presets() {
   try {
@@ -89,7 +126,13 @@ async function health() {
       : `${h.path} path · ${h.clock} clock · ${h.context} tokens of context at most · up for ${Math.floor(h.uptime_s / 60)} min`;
     $("dot").classList.toggle("away", !!h.stick && h.stick !== "ok");
     $("guidediv").hidden = !h.guide;                              // the server was given a guide: the box appears, ticked
+    $("tabpage").hidden = !h.writer;                              // the server was given a page writer: its tab appears
   } catch (e) { $("info").textContent = "the server does not answer"; }
+}
+
+function onglet(nom) {
+  for (const b of document.querySelectorAll(".tab")) b.classList.toggle("on", b.dataset.tab === nom);
+  $("view-playground").hidden = nom !== "playground"; $("view-page").hidden = nom !== "page";
 }
 
 function handle(ev) {
@@ -134,10 +177,56 @@ async function generate() {
   finally { cards.forEach((c) => c.text.classList.remove("cursor")); $("go").disabled = false; $("stop").disabled = false; $("dot").classList.remove("busy"); controller = null; }
 }
 
+// --- the page writer: etape (a line of the writer's log), done (the page in markdown), error
+function rendre(md) {
+  const echap = (t) => t.replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
+  const out = []; let para = [];
+  const fermer = () => { if (para.length) { out.push(`<p>${echap(para.join(" "))}</p>`); para = []; } };
+  for (const l of md.split("\n")) {
+    if (l.startsWith("# ")) { fermer(); out.push(`<h1>${echap(l.slice(2))}</h1>`); }
+    else if (l.startsWith("## ")) { fermer(); out.push(`<h2>${echap(l.slice(3))}</h2>`); }
+    else if (l.startsWith("### ")) { fermer(); out.push(`<h3>${echap(l.slice(4))}</h3>`); }
+    else if (!l.trim()) fermer(); else para.push(l.trim());
+  }
+  fermer(); return out.join("");
+}
+function handlePage(ev) {
+  if (ev.type === "etape") { $("pjournal").textContent += ev.text + "\n"; $("pjournal").scrollTop = $("pjournal").scrollHeight; $("pstatus").textContent = ev.text.split("\n").pop().slice(0, 160); }
+  else if (ev.type === "done") {
+    markdown = ev.markdown; $("page").classList.remove("vide"); $("page").innerHTML = rendre(markdown); $("copier").disabled = false;
+    const familles = {};                                          // the writer's defects, counted by family ("faute de grammaire (LanguageTool) : …" -> its beginning)
+    if (ev.defauts) for (const [k, v] of Object.entries(ev.defauts)) { const f = k.split(" : ")[0]; familles[f] = (familles[f] || 0) + v; }
+    const defauts = Object.entries(familles).map(([k, v]) => `${k} ×${v}`).join(", ");
+    $("pstatus").textContent = `page écrite en ${ev.wall_s} s` + (ev.n_mots ? ` · ${ev.n_mots} mots` : "") + (ev.sections ? ` · ${ev.sections.length} sections` : "") + (defauts ? ` · défauts vus dans toutes les propositions : ${defauts}` : "");
+  } else if (ev.type === "error") $("pstatus").textContent = ev.message;
+}
+async function ecrirePage() {
+  const keyword = $("keyword").value.trim();
+  if (!keyword || pcontroller) return;
+  pcontroller = new AbortController();
+  $("ecrire").disabled = true; $("copier").disabled = true; $("dot").classList.add("busy");
+  $("page").innerHTML = "La page s'écrit…"; $("page").classList.add("vide"); $("pjournal").textContent = ""; $("pstatus").textContent = "la page s'écrit… (environ une minute)";
+  try {
+    const response = await fetch("page", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ keyword, variantes: parseInt($("variantes").value) }), signal: pcontroller.signal });
+    if (!response.ok) throw new Error((await response.json()).error?.message || response.statusText);
+    const reader = response.body.getReader(), decoder = new TextDecoder(); let buffer = "";
+    for (;;) {
+      const { value, done } = await reader.read(); if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let i; while ((i = buffer.indexOf("\n\n")) >= 0) { const raw = buffer.slice(0, i); buffer = buffer.slice(i + 2); if (raw.startsWith("data: ")) handlePage(JSON.parse(raw.slice(6))); }
+    }
+  } catch (e) { $("pstatus").textContent = e.name === "AbortError" ? "arrêté" : e.message; if (!markdown) $("page").textContent = "La page n'a pas pu être écrite."; }
+  finally { $("ecrire").disabled = false; $("dot").classList.remove("busy"); pcontroller = null; }
+}
+
+document.querySelectorAll(".tab").forEach((b) => b.onclick = () => onglet(b.dataset.tab));
 $("go").onclick = generate;
 $("stop").onclick = () => controller && controller.abort();
 $("clear").onclick = () => { $("outputs").innerHTML = ""; cards = []; $("status").textContent = ""; };
 $("prompt").addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); generate(); } });
+$("ecrire").onclick = ecrirePage;
+$("keyword").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); ecrirePage(); } });
+$("copier").onclick = () => { navigator.clipboard.writeText(markdown); $("copier").textContent = "Copié"; setTimeout(() => $("copier").textContent = "Copier", 1200); };
 health(); presets(); setInterval(health, 10000);
 </script>
 </body>
