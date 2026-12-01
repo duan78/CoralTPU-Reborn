@@ -330,3 +330,12 @@ The loss says +0.024; what the page writes says more: about half of the day's ga
 | 8 million, half of them float | 1.0044 | 1.0738 | 1.0406 | 1.0630 |
 
 A checkpoint fine-tuned for one path goes with that path (on the stick, the first of them: 1.049 with one program a layer, 1.188 with three). So `qat.py --paths layers` leaves an empty `<stem>.layers` file next to its checkpoint, and every `TinyLM` (the page, the api, the tools) takes that path by default; `--three-programs` on the servers refuses it. One program a layer with the first fine-tune: +31 % over 16 rows, texts cut 18.8 % against 21.6 % for three programs, repeats 1.50 per 100 words as before; the page keeps three programs until its long-run endurance is measured.
+
+**Measured since (1 December).** Endurance: 30 minutes of continuous pages through the server in that mode, 383 requests, 373 222 tokens, no error, the same speed at the end as at the start (-2 %). Retention on a larger sample, 150 subjects seen in training, three forms, two variants each (900 texts a model): overlap with the teacher's text above chance, introductions / sections / answers; then repeats per 100 words and texts cut at 160 tokens:
+
+| | Three programs: the model of the evening | Three programs: 80 million tokens more, last checkpoint | Three programs: 80 million more, average of the last eight | One program a layer: the evening's model, fine-tuned | One program a layer: 80 million more, fine-tuned |
+|---|---|---|---|---|---|
+| 150 subjects | +3.3 / +3.3 / +8.6 | +3.9 / +3.7 / +8.7 | +3.0 / +2.9 / +8.7 | (44 subjects: +3.9 / +2.9 / +10.1) | +3.4 / +2.0 / +8.6 |
+| repeats / cut | 1.57 / 23.0 % | 1.61 / 25.9 % | 1.49 / 24.3 % | (1.50 / 18.8 %) | 1.48 / 23.2 % |
+
+Four candidates within a point of each other, where the chance level itself moves by a point between two measures: 80 million tokens more (54 000 distilled pages) brought nothing measurable on the stick, and the one-program path, once the model is fine-tuned for it, costs nothing in what the page writes. Its cost is 0.010 nats on the validation passages (+1 % perplexity) for +16 to +31 % over 16 rows and +32 to +49 % over 4. So the private model delivered since then is the evening's, fine-tuned for that path, with its `<stem>.layers` file: the page, the api and the tools take the path by default, and the single-prompt chat keeps the previous checkpoint, which is better there (1.040 against 1.110).
