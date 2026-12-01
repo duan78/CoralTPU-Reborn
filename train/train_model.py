@@ -1,7 +1,9 @@
 # train a TinyStories-15M-shaped language model (288 dimensions, 6 layers: the shape the Coral runs whole on its chip) on a
-# token corpus, on a CPU, and export it in llama2.c's format for the stick (llm_reborn.TinyLM reads it as it is).
+# token corpus, on a CPU or on a CUDA GPU (the same recipe on both: a 15M model is a small load for a GPU), and export it in
+# llama2.c's format for the stick (llm_reborn.TinyLM reads it as it is).
 #   python train\train_model.py --data <a folder with train.bin and val.bin> --out <a run folder> --init stories15M.pt --tokens 150e6
 #   python train\train_model.py --data ... --out ... --resume            continues the run in the out folder
+#   python train\train_model.py ... --device cuda                       on the GPU (the default when there is one)
 # The corpus files come from train\build_tokens.py (or your own code): a header of three uint32 (magic 0xC0A1, vocabulary
 # size, number of tokens), then uint16 tokens; every document starts with BOS (1) and the sequences are cut at random offsets.
 # --init takes llama2.c's .pt checkpoint (a dict with its model state) or one of its legacy .bin files: TinyStories-15M
@@ -25,6 +27,7 @@ class Rotary:
     self.cis = torch.polar(torch.ones(seq_len, head_dim // 2), torch.outer(torch.arange(seq_len).float(), freqs))   # complex64
   def __call__(self, x:torch.Tensor) -> torch.Tensor:                 # x [B, H, T, head_dim]
     T = x.shape[2]
+    if self.cis.device != x.device: self.cis = self.cis.to(x.device)   # the layers share this object: the table follows the model once
     xc = torch.view_as_complex(x.float().reshape(*x.shape[:-1], -1, 2))
     return torch.view_as_real(xc * self.cis[:T].view(1, 1, T, -1)).flatten(3).type_as(x)
 
@@ -84,11 +87,11 @@ class Model(nn.Module):
   @torch.no_grad()
   def generate(self, prompt:list[int], max_new_tokens:int, temperature:float=0.0, seed:int=0, stop:set[int]=frozenset({BOS})) -> list[int]:
     was_training = self.training; self.eval()
-    out = list(prompt)
+    out = list(prompt); device = next(self.parameters()).device
     for _ in range(max_new_tokens):
-      logits = self(torch.tensor([out[-self.seq_len:]], dtype=torch.long))[0, -1].float()
+      logits = self(torch.tensor([out[-self.seq_len:]], dtype=torch.long, device=device))[0, -1].float()
       if temperature > 0:
-        g = -torch.log(-torch.log(torch.rand(logits.shape, generator=torch.Generator().manual_seed(seed + 1000 * len(out)))))
+        g = -torch.log(-torch.log(torch.rand(logits.shape, generator=torch.Generator().manual_seed(seed + 1000 * len(out))).to(device)))
         nxt = int((logits / temperature + g).argmax())
       else: nxt = int(logits.argmax())
       if nxt in stop: break
@@ -133,7 +136,7 @@ def ecrire_bin(chemin:pathlib.Path, model:Model):
     f.write(struct.pack("7i", c["dim"], c["hidden_dim"], c["n_layers"], c["n_heads"], c["n_kv_heads"], c["vocab_size"], c["max_context"]))
     for nom, forme in plan_llama2c(c["dim"], c["hidden_dim"], c["n_layers"], c["n_kv_heads"], c["n_heads"], c["vocab_size"], c["max_context"]):
       t = torch.stack([etat[nom.replace("layers.*.", f"layers.{l}.")] for l in range(L)]) if nom and "layers.*." in nom else etat[nom] if nom else next(tables)
-      f.write(t.detach().float().reshape(-1).numpy().tobytes())                # the two nameless entries: the RoPE tables
+      f.write(t.detach().float().reshape(-1).cpu().numpy().tobytes())         # the two nameless entries: the RoPE tables
 
 def lire_jetons(chemin:pathlib.Path) -> tuple[np.ndarray, int]:
   raw = chemin.read_bytes()
@@ -153,13 +156,21 @@ def ecrire_calib(chemin:pathlib.Path, jetons:np.ndarray, tok, n:int=6, seed:int=
   chemin.write_text("\n\n".join(passages) + "\n", encoding="utf-8")
   return passages
 
+def bf16_natif(dev:torch.device) -> bool:
+  """whether the CUDA device runs bfloat16 matmuls on its tensor cores. torch.cuda.is_bf16_supported() says yes on a T4 too, where
+  they are only emulated: five times slower than float16 there (measured on 1 December 2026: 16,600 tokens/s under bfloat16)"""
+  try: return bool(torch.cuda.is_bf16_supported(including_emulation=False))
+  except TypeError: return torch.cuda.get_device_capability(dev)[0] >= 8
+
 if __name__ == "__main__":
   ap = argparse.ArgumentParser(description="train a TinyStories-15M-shaped model on a token corpus, for the Coral")
   ap.add_argument("--data", required=True, type=pathlib.Path, help="a folder with train.bin and val.bin")
   ap.add_argument("--out", required=True, type=pathlib.Path)
   ap.add_argument("--init", type=pathlib.Path, default=None, help="llama2.c's .pt or legacy .bin to start from")
   ap.add_argument("--resume", action="store_true", help="continue the run found in --out")
+  ap.add_argument("--device", default="auto", help="auto (a CUDA GPU if there is one, else the processor), cpu or cuda")
   ap.add_argument("--tokens", type=float, default=150e6, help="tokens to train on in all (150e6: about six hours on a 16-core CPU)")
+  ap.add_argument("--max-steps", type=int, default=0, help="optimizer steps to stop at (0: until the tokens are done); the learning rate still follows --tokens")
   ap.add_argument("--dim", type=int, default=288); ap.add_argument("--hidden", type=int, default=768)
   ap.add_argument("--layers", type=int, default=6); ap.add_argument("--heads", type=int, default=6)
   ap.add_argument("--seq", type=int, default=256, help="the context: 256 is what the chip path of the Coral runs")
@@ -168,7 +179,7 @@ if __name__ == "__main__":
   ap.add_argument("--lr", type=float, default=4e-4); ap.add_argument("--min-lr", type=float, default=4e-5)
   ap.add_argument("--warmup", type=int, default=150, help="optimizer steps")
   ap.add_argument("--wd", type=float, default=0.1); ap.add_argument("--seed", type=int, default=0)
-  ap.add_argument("--threads", type=int, default=32); ap.add_argument("--bf16", type=int, default=1, help="mixed precision: 1.7 times faster on a CPU that has it")
+  ap.add_argument("--threads", type=int, default=32); ap.add_argument("--bf16", type=int, default=1, help="mixed precision: bfloat16 on a processor that has it and on a GPU that has it (float16 with a gradient scaler on the others); 1.7 times faster on a CPU that has it")
   ap.add_argument("--save-every", type=int, default=250); ap.add_argument("--val-every", type=int, default=50)
   ap.add_argument("--garde-derniers", type=int, default=0, metavar="N", help="keep the last N checkpoints as dernier_<step>.bin, to average them (train\\average_models.py)")
   ap.add_argument("--val-seqs", type=int, default=64)
@@ -176,6 +187,11 @@ if __name__ == "__main__":
   ap.add_argument("--tokenizer", type=pathlib.Path, default=None, help="tokenizer.json, for the samples and the calibration passages")
   ap.add_argument("--calib", type=int, default=6, help="passages of the training tokens written next to model.bin for the stick's calibration (0: none)")
   a = ap.parse_args()
+  if a.device == "auto": a.device = "cuda" if torch.cuda.is_available() else "cpu"
+  dev = torch.device(a.device)
+  if dev.type not in ("cpu", "cuda"): raise ValueError(f"--device {a.device}: cpu or cuda")
+  type_dev = dev.type
+  dt = torch.bfloat16 if type_dev == "cpu" or bf16_natif(dev) else torch.float16     # T4 and older: bfloat16 is only emulated there
   torch.set_num_threads(a.threads); torch.manual_seed(a.seed); rng = np.random.default_rng(a.seed)
   a.out.mkdir(parents=True, exist_ok=True)
   train, vocab = lire_jetons(a.data / "train.bin")
@@ -189,6 +205,7 @@ if __name__ == "__main__":
     manquantes, _ = model.load_state_dict(etat, strict=False)
     if [k for k in manquantes if k != "head.weight"]: raise ValueError(f"{a.init.name}: missing {manquantes}")
     depart = f"the weights of {a.init.name} ({len(etat)} tensors)"
+  model.to(dev)
   # the embedding, the attention and the feed-forward weights decay; the norms do not
   matrices = [p for n, p in model.named_parameters() if p.dim() == 2]
   autres = [p for p in model.parameters() if p.dim() != 2]
@@ -201,15 +218,18 @@ if __name__ == "__main__":
     model.load_state_dict(ck["model"]); opt.load_state_dict(ck["optimizer"]); pas, faits, total = ck["step"], ck["tokens"], max(total, ck["total"])
     rng.bit_generator.state = ck["rng"]
     depart = f"resumed at step {pas}"
+  fin = min(total, a.max_steps) if a.max_steps > 0 else total
   val_pos = np.linspace(0, max(0, len(val) - a.seq - 1), a.val_seqs).astype(np.int64)
   def lot(positions) -> torch.Tensor:
-    return torch.from_numpy(np.stack([train[p:p + a.seq + 1] for p in positions]).astype(np.int64))
+    return torch.from_numpy(np.stack([train[p:p + a.seq + 1] for p in positions]).astype(np.int64)).to(dev)
+  def autocast(): return torch.autocast(type_dev, dtype=dt, enabled=bool(a.bf16))
+  echelle = torch.amp.GradScaler(type_dev, enabled=bool(a.bf16) and dt == torch.float16)   # a pass-through when disabled
   def validation() -> float:
     """the loss on val_seqs fixed sequences of the validation tokens"""
     model.eval()
-    with torch.no_grad(), torch.autocast("cpu", dtype=torch.bfloat16, enabled=bool(a.bf16)):
+    with torch.no_grad(), autocast():
       lots = [np.stack([val[p:p + a.seq + 1] for p in val_pos[i:i + 16]]).astype(np.int64) for i in range(0, len(val_pos), 16)]
-      s = sum(float(model.loss(torch.from_numpy(x))) for x in lots)
+      s = sum(float(model.loss(torch.from_numpy(x).to(dev))) for x in lots)
     model.train()
     return s / len(lots)
   tok = None
@@ -241,32 +261,38 @@ if __name__ == "__main__":
     r = min(1.0, (pas - a.warmup) / max(1, total - a.warmup))
     return a.min_lr + 0.5 * (a.lr - a.min_lr) * (1 + math.cos(math.pi * r))
   print(f"model {a.dim}/{a.hidden}/{a.layers} layers, {sum(p.numel() for p in model.parameters()) / 1e6:.1f} M parameters; {depart}", flush=True)
+  ou = "the processor" if type_dev == "cpu" else torch.cuda.get_device_name(dev)
+  print(f"on {ou}" + (f", mixed precision {str(dt).removeprefix('torch.')}" if a.bf16 else ", float32") + (f"; stopped at step {fin}" if fin < total else ""), flush=True)
   print(f"corpus: {len(train) / 1e6:.1f} M training tokens, {len(val) / 1e3:.0f} k validation tokens; {par_pas} tokens a step, "
         f"{total} steps = {total * par_pas / 1e6:.0f} M tokens", flush=True)
   pertes, deb, t10 = [], time.perf_counter(), time.perf_counter()
   model.train()
+  v0 = validation()                                                  # a fixed point of this run: the starting weights on the validation sequences
+  print(f"validation loss before the first step: {v0:.4f}", flush=True); journal.write(f"validation loss before the first step: {v0:.4f}\n")
+  (a.out / "val.tsv").open("a", encoding="utf-8").write(f"0\t0\t{v0:.4f}\n")
   for g in opt.param_groups: g["lr"] = lr_now()
-  while pas < total:
+  while pas < fin:
     st = time.perf_counter()
     for i in range(a.accum):
       x = lot(rng.integers(0, max(1, len(train) - a.seq - 1), a.micro))
-      with torch.autocast("cpu", dtype=torch.bfloat16, enabled=bool(a.bf16)):
+      with autocast():
         perte = model.loss(x) / a.accum
-      perte.backward()
+      echelle.scale(perte).backward()
       pertes.append(float(perte.detach()) * a.accum)
+    echelle.unscale_(opt)
     torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
-    opt.step(); opt.zero_grad(set_to_none=True)
+    echelle.step(opt); opt.zero_grad(set_to_none=True); echelle.update()
     pas += 1; faits += par_pas
     for g in opt.param_groups: g["lr"] = lr_now()
-    if pas % 10 == 0 or pas == total:
-      v = validation() if pas % a.val_every == 0 or pas == total else None
+    if pas % 10 == 0 or pas == fin:
+      v = validation() if pas % a.val_every == 0 or pas == fin else None
       debit = 10 * par_pas / max(1e-9, time.perf_counter() - t10); t10 = time.perf_counter()     # over the last 10 steps
-      reste = (total - pas) * par_pas / debit
-      ligne = (f"step {pas:6d}/{total}  {faits / 1e6:7.1f} M tokens  loss {np.mean(pertes[-10:]):.3f}"
+      reste = (fin - pas) * par_pas / debit
+      ligne = (f"step {pas:6d}/{fin}  {faits / 1e6:7.1f} M tokens  loss {np.mean(pertes[-10:]):.3f}"
                + (f"  val {v:.3f}" if v is not None else "") + f"  lr {lr_now():.2e}  {debit:5.0f} tok/s  "
                f"{(time.perf_counter() - deb) / 60:5.1f} min  reste {reste / 3600:4.1f} h")
       print(ligne, flush=True); journal.write(ligne + "\n"); journal.flush()
       if v is not None: (a.out / "val.tsv").open("a", encoding="utf-8").write(f"{pas}\t{faits}\t{v:.4f}\n")
-    if pas % a.save_every == 0 or pas == total: sauver()
+    if pas % a.save_every == 0 or pas == fin: sauver()
   journal.close()
-  print("done", flush=True)
+  print("done" if fin == total else f"stopped at step {pas} of {total}", flush=True)

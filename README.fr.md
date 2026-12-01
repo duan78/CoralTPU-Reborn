@@ -24,7 +24,7 @@ La clé Coral USB Accelerator (2019) est un Edge TPU sur une clé USB. Sa pile o
 - un **outil de démarrage** qui envoie le firmware, le relit et redémarre le port ;
 - **la vision, de bout en bout** : détection d'objets et classification d'images avec les modèles compilés de Google ;
 - **le langage** : `TinyLM`, un point de contrôle llama2.c sur la clé (de 260K à 42M de paramètres), un chat dans le terminal, un serveur au format OpenAI ;
-- **l'entraînement sans GPU** : adapter TinyStories-15M à un corpus qui vous appartient, sur un processeur, et l'exporter pour la clé ;
+- **l'entraînement, avec ou sans GPU** : adapter TinyStories-15M à un corpus qui vous appartient, sur un processeur (dix fois plus vite sur une carte CUDA), et l'exporter pour la clé ;
 - **des mesures** : chaque nombre de ce document a été chronométré, comparé à la pile de Google, et écrit.
 
 ## Démarrage rapide
@@ -142,7 +142,7 @@ Pas de GPU nécessaire. Découper un corpus de texte en jetons, adapter TinyStor
 .venv\Scripts\python train\train_model.py --data donnees --out mon-modele --init tinycoral\models\stories15M.bin --tokens 100e6 --prompts sujets.txt --tokenizer tinycoral\models\llama2-tokenizer.json
 ```
 
-Environ 6 000 jetons par seconde sur un processeur de 16 cœurs, en précision mixte : 100 millions de jetons font quatre heures et demie. La recette entière, et à quoi s'attendre : [docs\llm.fr.md](docs/llm.fr.md#entraîner-votre-propre-modèle).
+Environ 6 000 jetons par seconde sur un processeur de 16 cœurs, en précision mixte : 100 millions de jetons font quatre heures et demie ; sur une carte CUDA (`--device cuda`), la même recette va dix fois plus vite (60 000 sur une T4). La recette entière, et à quoi s'attendre : [docs\llm.fr.md](docs/llm.fr.md#entraîner-votre-propre-modèle).
 
 ## Ce que contient le dépôt
 
@@ -156,8 +156,8 @@ Environ 6 000 jetons par seconde sur un processeur de 16 cœurs, en précision m
 | `llm_reborn.py`, `get_models.py` | `TinyLM` : un point de contrôle llama2.c sur la clé, seul ou par lots ; rapporter TinyStories et son vocabulaire |
 | `examples\chat.py`, `examples\llm_server.py`, `examples\web.py` | écrire une histoire avec le modèle ; l'API au format OpenAI ; une page pour l'essayer dans un navigateur. Tous trois acceptent un guide de décodage avec `--guide` |
 | `examples\guide_basic.py` | un guide de décodage (docs\llm.fr.md) : ce que chaque jeton candidat a contre lui. Celui-ci interdit un mot après lui-même et une phrase déjà écrite |
-| `train\build_tokens.py`, `train\train_model.py`, `train\average_models.py`, `train\check_model.py` | entraîner, sans GPU, un modèle de la forme du 15M sur votre propre corpus de texte, faire la moyenne de ses derniers points de contrôle, l'exporter pour la clé, et vérifier tout cela sans la clé |
-| `train\quant_twin.py`, `train\qat.py` | l'arithmétique 8 bits de la clé sous forme d'un modèle en flottant : ce qu'elle coûte, opération par opération ; ajuster un point de contrôle dessous |
+| `train\build_tokens.py`, `train\train_model.py`, `train\average_models.py`, `train\check_model.py` | entraîner, sur un processeur ou sur une carte CUDA, un modèle de la forme du 15M sur votre propre corpus de texte, faire la moyenne de ses derniers points de contrôle, l'exporter pour la clé, et vérifier tout cela sans la clé |
+| `train\quant_twin.py`, `train\qat.py` | l'arithmétique 8 bits de la clé sous forme d'un modèle en flottant : ce qu'elle coûte, opération par opération ; ajuster un point de contrôle dessous, sur un processeur ou sur une carte |
 | `tools\` | deux tâches planifiées qui démarrent la clé toutes seules, à l'ouverture de session et au branchement (`install_boot_task.cmd`) |
 | `docs\` | le modèle de langage et les résultats détaillés, en anglais et en français |
 | `patches\tinycoral-windows.patch` | le portage Windows de tinycoral (6 fichiers, +295 / −15), applicable tel quel sur un clone neuf de la version 6079494 |

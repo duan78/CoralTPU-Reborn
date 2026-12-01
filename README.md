@@ -24,7 +24,7 @@ The Coral USB Accelerator (2019) is an Edge TPU on a USB key. Its official stack
 - a **boot tool** that uploads the firmware, reads it back and restarts the port;
 - **vision, end to end**: object detection and image classification with Google's compiled models;
 - **language**: `TinyLM`, a llama2.c checkpoint on the stick (260K to 42M parameters), a terminal chat, an OpenAI-compatible server;
-- **training without a GPU**: adapt TinyStories-15M to a corpus of your own on a CPU, and export it for the stick;
+- **training, with or without a GPU**: adapt TinyStories-15M to a corpus of your own on a CPU (ten times faster on a CUDA GPU), and export it for the stick;
 - **measurements**: every number here was timed, compared with Google's stack, and written down.
 
 ## Quick start
@@ -142,7 +142,7 @@ No GPU needed. Tokenize a text corpus, adapt TinyStories-15M to it (it already k
 .venv\Scripts\python train\train_model.py --data donnees --out mon-modele --init tinycoral\models\stories15M.bin --tokens 100e6 --prompts sujets.txt --tokenizer tinycoral\models\llama2-tokenizer.json
 ```
 
-About 6,000 tokens per second on a 16-core processor in mixed precision: 100 million tokens take four and a half hours. The whole recipe, and what to expect: [docs\llm.md](docs/llm.md#train-your-own-model).
+About 6,000 tokens per second on a 16-core processor in mixed precision: 100 million tokens take four and a half hours; on a CUDA GPU (`--device cuda`) the same recipe runs ten times faster (60,000 on a T4). The whole recipe, and what to expect: [docs\llm.md](docs/llm.md#train-your-own-model).
 
 ## Repository map
 
@@ -156,8 +156,8 @@ About 6,000 tokens per second on a 16-core processor in mixed precision: 100 mil
 | `llm_reborn.py`, `get_models.py` | `TinyLM`: a llama2.c checkpoint on the stick, alone or in batches; fetch TinyStories and its vocabulary |
 | `examples\chat.py`, `examples\llm_server.py`, `examples\web.py` | write a story with the model; the OpenAI-compatible API; a page to try it in a browser. All three take a decoding guide with `--guide` |
 | `examples\guide_basic.py` | a decoding guide (docs\llm.md): what every candidate token has against it. This one forbids a word after itself and a sentence already written |
-| `train\build_tokens.py`, `train\train_model.py`, `train\average_models.py`, `train\check_model.py` | train, without a GPU, a model of the 15M's shape on a corpus of your own, average its last checkpoints, export it for the stick, check all that without the stick |
-| `train\quant_twin.py`, `train\qat.py` | the stick's 8-bit arithmetic as a float model: what it costs, operation by operation; fine-tune a checkpoint under it |
+| `train\build_tokens.py`, `train\train_model.py`, `train\average_models.py`, `train\check_model.py` | train, on a processor or on a CUDA GPU, a model of the 15M's shape on a corpus of your own, average its last checkpoints, export it for the stick, check all that without the stick |
+| `train\quant_twin.py`, `train\qat.py` | the stick's 8-bit arithmetic as a float model: what it costs, operation by operation; fine-tune a checkpoint under it, on a processor or on a card |
 | `tools\` | two scheduled tasks that boot the stick by themselves, at sign-in and when it is plugged (`install_boot_task.cmd`) |
 | `docs\` | the language model and the detailed results, in English and in French |
 | `patches\tinycoral-windows.patch` | the Windows port of tinycoral (6 files, +295 / −15), applied as it is on a fresh clone of version 6079494 |
