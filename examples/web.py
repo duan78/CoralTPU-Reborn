@@ -191,7 +191,8 @@ class Handler(BaseHTTPRequestHandler):
     try:
       body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
       messages = [dict(role=str(m.get("role", "user")), content=str(m.get("content", ""))) for m in body.pop("messages", []) if isinstance(m, dict) and str(m.get("content", "")).strip()]
-      if not messages or messages[-1]["role"] == "assistant": return self.send(400, dict(error=dict(message="the last message must be the user's", type="invalid_request_error")))
+      if not messages: return self.send(400, dict(error=dict(message="no messages", type="invalid_request_error")))
+      if messages[-1]["role"] == "assistant": return self.send(400, dict(error=dict(message="the last message must be the user's", type="invalid_request_error")))
       temperature, top_k = float(body.pop("temperature", 0.0)), int(body.pop("top_k", 0))
       guide = GUIDE if (GUIDE is not None and body.pop("guide", True)) else None     # a loaded guide is used unless the page says no
       stop = [str(x) for x in body.pop("stop", []) if x] or [str(x) for x in getattr(CHAT, "STOP", []) if x]

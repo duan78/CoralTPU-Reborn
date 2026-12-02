@@ -131,7 +131,7 @@ if __name__ == "__main__":
             f"{len(ev)} events, {str(fin.get('markdown', ''))[:70]!r}")
     # --- the chat tab (the default form: the messages' contents)
     (code, _, raw) = call(port, "/chat", dict(messages=[]))
-    check("a chat without messages is refused with 400", code == 400, raw[:80].decode("utf-8", "replace"))
+    check("a chat without messages is refused with 400", code == 400, "no messages" in raw.decode("utf-8", "replace"))
     ev = events(port, "/chat", dict(messages=[dict(role="user", content=debut)], max_tokens=10, temperature=0))
     fin = page_done(ev)
     check("the chat streams an answer, then says done", fin is not None and isinstance(fin.get("answer"), str) and fin.get("answer") == rows_of(ev).get(0, "") and fin.get("stop_reason") in ("stop", "end", "length"),
