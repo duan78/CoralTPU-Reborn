@@ -15,12 +15,12 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 import train.train_model as tm
 import llm_reborn as lr
 
-@functools.lru_cache(maxsize=None)
 def quantize_params(lo:float, hi:float) -> tuple[float, int]:
-  """as coral.fused.quantize_params: asymmetric uint8 covering [lo, hi], zero included -> (scale, zero point)"""
+  """as coral.fused.quantize_params: asymmetric uint8 covering [lo, hi], zero included -> (scale, zero point).
+  Not cached: on a training weight the extrema change at every step, so a cache would only grow"""
   lo, hi = min(lo, 0.0), max(hi, 0.0)
   scale = (hi - lo) / 255.0 if hi > lo else 1.0
-  return scale, int(np.clip(round(-lo / scale), 0, 255))
+  return scale, min(255, max(0, round(-lo / scale)))
 
 def faux(x:torch.Tensor, q:tuple[float, int]) -> torch.Tensor:
   """x on the uint8 grid of (scale, zero point); the gradient goes straight through"""
@@ -96,9 +96,9 @@ class Twin(nn.Module):
 
   @staticmethod
   @functools.lru_cache(maxsize=8)
-  def masque(T:int, a:int, b:int) -> torch.Tensor:
-    """what a query of positions a..b may not see"""
-    return torch.arange(T)[None, :] > (a + torch.arange(b - a))[:, None]
+  def masque(T:int, a:int, b:int, largeur:int|None=None) -> torch.Tensor:
+    """what a query of positions a..b may not see, over `largeur` keys (T by default)"""
+    return torch.arange(largeur or T)[None, :] > (a + torch.arange(b - a))[:, None]
 
   def forward(self, tokens:torch.Tensor) -> torch.Tensor:
     m, B, T = self.m, *tokens.shape
@@ -121,14 +121,15 @@ class Twin(nn.Module):
                               self.q(self.q(b * cos, l, produits) + self.q(a * sin, l, produits), l, sortie)], -1).flatten(-2)
         q, k = rope(qf, "qc", "q"), rope(kf, "kc", "k")
         qh, kh, vh = (t.transpose(1, 2) for t in (q, k, v))                       # [B, H, T, hd]
-        s, att = torch.empty(B, H, T, T), torch.empty(B, H, T, hd)
+        att_blks = []
         for i in range(0, T, self.bloc):
           j = min(T, i + self.bloc)
-          prod = qh[:, :, i:j, None, :] * kh[:, :, None, :, :]                   # [B, H, b, T, hd]: MUL, each product on its grid
-          s[:, :, i:j] = self.q(self.q(prod, l, "qk").sum(-1), l, "s")              # SUM over the channels, requantized
-          p = (s[:, :, i:j] * hd ** -0.5).masked_fill(self.masque(T, i, j).to(x.device), float("-inf")).softmax(-1)
-          prod = self.q(p, l, "p")[:, :, :, :, None] * vh[:, :, None, :, :]       # the softmax on the chip: uint8 in [0, 255 / 256]
-          att[:, :, i:j] = self.q(self.q(prod, l, "pv").sum(-2), l, "att")         # SUM over the positions, requantized
+          prod = qh[:, :, i:j, None, :] * kh[:, :, None, :j, :]                # [B, H, b, j, hd]: MUL, each product on its grid; keys >= j are masked anyway
+          s_blk = self.q(self.q(prod, l, "qk").sum(-1), l, "s")                # SUM over the channels, requantized
+          p = (s_blk * hd ** -0.5).masked_fill(self.masque(T, i, j, j).to(x.device), float("-inf")).softmax(-1)
+          prod = self.q(p, l, "p")[:, :, :, :, None] * vh[:, :, None, :j, :]   # the softmax on the chip: uint8 in [0, 255 / 256]
+          att_blks.append(self.q(self.q(prod, l, "pv").sum(-2), l, "att"))     # SUM over the positions, requantized
+        att = torch.cat(att_blks, 2)
         o = self.q(att.transpose(1, 2).reshape(B, T, D) @ self.w(A.wo.weight.float()).T, l, "o")
         mid = self.q(o + xin, l, "mid", "resid")
         hn = self.q(self.norm(mid), l, "hn")

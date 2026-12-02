@@ -12,10 +12,11 @@ py -3.12 -m venv .venv || exit /b 1
 :tinycoral
 call ".venv\Scripts\activate.bat"
 if exist "tinycoral\.git" goto tinygrad
-echo [2/7] clonage de tinycoral, puis application du portage Windows
-git clone https://github.com/FrederikRogalski/tinycoral tinycoral || exit /b 1
+echo [2/7] clonage de tinycoral au commit exact, puis application du portage Windows
+git -c core.autocrlf=false clone https://github.com/FrederikRogalski/tinycoral tinycoral || exit /b 1
+git -C tinycoral -c core.autocrlf=false checkout -q 60794943cca3ddc63a4438cfff91b520b12bcfef || exit /b 1
 if exist "tinycoral\coral\usbwin.py" goto patch_deja_la
-git -C tinycoral apply --whitespace=nowarn "..\patches\tinycoral-windows.patch" || goto patch_refuse
+git -C tinycoral -c core.autocrlf=false apply --whitespace=nowarn "..\patches\tinycoral-windows.patch" || goto patch_refuse
 :patch_deja_la
 
 :tinygrad
@@ -34,7 +35,8 @@ git clone -q --depth 1 https://github.com/google-coral/edgetpu tinycoral\ref\edg
 
 :packages
 echo [5/7] installation des paquets Python
-python -m pip install -q -e tinycoral\tinygrad-src -e "tinycoral[tools]" pillow ai-edge-litert || exit /b 1
+python -m pip install -q -e tinycoral\tinygrad-src -e "tinycoral[tools]" pillow ai-edge-litert tokenizers || exit /b 1
+python -m pip install -q torch --index-url https://download.pytorch.org/whl/cpu || python -m pip install -q torch || exit /b 1
 
 echo [6/7] greffon CORAL dans tinygrad
 pushd tinycoral

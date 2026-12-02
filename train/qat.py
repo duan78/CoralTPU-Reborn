@@ -54,6 +54,9 @@ if __name__ == "__main__":
   torch.set_num_threads(a.threads); torch.manual_seed(a.seed); rng = np.random.default_rng(a.seed)
   for s in (sys.stdout, sys.stderr): s.reconfigure(encoding="utf-8", errors="replace")
   a.out.mkdir(parents=True, exist_ok=True)
+  for voisin in ("tokens.txt", "calib.txt"):                     # what the checkpoint may write, and what it is calibrated with: keep them next to model.bin
+    src, dst = a.init.with_name(a.init.stem + "." + voisin), a.out / f"model.{voisin}"
+    if src.is_file() and not dst.exists(): shutil.copyfile(src, dst)
   train, _ = tm.lire_jetons(a.data / "train.bin"); val, _ = tm.lire_jetons(a.val or a.data / "val.bin")
   model = qt.charger(a.init); model.to(dev)
   chemins = [c.strip() for c in a.paths.split(",") if c.strip()]
@@ -105,9 +108,12 @@ if __name__ == "__main__":
     return {k: v / len(lots_val) for k, v in out.items()}
   def sauver():
     tm.ecrire_bin(a.out / "model.bin", model)
-    garder = a.out / f"dernier_{pas:05d}.bin"
-    shutil.copyfile(a.out / "model.bin", garder)
-    for ancien in sorted(a.out.glob("dernier_*.bin"))[:-a.garde_derniers]: ancien.unlink()
+    if a.garde_derniers > 0:
+      garder = a.out / f"dernier_{pas:05d}.bin"
+      shutil.copyfile(a.out / "model.bin", garder)
+      for ancien in sorted(a.out.glob("dernier_*.bin"))[:-a.garde_derniers]: ancien.unlink()
+    else:
+      for ancien in a.out.glob("dernier_*.bin"): ancien.unlink()
   def lr_now() -> float:
     if pas < a.warmup: return a.lr * (pas + 1) / a.warmup
     r = min(1.0, (pas - a.warmup) / max(1, total - a.warmup))

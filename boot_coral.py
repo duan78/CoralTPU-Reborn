@@ -8,10 +8,33 @@
 #   .venv\Scripts\python boot_coral.py                      upload, try the port cycle
 #   .venv\Scripts\python boot_coral.py --elevated           upload, and the UAC prompt if the cycle is refused
 #   .venv\Scripts\python boot_coral.py --cycle --elevated   no upload (the firmware is in place), the UAC prompt
-import ctypes, sys, time, uuid
+import contextlib, ctypes, os, sys, tempfile, time, uuid
 from ctypes import wintypes as wt
 from coral import usbwin as W
 from coral.dfu import DFU_VID, DFU_PID, APP_VID, APP_PID, FW_PATH, parse_dfu_config
+
+@contextlib.contextmanager
+def boot_lock(timeout:float=120.0):
+  """cross-process mutex shared with any other Coral DFU flasher on this PC (coral_boot.lock): prevents racing on DFU/port reset"""
+  if os.name != "nt": yield; return
+  import msvcrt
+  path = os.path.join(tempfile.gettempdir(), "coral_boot.lock")
+  f = open(path, "a+")
+  st, locked = time.perf_counter(), False
+  try:
+    while True:
+      try:
+        f.seek(1 << 30); msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1); locked = True; break
+      except OSError:
+        if time.perf_counter() - st > timeout: raise TimeoutError(f"another Coral boot holds {path}") from None
+        time.sleep(0.5)
+    yield
+  finally:
+    if locked:
+      try: f.seek(1 << 30); msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+      except OSError: pass
+    try: f.close()
+    except OSError: pass
 
 DFU_DETACH, DFU_DNLOAD, DFU_UPLOAD, DFU_GETSTATUS, DFU_CLRSTATUS, DFU_GETSTATE, DFU_ABORT = range(7)
 STATES = {0: "appIDLE", 1: "appDETACH", 2: "dfuIDLE", 3: "dfuDNLOAD_SYNC", 4: "dfuDNBUSY", 5: "dfuDNLOAD_IDLE", 6: "dfuMANIFEST_SYNC",
@@ -93,47 +116,50 @@ def restart_elevated(instance:str) -> int:
   return 0
 
 if __name__ == "__main__":
-  if W.find(APP_VID, APP_PID):
-    print("the stick already runs its firmware (application mode)"); sys.exit(0)
-  found = W.instances(DFU_VID, DFU_PID)
-  if not found: print("no Coral in bootloader mode: plug it in"); sys.exit(1)
-  instance = found[0]
-  if "--cycle" in sys.argv[1:]:
-    print(f"firmware left as it is in {instance}"); what = ""
-  else:
-    dev = W.USBDevice(DFU_VID, DFU_PID)
-    iface, xfer = parse_dfu_config(dev.ctrl_in(0x80, 6, 0x0200, 0, 512))
-    dev.claim(iface)
-    code, state = status(dev, iface)
-    print(f"bootloader state: {STATES.get(state, state)} (status {code})")
-    fw = FW_PATH.read_bytes()
-    for attempt in range(1, 4):
-      # a bootloader just plugged in stalled a block on the first attempt once (2026-11-28): back to idle and again worked
-      try:
-        to_idle(dev, iface)
-        t = upload(dev, iface, xfer, fw)
-        same = readback(dev, iface, xfer, fw)
-        break
-      except (RuntimeError, AssertionError) as e:
-        print(f"upload, attempt {attempt}: {e}")
-        if attempt == 3: dev.close(); sys.exit(1)
-        time.sleep(0.2)
-    code, state = status(dev, iface)
-    dev.close()
-    print(f"firmware: {len(fw)} bytes in {len(range(0, len(fw), xfer)) + 1} blocks of {xfer} in {t:.2f}s, readback "
-          f"{'identical' if same else 'DIFFERENT'}, bootloader now {STATES.get(state, state)}")
-    if not same: sys.exit(1)
-  what = cycle_port(instance)
-  if what:
-    print(f"the port cannot be cycled from a normal program on this computer: {what}")
-    if "--elevated" not in sys.argv[1:]:
-      print("run this again with --elevated (a UAC prompt: pnputil /restart-device), or as administrator ..\\runtime\\cycle_coral.bat")
-      sys.exit(2)
-    if restart_elevated(instance) != 0:
-      print("the administrator prompt was refused or closed: the firmware stays in place, run this again with --cycle --elevated")
-      sys.exit(4)
-  print("port restarted: waiting for the firmware to start ...")
-  try: t = W.wait_for(APP_VID, APP_PID, 180.0 if "--elevated" in sys.argv[1:] else 15.0)   # a UAC prompt is answered at its own pace
-  except TimeoutError:
-    print("the stick did not come back in application mode: replug it and run this again"); sys.exit(3)
-  print(f"the Coral runs its firmware: application mode after {t:.2f}s")
+  with boot_lock():
+    if W.find(APP_VID, APP_PID):
+      print("the stick already runs its firmware (application mode)"); sys.exit(0)
+    found = W.instances(DFU_VID, DFU_PID)
+    if not found: print("no Coral in bootloader mode: plug it in"); sys.exit(1)
+    instance = found[0]
+    if "--cycle" in sys.argv[1:]:
+      print(f"firmware left as it is in {instance}"); what = ""
+    else:
+      dev = W.USBDevice(DFU_VID, DFU_PID)
+      iface, xfer = parse_dfu_config(dev.ctrl_in(0x80, 6, 0x0200, 0, 512))
+      dev.claim(iface)
+      code, state = status(dev, iface)
+      print(f"bootloader state: {STATES.get(state, state)} (status {code})")
+      fw = FW_PATH.read_bytes()
+      for attempt in range(1, 4):
+        # a bootloader just plugged in stalled a block on the first attempt once (2026-11-28): back to idle and again worked
+        try:
+          to_idle(dev, iface)
+          t = upload(dev, iface, xfer, fw)
+          same = readback(dev, iface, xfer, fw)
+          break
+        except (RuntimeError, AssertionError) as e:
+          print(f"upload, attempt {attempt}: {e}")
+          if attempt == 3: dev.close(); sys.exit(1)
+          time.sleep(0.2)
+      code, state = status(dev, iface)
+      dev.close()
+      print(f"firmware: {len(fw)} bytes in {len(range(0, len(fw), xfer)) + 1} blocks of {xfer} in {t:.2f}s, readback "
+            f"{'identical' if same else 'DIFFERENT'}, bootloader now {STATES.get(state, state)}")
+      if not same: sys.exit(1)
+    try: what = cycle_port(instance)                      # the hub is not always found: the administrator's way must stay reachable
+    except Exception as e: what = f"the port cannot be cycled from a normal program on this computer: {e}"
+    if what:
+      print(what)
+      if "--elevated" not in sys.argv[1:]:
+        print("run this again with --elevated (a UAC prompt: pnputil /restart-device), or as administrator: "
+              f'pnputil /restart-device "{instance}"')
+        sys.exit(2)
+      if restart_elevated(instance) != 0:
+        print("the administrator prompt was refused or closed: the firmware stays in place, run this again with --cycle --elevated")
+        sys.exit(4)
+    print("port restarted: waiting for the firmware to start ...")
+    try: t = W.wait_for(APP_VID, APP_PID, 180.0 if "--elevated" in sys.argv[1:] else 15.0)   # a UAC prompt is answered at its own pace
+    except TimeoutError:
+      print("the stick did not come back in application mode: replug it and run this again"); sys.exit(3)
+    print(f"the Coral runs its firmware: application mode after {t:.2f}s")

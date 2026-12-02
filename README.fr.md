@@ -160,7 +160,7 @@ Environ 6 000 jetons par seconde sur un processeur de 16 cœurs, en précision m
 | `train\quant_twin.py`, `train\qat.py` | l'arithmétique 8 bits de la clé sous forme d'un modèle en flottant : ce qu'elle coûte, opération par opération ; ajuster un point de contrôle dessous, sur un processeur ou sur une carte |
 | `tools\` | deux tâches planifiées qui démarrent la clé toutes seules, à l'ouverture de session et au branchement (`install_boot_task.cmd`) |
 | `docs\` | le modèle de langage et les résultats détaillés, en anglais et en français |
-| `patches\tinycoral-windows.patch` | le portage Windows de tinycoral (6 fichiers, +295 / −15), applicable tel quel sur un clone neuf de la version 6079494 |
+| `patches\tinycoral-windows.patch` | le portage Windows et le générateur couche-fusionnée de tinycoral (10 fichiers, +1532 / −20), applicable tel quel sur un clone neuf de la version 6079494 |
 | `bench\` | `anatomy.py` (ce qu'un modèle compilé demande à la clé, sans la toucher), `catalog.py` (chronométrer un dossier de modèles), `compare.py`, `endurance.py`, `samesign.py`, `ssd_check.py`, `ssd_reference.py`, `native_py39.py` (l'ancienne pile), `llm_check.py`, `llm_vs_upstream.py`, `llm_endurance.py`, `server_check.py` |
 | `results\` | les mesures du 28 novembre 2026 |
 | `.github\` | ce qui n'a pas besoin de la clé, vérifié à chaque poussée ; les formulaires de ticket (un bug, un essai sur une autre machine) |
@@ -171,8 +171,12 @@ Le portage, dans `patches\tinycoral-windows.patch` :
 |---|---|
 | `coral/usbwin.py` (nouveau) | le pilote sur WinUSB : plus de libusb, plus de DLL à trouver. Lectures d'un lot toutes en attente avant le premier envoi, comme sous libusb ; transferts de contrôle, dont ceux du démarrage. Le fil attend la clé en tournant au plus `CORAL_SPIN` microsecondes (200), puis s'endort sur un événement : un bloc du modèle de langage répond en 175 µs, et dormir jusque là coûte des réveils et un cœur refroidi |
 | `coral/usbdev.py` | sous Windows, fournit les mêmes noms depuis `usbwin.py` |
-| `coral/device.py` | le verrou d'accès exclusif utilisait `fcntl`, propre à Unix : verrou par plage d'octets sous Windows |
+| `coral/device.py` | le verrou d'accès exclusif utilisait `fcntl`, propre à Unix : verrou par plage d'octets sous Windows, et `close()` libère poignées et verrou |
+| `coral/runtime.py` | pré-encapsule les blocs d'instructions et de paramètres statiques une seule fois par exécutable |
 | `coral/install.py` | le lien symbolique vers tinygrad exige un privilège : copie à la place |
+| `coral/codegen/fused_layer.py` (nouveau) | générateur d'un programme par couche pour le chemin par lots (`llm_reborn.FusedLayers`), identique à l'octet près à `edgetpu_compiler` |
+| `docs/isa/codegen_fused_layer.md` (nouveau) | notes ISA et placement du générateur couche-fusionnée |
+| `test/test_codegen_fused_layer.py` (nouveau) | tests du générateur couche-fusionnée |
 | `bench/hw_session.py` | trouve l'interpréteur quand l'environnement virtuel est ailleurs |
 | `README.md` | les lignes sur Windows |
 

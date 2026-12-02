@@ -16,7 +16,7 @@ MODELS = TINYCORAL / "models"
 KNOWN = {"tinystories15m": ("stories15M.bin", "tokenizer.bin"),          # 15M parameters, 6 layers of 5.97 MB: every path runs
          "tinystories260k": ("stories260K.bin", "tok512.bin"),          # 260K parameters, 8 heads over 4 of memory
          "tinystories42m": ("stories42M.bin", "tokenizer.bin")}         # 42M: 25 MB of layers, too much for the chip
-CHIP_SHAPE = dict(dim=288, hidden_dim=768, n_heads=6)   # what tinycoral's whole-model generator (coral/codegen/layer.py) was written for
+CHIP_SHAPE = dict(dim=288, hidden_dim=768, n_heads=6, n_kv_heads=6)   # what tinycoral's whole-model generator (coral/codegen/layer.py) was written for
 ON_CHIP = 7_400_000                                   # bytes of layer weights the fused blocks can keep resident (16 tiles of 496 640 B)
 CALIB = ("Once upon a time there was a little girl named Lily. She loved to play outside in the park.|"
          "Tom had a red ball. He liked to throw it high in the sky. One day the ball got stuck in a tree.")   # tinycoral's text
@@ -113,20 +113,29 @@ class Tokenizer:
       b = ch.encode("utf-8")                                        # a character when the vocabulary has it: "é" is one token
       if b in self.lookup: toks.append(self.lookup[b])
       else: toks += [self.lookup[f"<0x{x:02X}>".encode()] for x in b]  # otherwise its bytes
-    while True:                                                    # greedy merges by score
-      best = max(((self.scores[j], i, j) for i in range(len(toks) - 1) if (j := self.lookup.get(self.vocab[toks[i]] + self.vocab[toks[i + 1]])) is not None), default=None)
+    while True:                                                    # greedy merges by score (leftmost tie-break, as run.c / Hugging Face)
+      best = max(((self.scores[j], -i, j) for i in range(len(toks) - 1) if (j := self.lookup.get(self.vocab[toks[i]] + self.vocab[toks[i + 1]])) is not None), default=None)
       if best is None: break
-      _, i, j = best; toks[i:i + 2] = [j]
+      _, neg_i, j = best; i = -neg_i; toks[i:i + 2] = [j]
     return [END] + toks
-  def decode(self, prev:int, tok:int) -> str:
+  def reset(self): self.en_attente = b""
+  def decode(self, prev:int, tok:int, attente:bytearray|None=None) -> str:
     piece = self.vocab[tok]
     if prev == END and piece.startswith(b" "): piece = piece[1:]
-    if len(piece) == 6 and piece.startswith(b"<0x") and piece.endswith(b">"):   # a byte: nothing to show until the character is whole
-      self.en_attente += bytes([int(piece[3:5], 16)])
-      try: texte, self.en_attente = self.en_attente.decode(), b""
+    if attente is None:
+      if len(piece) == 6 and piece.startswith(b"<0x") and piece.endswith(b">"):   # a byte: nothing to show until the character is whole
+        self.en_attente += bytes([int(piece[3:5], 16)])
+        try: texte, self.en_attente = self.en_attente.decode(), b""
+        except UnicodeDecodeError: return ""
+        return texte
+      texte = self.en_attente.decode(errors="replace") + piece.decode(errors="replace"); self.en_attente = b""
+      return texte
+    if len(piece) == 6 and piece.startswith(b"<0x") and piece.endswith(b">"):
+      attente.append(int(piece[3:5], 16))
+      try: texte = bytes(attente).decode(); attente.clear()
       except UnicodeDecodeError: return ""
       return texte
-    texte = self.en_attente.decode(errors="replace") + piece.decode(errors="replace"); self.en_attente = b""
+    texte = bytes(attente).decode(errors="replace") + piece.decode(errors="replace"); attente.clear()
     return texte
 
 
@@ -179,7 +188,11 @@ def calibrate(path:pathlib.Path, cfg:dict, w:dict, tok:Tokenizer, text:str=CALIB
   The ranges kept next to the checkpoint (ranges_next_to) come first"""
   keep = ranges_next_to(path)
   if keep: return keep
-  key = hashlib.sha1(path.read_bytes()[:65536] + json.dumps([cfg, text]).encode()).hexdigest()[:12]
+  h = hashlib.sha1()
+  with path.open("rb") as f:
+    while chunk := f.read(1 << 20): h.update(chunk)
+  h.update(json.dumps([cfg, text]).encode())
+  key = h.hexdigest()[:12]
   cache = MODELS / f"calib_reborn_{key}.json"
   if cache.exists(): return {k: tuple(v) for k, v in json.loads(cache.read_text()).items()}
   from tinygrad import Tensor
@@ -276,11 +289,14 @@ class FusedNumpy:
     (si, zi), (so, zo) = b.in_q, b.out_q
     return (run_block(name, np.clip(np.round(x / si + zi), 0, 255).astype(np.uint8)).astype(np.float32) - zo) * so
 
-  def __call__(self, tok:np.ndarray, pos:int) -> np.ndarray:
-    """tok [B, 1] -> the logits of every row's next token [B, 1, vocabulary]"""
-    B, D, H, hd, rep = tok.shape[0], self.D, self.H, self.hd, self.rep
+  def ensure_kv(self, B:int):
     if self.K is None or self.K.shape[1] < B:
-      self.K = np.zeros((self.L, B, self.cfg["n_kv_heads"], self.cfg["max_context"], hd), np.float32); self.V = np.zeros_like(self.K)
+      self.K = np.zeros((self.L, B, self.cfg["n_kv_heads"], self.cfg["max_context"], self.hd), np.float32); self.V = np.zeros_like(self.K)
+
+  def __call__(self, tok:np.ndarray, pos:int, logits:bool=True) -> np.ndarray|None:
+    """tok [B, 1] -> the logits of every row's next token [B, 1, vocabulary] (or None when logits=False during prefill)"""
+    B, D, H, hd, rep = tok.shape[0], self.D, self.H, self.hd, self.rep
+    self.ensure_kv(B)
     x = self.emb[tok[:, 0]].astype(np.float32)                     # [B, D]
     cs, sn = np.cos(np.float32(pos) * self.freqs), np.sin(np.float32(pos) * self.freqs)
     def rope(u:np.ndarray) -> np.ndarray:                           # llama2.c's pairs (2j, 2j+1), as tinygrad's llama turns them
@@ -296,6 +312,7 @@ class FusedNumpy:
       p = np.exp(s - s.max(-1, keepdims=True)); p /= p.sum(-1, keepdims=True)
       x = x + self.block(f"L{l}.wo", (p[:, :, None, :] @ V)[:, :, 0].reshape(B, D))
       x = x + self.block(f"L{l}.ffn", self.rms(x) * self.gf[l])
+    if not logits: return None
     hn = self.rms(x) * self.norm
     if self.token_ids is None: return (hn @ self.out)[:, None, :]
     return (hn @ self.out_r.T)[:, None, :]              # compact: the logits of the checkpoint's tokens, in the order of token_ids
@@ -385,6 +402,8 @@ class FusedLayers(FusedNumpy):
     self.plan = G.plan_layers(self.specs)
     assert not (bad := G.check_layer_plan(self.specs, self.plan)), bad
     self.exe: dict[int, dict] = {}
+    self._inbuf: dict[int, np.ndarray] = {}
+    self._w = w                                                     # kept for MOCKCORAL=1 lazy numpy fallback
     # the first layer's q, k, v on the host, with the quantizations of the chip's block (coral.fused.conv_block): its input is the
     # embedding of the current token, its output the first layer program does not make
     self.qe0 = (fused.quantize_params(*ispan("0.wqkv")), fused.quantize_params(*span("0.wqkv")))
@@ -415,25 +434,62 @@ class FusedLayers(FusedNumpy):
         self.exe[Mp].append((infer, sorties, ex["PARAMETER_CACHING"]))
     return self.exe[Mp]
 
-  def _rows(self, a:np.ndarray, zp:int, Mp:int) -> bytes:
-    """Mp rows of uint8: the B rows of a, then the zero point"""
-    b = np.full((Mp, a.shape[1]), zp, np.uint8); b[:len(a)] = a; return b.tobytes()
+  def _pack_in(self, att_q:np.ndarray, zp_p:int, X:np.ndarray, zp_x:int, Mp:int) -> memoryview:
+    """pre-allocated (2*Mp, D) uint8 buffer: P padded with zp_p, then X padded with zp_x"""
+    buf = self._inbuf.get(Mp)
+    if buf is None:
+      buf = np.empty((2 * Mp, self.D), np.uint8)
+      self._inbuf[Mp] = buf
+    B = len(att_q)
+    buf[:B] = att_q
+    if B < Mp: buf[B:Mp] = zp_p
+    buf[Mp:Mp + B] = X
+    if B < Mp: buf[Mp + B:] = zp_x
+    return memoryview(buf).cast("B")
 
-  def __call__(self, tok:np.ndarray, pos:int) -> np.ndarray:
-    """tok [B, 1] -> the logits of every row's next token [B, 1, vocabulary]"""
+  def _mock_layer(self, l:int, att_q:np.ndarray, X:np.ndarray) -> tuple[np.ndarray, np.ndarray|None]:
+    """uint8-grid numpy fallback of one fused layer when MOCKCORAL=1"""
+    if not hasattr(self, "_mock"):
+      from coral import fused
+      self._mock = []
+      for li in range(self.L):
+        ql = self.quants[li]; Wt, c = layer_weights(self.cfg, self._w, li)
+        self._mock.append(({k: fused.dequant(fused.quant(Wt[k], *ql[k]), ql[k]).astype(np.float32) for k in Wt},
+                           {k: fused.dequant(fused.quant(c[k], *ql[k]), ql[k]).astype(np.float32) for k in c}))
+    Wt, c = self._mock[l]; q = self.quants[l]; nq = (1.0 / 128.0, 128)
+    l2 = lambda u: u / np.sqrt((u * u).sum(-1, keepdims=True) + 1e-12)
+    o = self.dq8(self.q8(self.dq8(att_q, q["P"]) @ Wt["wo"].T, q["a"]), q["a"])
+    x1 = self.dq8(self.q8(self.dq8(X, q["X"]) + o, q["x1"]), q["x1"])
+    r1 = self.dq8(self.q8(self.dq8(self.q8(l2(x1), nq), nq) * c["c1"], q["r1"]), q["r1"])
+    h1 = self.dq8(self.q8(r1 @ Wt["w1"].T, q["h1"]), q["h1"])
+    h3 = self.dq8(self.q8(r1 @ Wt["w3"].T, q["h3"]), q["h3"])
+    g = self.dq8(self.q8(1.0 / (1.0 + np.exp(-np.clip(h1, -60.0, 60.0))), q["g"]), q["g"])
+    act = self.dq8(self.q8(h1 * g, q["act"]), q["act"])
+    m = self.dq8(self.q8(act * h3, q["m"]), q["m"])
+    y = self.dq8(self.q8(m @ Wt["w2"].T, q["y"]), q["y"])
+    X2 = self.q8(x1 + y, q["x2"])
+    if l == self.L - 1: return X2, None
+    r2 = self.dq8(self.q8(self.dq8(self.q8(l2(self.dq8(X2, q["x2"])), nq), nq) * c["c2"], q["r2"]), q["r2"])
+    return X2, self.q8(r2 @ Wt["wqkv"].T, q["qkv"])
+
+  def __call__(self, tok:np.ndarray, pos:int, logits:bool=True) -> np.ndarray|None:
+    """tok [B, 1] -> the logits of every row's next token [B, 1, vocabulary] (or None when logits=False during prefill)"""
     from coral.runtime import run_executable
     from coral.programs import bucket
-    from coral.tpu import runner
+    from coral.tpu import runner, MOCK_STATS
     B, D, H, hd = len(tok), self.D, self.H, self.hd
     Mp = bucket(max(B, 16))                            # the layer program exists from 16 rows: fewer rows are padded
-    if self.K is None or self.K.shape[1] < B:
-      self.K = np.zeros((self.L, B, self.cfg["n_kv_heads"], self.cfg["max_context"], hd), np.float32); self.V = np.zeros_like(self.K)
+    self.ensure_kv(B)
     r = runner()
-    exes = self.programs(Mp)
-    if r.owner != ("layers",):                       # the weights of the six layers go back on the chip when another path ran
-      r._own(("layers",))
-      for _, _, caching in exes: run_executable(r.tpu, caching)
-    r.stats["calls"] += 1
+    if r is not None:
+      exes = self.programs(Mp)
+      if r.owner != ("layers",):                       # the weights of the six layers go back on the chip when another path ran
+        r._own(("layers",))
+        for _, _, caching in exes: run_executable(r.tpu, caching)
+      r.stats["calls"] += 1
+    else:
+      exes = None
+      MOCK_STATS["calls"] += 1
     x = self.emb[tok[:, 0]].astype(np.float32)                     # [B, D]
     cs, sn = np.cos(np.float32(pos) * self.freqs), np.sin(np.float32(pos) * self.freqs)
     def rope(u:np.ndarray) -> np.ndarray:                           # llama2.c's pairs (2j, 2j+1), as tinygrad's llama turns them
@@ -448,14 +504,18 @@ class FusedLayers(FusedNumpy):
       hh = h.reshape(B, -1, self.rep + 2, hd); q, k, v = hh[:, :, :self.rep].reshape(B, H, hd), hh[:, :, self.rep], hh[:, :, self.rep + 1]
       self.K[l, :B, :, pos], self.V[l, :B, :, pos] = rope(k), v
       K, V = self.K[l, :B, :, :pos + 1], self.V[l, :B, :, :pos + 1]  # [B, memory heads, P, hd]
-      if self.rep > 1: K, V = np.repeat(K, self.rep, axis=1), np.repeat(V, self.rep, axis=1)
       s = (rope(q)[:, :, None, :] @ np.swapaxes(K, -1, -2))[:, :, 0] * hd ** -0.5   # [B, H, P]
       p = np.exp(s - s.max(-1, keepdims=True)); p /= p.sum(-1, keepdims=True)
       att = (p[:, :, None, :] @ V)[:, :, 0].reshape(B, D)
-      infer, sorties, _ = exes[l]
-      out = np.frombuffer(run_executable(r.tpu, infer, self._rows(self.q8(att, quant["P"]), quant["P"][1], Mp) + self._rows(X, quant["X"][1], Mp)), np.uint8)
-      a, b, index = sorties[0]; X = out[a:b][index][:B]              # the tile blocks of an output gathered into its rows
-      if l < self.L - 1: a, b, index = sorties[1]; qkv = out[a:b][index][:B]
+      att_q = self.q8(att, quant["P"])
+      if r is None:
+        X, qkv = self._mock_layer(l, att_q, X)
+      else:
+        infer, sorties, _ = exes[l]
+        out = np.frombuffer(run_executable(r.tpu, infer, self._pack_in(att_q, quant["P"][1], X, quant["X"][1], Mp)), np.uint8)
+        a, b, index = sorties[0]; X = out[a:b][index][:B]              # the tile blocks of an output gathered into its rows
+        if l < self.L - 1: a, b, index = sorties[1]; qkv = out[a:b][index][:B]
+    if not logits: return None
     x = self.dq8(X, self.quants[self.L - 1]["x2"])
     hn = self.rms(x) * self.norm
     if self.token_ids is None: return (hn @ self.out)[:, None, :]
@@ -502,7 +562,7 @@ def chip_object(lw:dict, qm:list, qb:list, max_context:int, token_ids:np.ndarray
       self.token_ids = token_ids
       self.out_r = np.ascontiguousarray(self.out_w[token_ids])         # the classifier's rows for those tokens
       self.hors = np.full(self.out_w.shape[0], -np.inf, np.float32)     # every other logit
-    def step(self, tok:int, pos:int) -> np.ndarray:
+    def step_compact(self, tok:int, pos:int, logits:bool=True) -> np.ndarray|None:
       t0, P, q = time.perf_counter(), pos + 1, self.quants(pos + 1)
       x = np.clip(np.rint(self.w["emb"][tok] / q[0]["res"][0]) + q[0]["res"][1], 0, 255).astype(np.uint8)
       cos, sin = LY.rope_inputs(pos, q[0])
@@ -513,11 +573,17 @@ def chip_object(lw:dict, qm:list, qb:list, max_context:int, token_ids:np.ndarray
       x_out, kv = LY.model_outputs(run_executable(self.tpu, self.exes[P], buf), self.L)
       t2 = time.perf_counter()
       self.Kh[:, :, pos], self.Vh[:, :, pos] = kv[:, :288].reshape(self.L, 6, 48), kv[:, 288:].reshape(self.L, 6, 48)
+      if not logits:
+        self.times["tpu"].append(t2 - t1); self.times["host"].append((t1 - t0) + (time.perf_counter() - t2))
+        return None
       qo = q[-1]["out"]
       h = (x_out.astype(np.float32) - qo[1]) * np.float32(qo[0])
-      logits = self.hors.copy()
-      logits[self.token_ids] = self.out_r @ (h / np.sqrt((h * h).mean() + 1e-5) * self.norm_w)
+      compact = self.out_r @ (h / np.sqrt((h * h).mean() + 1e-5) * self.norm_w)
       self.times["tpu"].append(t2 - t1); self.times["host"].append((t1 - t0) + (time.perf_counter() - t2))
+      return compact
+    def step(self, tok:int, pos:int) -> np.ndarray:
+      logits = self.hors.copy()
+      logits[self.token_ids] = self.step_compact(tok, pos, logits=True)
       return logits
   return Restricted(lw, qm, qb, max_context, token_ids=token_ids, mock=mock, local=True, tpu=tpu)
 
@@ -554,7 +620,7 @@ class TinyLM:
     if path not in ("auto", "chip", "fused", "matmuls"): raise ValueError(f"path {path!r}: auto, chip, fused or matmuls")
     # tinycoral's fused blocks (three programs a layer) and its whole-model generator were both written for TinyStories-15M's
     # dimensions: another checkpoint goes one matmul per program, when its layers fit the chip
-    self.shape_ok = all(self.cfg[k] == v for k, v in CHIP_SHAPE.items())
+    self.shape_ok = all(self.cfg[k] == v for k, v in CHIP_SHAPE.items()) and 1 <= self.cfg["n_layers"] <= 6 and self.cfg["max_context"] <= 256
     if path == "fused" and not self.shape_ok: raise ValueError(f"{self.name} is not {CHIP_SHAPE}: the fused blocks were written for that shape (matmuls is)")
     if path == "matmuls" or (path == "auto" and not (self.fits and self.shape_ok)): self.path = "matmuls"
     else: self.path = path
@@ -622,16 +688,26 @@ class TinyLM:
       else: yield from (piece for _, piece in self._batch_stream([prompt], max_new_tokens, temperature, seed, top_k, guide))
 
   def _chip_stream(self, prompt:str, steps:int, temperature:float, seed:int|None, top_k:int, guide=None):
-    toks, rng, n, st, plen, texte = self.tok.encode(prompt), np.random.default_rng(seed), 0, None, len(self.tok.encode(prompt)), prompt
+    toks = self.tok.encode(prompt)[:self.max_context]
+    rng, n, st, plen, texte, attente = np.random.default_rng(seed), 0, None, len(toks), prompt, bytearray()
+    compact = hasattr(self.chip, "step_compact")
     self._chip(); self.ended = False                            # first: the batch pass may have put other weights on the chip
     for pos in range(min(plen + steps - 1, self.max_context)):   # at most steps new tokens: the first comes with the prompt's last
       if pos == plen - 1: st = time.perf_counter()    # every token of the prompt fills the cache: time what follows it
-      lg = self.chip.step(toks[pos], pos).astype(np.float64)
-      if pos < len(toks) - 1: continue
-      if guide is None: nxt = self.pick(lg, top_k, temperature, rng)
-      else: nxt = self._choose(lg, top_k, temperature, rng, guide, texte)   # a guide looks the candidates over before the sample
+      if compact:
+        lg = self.chip.step_compact(toks[pos], pos, logits=(pos >= plen - 1))
+        if pos < plen - 1: continue
+        lg = lg.astype(np.float64)
+        if guide is None: nxt = int(self.chip.token_ids[self.pick(lg, top_k, temperature, rng)])
+        else: nxt = self._choose(lg, top_k, temperature, rng, guide, texte, self.chip.token_ids)
+      else:
+        lg = self.chip.step(toks[pos], pos)
+        if pos < plen - 1: continue
+        lg = lg.astype(np.float64)
+        if guide is None: nxt = self.pick(lg, top_k, temperature, rng)
+        else: nxt = self._choose(lg, top_k, temperature, rng, guide, texte)   # a guide looks the candidates over before the sample
       if nxt == END: self.ended = True; break
-      piece = self.tok.decode(toks[-1], nxt); toks.append(nxt); n += 1; texte += piece
+      piece = self.tok.decode(toks[-1], nxt, attente); toks.append(nxt); n += 1; texte += piece
       yield piece
     self.last = dict(path="chip", tokens=n, seconds=time.perf_counter() - st if st else 0.0, tok_s=n / (time.perf_counter() - st) if st and n else 0.0,
                      prompt_tokens=plen, finished=self.ended)
@@ -647,15 +723,16 @@ class TinyLM:
     i = int(np.argmax(cand if temperature <= 0 else cand / temperature + rng.gumbel(size=cand.size)))
     return i if top is None else int(top[i])
 
-  def _choose(self, lg:np.ndarray, top_k:int, temperature:float, rng, guide, texte:str) -> int:
+  def _choose(self, lg:np.ndarray, top_k:int, temperature:float, rng, guide, texte:str, token_ids:np.ndarray|None=None) -> int:
     """one row's next token under a guide: the best CANDIDATES of the row (what a temperature leaves any chance to), their
     logits plus what the guide has against each (candidate ids, the row's text so far -> a penalty per candidate, -inf: never),
     then top-k and the sample as without a guide"""
     k = min(max(top_k, CANDIDATS), lg.size)
     top = np.argpartition(-lg, k - 1)[:k]
-    score = lg[top] + np.asarray(guide(top.tolist(), texte), np.float64)
+    cands = token_ids[top] if token_ids is not None else top
+    score = lg[top] + np.asarray(guide(cands.tolist(), texte), np.float64)
     if top_k and top_k < k: score[np.argsort(-score)[top_k:]] = -np.inf
-    return int(top[np.argmax(score if temperature <= 0 else score / temperature + rng.gumbel(size=k))])
+    return int(cands[np.argmax(score if temperature <= 0 else score / temperature + rng.gumbel(size=k))])
 
   def _batch_stream(self, prompts:list[str], steps:int, temperature:float, seed:int|None, top_k:int, guide=None):
     """B prompts in parallel: one decoding step runs the B rows' matmuls together. Yields (row, text piece), '' for a row that
@@ -666,39 +743,58 @@ class TinyLM:
     fwd, ids = self._batch(B)
     lean = getattr(fwd, "numpy", False)
     if ids: fused.SAMPLE.update(temperature=temperature, rng=rng)
-    ps = [self.tok.encode(p) for p in prompts]
-    seqs, done, textes = [p[:1] for p in ps], [False] * B, list(prompts)
+    ps = [self.tok.encode(p)[:self.max_context] for p in prompts]
+    seqs, done, gen, textes, attentes = [p[:1] for p in ps], [False] * B, [0] * B, list(prompts), [bytearray() for _ in range(B)]
+    same_prompt = B > 1 and isinstance(fwd, FusedLayers) and all(p == ps[0] for p in ps[1:])
+    if same_prompt: fwd.ensure_kv(B)
     ts, steps_done = [], 0
-    for pos in range(min(steps + max(map(len, ps)), self.max_context - 1)):
+    total_pos = min(max(map(len, ps)) + steps - 1, self.max_context) if steps > 0 else 0
+    for pos in range(total_pos):
       t = time.perf_counter()
       x = np.array([[s[-1]] for s in seqs], np.int32)
-      out = fwd(x, pos) if lean else fwd(Tensor(x), Variable("start_pos", 0, self.max_context - 1).bind(pos)).numpy()
-      compact = lean and self.token_ids is not None       # the lean path answers the logits of the checkpoint's tokens only, compact
-      if self._hors is not None and not lean and not ids: out[..., self._hors] = -np.inf     # tinygrad's steps: the whole vocabulary was computed; token ids out: nothing to mask
-      if ids: nxt = out[:, -1]
-      elif temperature <= 0 and not top_k and guide is None: nxt = out[:, -1, :].argmax(1)
+      need_sample = any(pos + 1 >= len(ps[i]) and not done[i] and gen[i] < steps for i in range(B))
+      if same_prompt and pos < len(ps[0]):
+        out = fwd(x[:1], pos, logits=need_sample)
+        fwd.K[:, 1:B, :, pos] = fwd.K[:, 0:1, :, pos]
+        fwd.V[:, 1:B, :, pos] = fwd.V[:, 0:1, :, pos]
+        if out is not None: out = np.repeat(out, B, axis=0)
+      elif lean:
+        out = fwd(x, pos, logits=need_sample)
       else:
-        # a sample is drawn among the CANDIDATES of every row: the best few hundred of 32 000, what a temperature leaves any chance to
-        lg, k = out[:, -1, :], min(max(top_k, CANDIDATS) if guide is not None else top_k or CANDIDATS, out.shape[-1])
-        top = np.argpartition(-lg, k - 1, axis=1)[:, :k]
-        score = np.take_along_axis(lg, top, 1).astype(np.float64)
-        if guide is not None:                                    # a row still reading its prompt, or finished, is not shown to the guide
-          for i in range(B):
-            if pos + 1 >= len(ps[i]) and not done[i]:
-              candidats = self.token_ids[top[i]].tolist() if compact else top[i].tolist()
-              score[i] += np.asarray(guide(candidats, textes[i]), np.float64)
-        pick = score.argmax(1) if temperature <= 0 else (score / temperature + rng.gumbel(size=score.shape)).argmax(1)
-        nxt = top[np.arange(B), pick]
-      if compact and not ids: nxt = self.token_ids[nxt]       # back from the list's ranks to token ids
+        out = fwd(Tensor(x), Variable("start_pos", 0, self.max_context - 1).bind(pos)).numpy()
+      compact = lean and self.token_ids is not None       # the lean path answers the logits of the checkpoint's tokens only, compact
+      if not need_sample:
+        nxt = None
+      else:
+        if self._hors is not None and not lean and not ids: out[..., self._hors] = -np.inf     # tinygrad's steps: the whole vocabulary was computed; token ids out: nothing to mask
+        if ids: nxt = out[:, -1]
+        elif temperature <= 0 and not top_k and guide is None: nxt = out[:, -1, :].argmax(1)
+        else:
+          # a sample is drawn among the CANDIDATES of every row: the best few hundred of 32 000, what a temperature leaves any chance to
+          lg, k = out[:, -1, :], min(max(top_k, CANDIDATS) if guide is not None else top_k or CANDIDATS, out.shape[-1])
+          top = np.argpartition(-lg, k - 1, axis=1)[:, :k]
+          score = np.take_along_axis(lg, top, 1).astype(np.float64)
+          if guide is not None:                                    # a row still reading its prompt, or finished, is not shown to the guide
+            for i in range(B):
+              if pos + 1 >= len(ps[i]) and not done[i] and gen[i] < steps:
+                candidats = self.token_ids[top[i]].tolist() if compact else top[i].tolist()
+                score[i] += np.asarray(guide(candidats, textes[i]), np.float64)
+            if top_k and top_k < k:                                # truncate to top_k after applying the guide, as _choose does
+              for i in range(B):
+                if pos + 1 >= len(ps[i]) and not done[i] and gen[i] < steps:
+                  score[i, np.argsort(-score[i])[top_k:]] = -np.inf
+          pick = score.argmax(1) if temperature <= 0 else (score / temperature + rng.gumbel(size=score.shape)).argmax(1)
+          nxt = top[np.arange(B), pick]
+        if compact and not ids: nxt = self.token_ids[nxt]       # back from the list's ranks to token ids
       ts.append(time.perf_counter() - t)
       for i, s in enumerate(seqs):
         if pos + 1 < len(ps[i]): s.append(ps[i][pos + 1]); yield i, ""; continue      # still reading the prompt
-        if done[i]: yield i, ""; continue
+        if done[i] or gen[i] >= steps: yield i, ""; continue
         if int(nxt[i]) == END: done[i] = True; yield i, ""; continue                  # the model ended this story
-        s.append(int(nxt[i])); piece = self.tok.decode(s[-2], s[-1]); textes[i] += piece; yield i, piece
+        s.append(int(nxt[i])); gen[i] += 1; piece = self.tok.decode(s[-2], s[-1], attentes[i]); textes[i] += piece; yield i, piece
       steps_done += 1
-      if all(done): break
-    step = float(np.median(ts[3:])) if len(ts) > 3 else float(np.mean(ts))
+      if all(done[i] or gen[i] >= steps for i in range(B)): break
+    step = float(np.median(ts[3:])) if len(ts) > 3 else (float(np.mean(ts)) if ts else 0.0)
     self.last = dict(path=self.path, batch=B, step_ms=step * 1e3, tok_s=B / step if step else 0.0, seconds=sum(ts), steps=steps_done,
                      prompt_tokens=sum(map(len, ps)), finished=list(done), lean=lean)
 

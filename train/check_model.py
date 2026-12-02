@@ -46,7 +46,8 @@ if __name__ == "__main__":
             "Chapô : des bottines en cuir à 79,99 € — livraison gratuite dès 60 € d'achat.",
             "The quick brown fox jumps over 123,456 lazy dogs (twice).",
             "Tabs\tand\nnewlines   and  double spaces.",
-            "œuf, cœur, àge, île, Être, günter, señior, naïve, čaj, Пушкин, 日本語, 🎉🥿"]
+            "œuf, cœur, àge, île, Être, günter, señior, naïve, čaj, Пушкин, 日本語, 🎉🥿",
+            "aaaa bbbbb cccccc"]
   tjs = HERE / "tinycoral" / "models" / "llama2-tokenizer.json"
   if tjs.exists():
     from tokenizers import Tokenizer
@@ -138,6 +139,62 @@ if __name__ == "__main__":
     check("the probe of the boot tasks tells whether a Coral waits by its exit code, and says nothing", r.returncode in (0, 1) and not r.stdout and not r.stderr,
           f"code {r.returncode}, output {r.stdout!r} {r.stderr!r}")
   else: print("INFO  not Windows: the probe of the boot tasks not tried")
+  # per-row UTF-8 byte-fallback state: interleaved multi-byte sequences in a batch must not corrupt each other
+  b0, b1 = bytearray(), bytearray()
+  euro = [tok.lookup[f"<0x{x:02X}>".encode()] for x in "€".encode("utf-8")]
+  party = [tok.lookup[f"<0x{x:02X}>".encode()] for x in "🎉".encode("utf-8")]
+  out0 = tok.decode(1, euro[0], b0)
+  out1 = tok.decode(1, party[0], b1) + tok.decode(party[0], party[1], b1)
+  out0 += tok.decode(euro[0], euro[1], b0) + tok.decode(euro[1], euro[2], b0)
+  out1 += tok.decode(party[1], party[2], b1) + tok.decode(party[2], party[3], b1)
+  check("per-row UTF-8 byte fallback does not leak between batch rows", out0 == "€" and out1 == "🎉", f"{out0!r} / {out1!r}")
+  # coral_reborn: load_image respects (H, W) on rectangular inputs, and vectorized tensor() matches the tiled layout
+  import coral_reborn as cr
+  from PIL import Image
+  with tempfile.TemporaryDirectory() as d:
+    impath = pathlib.Path(d) / "rect.png"
+    Image.new("RGB", (60, 30), (10, 20, 30)).save(impath)
+    arr = cr.load_image(impath, (20, 40))
+    check("coral_reborn.load_image takes (H, W) and returns shape (H, W, 3)", arr.shape == (20, 40, 3), str(arr.shape))
+  lay_fake = types.SimpleNamespace(y=2, x=3, z=4, output_layout=dict(
+      y_tile=[0, 2], x_tile=[0, 1, 1], tile_byte_offset=[0, 32, 64, 96],
+      y_local_y_offset=[0, 1], x_local_row_size=[8, 8, 8], x_local_byte_offset=[0, 0, 4]))
+  raw_buf = bytes(range(128))
+  ref_t = np.empty((2, 3, 4), np.uint8)
+  L = lay_fake.output_layout
+  for rr in range(2):
+    for cc in range(3):
+      ss = L["tile_byte_offset"][L["y_tile"][rr] + L["x_tile"][cc]] + L["y_local_y_offset"][rr] * L["x_local_row_size"][cc] + L["x_local_byte_offset"][cc]
+      ref_t[rr, cc] = np.frombuffer(raw_buf, np.uint8)[ss:ss + 4]
+  check("coral_reborn.tensor vectorized gather matches tiled layout", np.array_equal(cr.tensor(lay_fake, raw_buf), ref_t))
+  # _batch_stream regressions: exact per-row step budget on heterogeneous prompts, and post-guide top_k truncation
+  class _StubFwd:
+    numpy = True
+    def __init__(self, logits_vec): self.v = logits_vec.astype(np.float32)
+    def __call__(self, x, pos, logits=True):
+      if not logits: return None
+      return np.broadcast_to(self.v[None, None, :], (len(x), 1, self.v.size)).copy()
+  stub_lm = object.__new__(lr.TinyLM)
+  stub_lm.cfg = dict(cfg); stub_lm.tok = tok; stub_lm.token_ids = None; stub_lm._hors = None; stub_lm.path = "fused"
+  logits_stub = np.linspace(0.0, 5.0, cfg["vocab_size"], dtype=np.float32)
+  logits_stub[lr.END] = -1e9
+  stub_lm._batch = lambda B: (_StubFwd(logits_stub), False)
+  counts_gen = [0, 0]
+  for row, piece in stub_lm._batch_stream(["Hi", "Once upon a time in a small town"], steps=4, temperature=0.0, seed=0, top_k=0):
+    if piece: counts_gen[row] += 1
+  check("_batch_stream respects exact steps budget per row on heterogeneous prompts", counts_gen == [4, 4], str(counts_gen))
+  # post-guide top_k: guide gives top 3 distinct tokens +100 and leaves 253 others at 0; top_k=3 must never draw outside those 3
+  best3 = {100, 101, 102}
+  def _g3(cands, _txt): return [100.0 if c in best3 else 0.0 for c in cands]
+  # ensure 100..102 are among top CANDIDATS logits
+  lg_g = np.zeros(cfg["vocab_size"], dtype=np.float32); lg_g[lr.END] = -1e9; lg_g[50:50 + 256] = 1.0
+  stub_lm._batch = lambda B: (_StubFwd(lg_g), False)
+  picked = set()
+  for sd in range(30):
+    for row, piece in stub_lm._batch_stream(["Hi", "Hi"], steps=1, temperature=5.0, seed=sd, top_k=3, guide=_g3):
+      if piece: picked.add(piece)
+  allowed_pieces = {tok.decode(tok.encode("Hi")[-1], t) for t in best3}
+  check("_batch_stream truncates to top_k after guide before sampling", bool(picked) and picked <= allowed_pieces, f"{picked} <= {allowed_pieces}")
   # the two batch paths agree without a stick (bench\paths_agree.py under MOCKCORAL=1): the lean one in numpy, tinygrad's steps
   r = subprocess.run([sys.executable, str(HERE / "bench" / "paths_agree.py"), "4", "24"], capture_output=True, text=True, encoding="utf-8", errors="replace",
                      env={**os.environ, "MOCKCORAL": "1"})

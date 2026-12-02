@@ -60,21 +60,28 @@ class Graph:
     return out
 
 
-def tensor(layer, buf:bytes) -> np.ndarray:
+def _layout_index(layer) -> np.ndarray|None:
+  """precomputed [y, x, z] gather index into an Edge TPU tiled output buffer, or None when the buffer is already linear"""
+  L, y, x, z = layer.output_layout, layer.y, layer.x, layer.z
+  if not L or not L.get("y_tile") or len(L["y_tile"]) < y or len(L["x_tile"]) < x: return None
+  y_tile = np.asarray(L["y_tile"][:y], np.intp)[:, None]
+  x_tile = np.asarray(L["x_tile"][:x], np.intp)[None, :]
+  tile_off = np.asarray(L["tile_byte_offset"], np.intp)[y_tile + x_tile]
+  y_off = np.asarray(L["y_local_y_offset"][:y], np.intp)[:, None]
+  x_row = np.asarray(L["x_local_row_size"][:x], np.intp)[None, :]
+  x_off = np.asarray(L["x_local_byte_offset"][:x], np.intp)[None, :]
+  return (tile_off + y_off * x_row + x_off)[:, :, None] + np.arange(z, dtype=np.intp)
+
+
+def tensor(layer, buf:bytes, index:np.ndarray|None=None) -> np.ndarray:
   """one output of an Edge TPU program as its tensor [y, x, z] of bytes (uint8), from what the stick sent: a wide output is
   spread over the chip's tiles, and the layer's output_layout says where every position lies (coral/codegen/conv.py).
   Always unsigned: an int8 tensor's zero_point in the executable is its tflite one plus 128 (seen on MobileDet: 200 for 72),
   so a value is (byte - layer.zero_point) * layer.scale whatever the tflite type"""
   b = np.frombuffer(buf, np.uint8)
-  L, y, x, z = layer.output_layout, layer.y, layer.x, layer.z
-  if not L or not L.get("y_tile") or len(L["y_tile"]) < y or len(L["x_tile"]) < x: return b[:y * x * z].reshape(y, x, z)
-  out = np.empty((y, x, z), np.uint8)
-  for r in range(y):
-    tile, row = L["y_tile"][r], L["y_local_y_offset"][r]
-    for c in range(x):
-      s = L["tile_byte_offset"][tile + L["x_tile"][c]] + row * L["x_local_row_size"][c] + L["x_local_byte_offset"][c]
-      out[r, c] = b[s:s + z]
-  return out
+  idx = _layout_index(layer) if index is None else index
+  if idx is None: return b[:layer.y * layer.x * layer.z].reshape(layer.y, layer.x, layer.z)
+  return b[idx]
 
 
 class Program:
@@ -92,11 +99,15 @@ class Program:
       raise ValueError(f"{self.path.name}: a streamed program (fence or scratch hints); it stalled a stick once")
     self.out_hints = [h for h in self.inf.hints if h.kind == "dma" and h.direction == "OUTFEED"]
     self.layers = {l.name: l for l in self.inf.outputs}
+    self._out_idx = {h.name: _layout_index(self.layers[h.name]) for h in self.out_hints}
     self.input = self.inf.inputs[0]
     self.input_bytes = max(h.offset + h.size for h in self.inf.hints if h.kind == "dma" and h.direction == "INFEED" and h.desc == "INPUT")
     self.shape = tuple(s[0] + 1 for s in self.input.shape)[1:] if self.input.shape else (self.input.y, self.input.x, self.input.z)
     self.tpu = EdgeTPU(clock)
     self.model = Model(self.tpu, self.exes)
+
+  def close(self):
+    if getattr(self, "tpu", None) is not None: self.tpu.close(); self.tpu = None
 
   def __call__(self, image:np.ndarray) -> dict[str, np.ndarray]:
     """an uint8 image [H, W, C] of the model's input size -> every output of the Edge TPU program, by tensor name"""
@@ -104,7 +115,7 @@ class Program:
     if len(data) > self.input_bytes: raise ValueError(f"{len(data)} bytes of input, the program reads {self.input_bytes}")
     out, res, pos = self.model(data + bytes([self.input.zero_point]) * (self.input_bytes - len(data))), {}, 0
     for h in self.out_hints:
-      res[h.name] = tensor(self.layers[h.name], out[pos:pos + h.size])
+      res[h.name] = tensor(self.layers[h.name], out[pos:pos + h.size], self._out_idx[h.name])
       pos += h.size
     return res
 
@@ -184,9 +195,10 @@ class Classifier(Program):
 
 
 def load_image(path, size:tuple[int, int]) -> np.ndarray:
-  """an image file as the uint8 rgb array [H, W, 3] a compiled vision model takes"""
+  """an image file as the uint8 rgb array [H, W, 3] a compiled vision model takes; size is (H, W) as Program.shape[:2]"""
   from PIL import Image
-  with Image.open(path) as im: return np.asarray(im.convert("RGB").resize(size, Image.LANCZOS), np.uint8)
+  h, w = size
+  with Image.open(path) as im: return np.asarray(im.convert("RGB").resize((w, h), Image.LANCZOS), np.uint8)
 
 
 def draw(image_path, detections:list[Detection], labels:list[str], score_digits:int=2):

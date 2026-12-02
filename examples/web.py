@@ -29,10 +29,20 @@ PAGE_LOCK = threading.Lock()                  # one page at a time
 from stick_follow import Stick
 STICK = Stick()
 
+MAX_BODY = 1 << 20
+
+def read_json(handler:BaseHTTPRequestHandler) -> dict:
+  n = int(handler.headers.get("Content-Length", 0))
+  if n < 0 or n > MAX_BODY: raise ValueError(f"invalid Content-Length: {n}")
+  data = handler.rfile.read(n) if n else b"{}"
+  body = json.loads(data or b"{}")
+  if not isinstance(body, dict): raise ValueError("JSON object expected")
+  return body
+
 def generate(prompt:str, max_tokens:int, temperature:float, seed:int|None, top_k:int, n:int, guide=None):
   """yields (row, text piece) at every step, '' for a row that is still reading its prompt or has finished.
   The caller holds LM.lock until the generator is over (LM.stream takes that lock itself)"""
-  if n == 1: yield from ((0, piece) for piece in LM._chip_stream(prompt, max_tokens, temperature, seed, top_k, guide))
+  if n == 1 and LM.chip is not None: yield from ((0, piece) for piece in LM._chip_stream(prompt, max_tokens, temperature, seed, top_k, guide))
   else: yield from LM._batch_stream([prompt] * n, max_tokens, temperature, seed, top_k, guide)
 
 class ChatDefaut:
@@ -125,7 +135,7 @@ class Handler(BaseHTTPRequestHandler):
     if self.path.split("?")[0] == "/chat": return self.chat()
     if self.path.split("?")[0] != "/generate": return self.send(404, dict(error=dict(message="no such route", type="invalid_request_error")))
     try:
-      body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
+      body = read_json(self)
       prompt = str(body.get("prompt", ""))
       if not prompt.strip(): return self.send(400, dict(error=dict(message="nothing to continue", type="invalid_request_error")))
       n = max(1, min(int(body.get("n", 1)), 64))
@@ -160,7 +170,7 @@ class Handler(BaseHTTPRequestHandler):
     The keyword and the page's options are the request; the writer borrows LM (one page at a time)"""
     if WRITER is None: return self.send(404, dict(error=dict(message="no page writer on this server: start it with --writer", type="invalid_request_error")))
     try:
-      body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
+      body = read_json(self)
       keyword = str(body.pop("keyword", "")).strip()
       if not keyword: return self.send(400, dict(error=dict(message="no keyword", type="invalid_request_error")))
       options = {k: v for k, v in body.items() if v is not None}
@@ -189,7 +199,7 @@ class Handler(BaseHTTPRequestHandler):
     The prompt is the chat formatter's (CHAT.prompt(messages, **options): the text the model continues); the last message must be the
     user's; a stop string (the request's, else the formatter's STOP) ends the answer"""
     try:
-      body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
+      body = read_json(self)
       messages = [dict(role=str(m.get("role", "user")), content=str(m.get("content", ""))) for m in body.pop("messages", []) if isinstance(m, dict) and str(m.get("content", "")).strip()]
       if not messages: return self.send(400, dict(error=dict(message="no messages", type="invalid_request_error")))
       if messages[-1]["role"] == "assistant": return self.send(400, dict(error=dict(message="the last message must be the user's", type="invalid_request_error")))
@@ -254,8 +264,10 @@ if __name__ == "__main__":
   if a.api_port:
     import llm_server
     API_PORT = a.api_port
-    llm_server.start_api(LM, llm_server.model_id(LM, a.id), GUIDE, STICK, API_PORT, START)
+    STICK.register(llm_server.start_api(LM, llm_server.model_id(LM, a.id), GUIDE, STICK, API_PORT, START))
   print(f"{LM.name} on the stick ({LM.path} path, {LM.clock} clock), ready in {time.perf_counter() - st:.1f} s, "
         f"{len(PRESETS)} prompt presets{' , a decoding guide' if GUIDE is not None else ''}{', a page writer' if WRITER is not None else ''}{', a chat form' if CHAT is not ChatDefaut else ''}: http://127.0.0.1:{a.port}"
         + (f" , the api on http://127.0.0.1:{API_PORT}/v1" if API_PORT else ""), flush=True)
-  ThreadingHTTPServer(("127.0.0.1", a.port), Handler).serve_forever()
+  srv = ThreadingHTTPServer(("127.0.0.1", a.port), Handler)
+  STICK.register(srv)
+  srv.serve_forever()

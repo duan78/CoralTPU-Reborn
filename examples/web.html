@@ -221,7 +221,7 @@ async function generate() {
       let i; while ((i = buffer.indexOf("\n\n")) >= 0) { const raw = buffer.slice(0, i); buffer = buffer.slice(i + 2); if (raw.startsWith("data: ")) handle(JSON.parse(raw.slice(6))); }
     }
   } catch (e) { $("status").textContent = e.name === "AbortError" ? "stopped" : e.message; }
-  finally { cards.forEach((c) => c.text.classList.remove("cursor")); $("go").disabled = false; $("stop").disabled = false; $("dot").classList.remove("busy"); controller = null; }
+  finally { cards.forEach((c) => c.text.classList.remove("cursor")); $("go").disabled = false; $("stop").disabled = true; $("dot").classList.remove("busy"); controller = null; }
 }
 
 // --- the page writer: etape (a line of the writer's log), done (the page in markdown), error
@@ -293,7 +293,7 @@ async function envoyer() {
   finally {
     if (reponse) { b.textContent = reponse; historique.push({ role: "assistant", content: reponse }); }
     else { b.remove(); historique.pop(); if (!historique.length) $("cstatus").textContent = ""; }
-    b.classList.remove("cursor"); $("envoyer").disabled = false; $("stopchat").disabled = false; $("dot").classList.remove("busy"); enCours = false; ccontroller = null;
+    b.classList.remove("cursor"); $("envoyer").disabled = false; $("stopchat").disabled = true; $("dot").classList.remove("busy"); enCours = false; ccontroller = null;
   }
 }
 

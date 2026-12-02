@@ -9,8 +9,13 @@
 #   tools\install_boot_task.cmd            install (or install again: the tasks are replaced)
 #   tools\install_boot_task.cmd --remove   remove them
 # What was run is in boot_task.log, next to the repository.
-param([switch]$Remove)
+# SECURITY: the tasks run with the highest privileges, and what they run (tools\boot_task.cmd, tools\coral_waiting.py,
+# boot_coral.py, .venv\Scripts\python.exe) is writable without an administrator's rights: any program running as this user can
+# make them run something else as an administrator within a minute. Keep that in mind on a machine other people's programs run on;
+# --remove takes the tasks away.
+param([switch]$Remove, [Parameter(ValueFromRemainingArguments = $true)]$Rest)
 $ErrorActionPreference = 'Stop'
+if ($Rest -contains '--remove') { $Remove = $true }          # the documented spelling, given through install_boot_task.cmd
 $task = Join-Path $PSScriptRoot 'boot_task.cmd'
 $conhost = Join-Path $env:SystemRoot 'System32\conhost.exe'          # --headless: a console with no window
 $dossier, $nom1, $nom2 = 'Coral Reborn', 'boot at sign-in', 'boot when plugged'

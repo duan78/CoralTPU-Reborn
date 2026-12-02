@@ -21,6 +21,9 @@ HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 from stick_follow import Stick
 
+MAX_BODY = 1 << 20
+MAX_BATCH = 256
+
 class Api:
   """what the handler needs: the model, the name clients ask for, the guide, the stick it follows"""
   def __init__(self, lm, model_id:str, guide, stick:Stick, start:float|None=None):
@@ -88,15 +91,21 @@ class ApiHandler(BaseHTTPRequestHandler):
     lm, STICK, GUIDE, MODEL_ID = api.lm, api.stick, api.guide, api.model_id
     if path not in ("/v1/completions", "/v1/chat/completions"): return self.send(404, dict(error=dict(message=f"no {path} here", type="invalid_request_error")))
     try:
-      body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
+      cl = int(self.headers.get("Content-Length", 0))
+      if cl < 0 or cl > MAX_BODY: raise ValueError(f"invalid Content-Length: {cl}")
+      body = json.loads((self.rfile.read(cl) if cl else b"{}") or b"{}")
+      if not isinstance(body, dict): raise ValueError("JSON object expected")
       chat = path.endswith("chat/completions")
       if chat:
         prompts = ["\n\n".join(str(m.get("content", "")) for m in body["messages"] if isinstance(m, dict) and m.get("content"))]
       else:
         p = body.get("prompt", "Once upon a time")
         prompts = [str(x["text"] if isinstance(x, dict) else x) for x in p] if isinstance(p, list) else [str(p)]
-      n = max(1, int(body.get("n", 1)))
+      if not prompts: raise ValueError("empty prompt list")
+      n = int(body.get("n", 1))
+      if n < 1 or n > MAX_BATCH: raise ValueError(f"n must be between 1 and {MAX_BATCH}")
       prompts = prompts * n if len(prompts) == 1 else prompts
+      if len(prompts) > MAX_BATCH: raise ValueError(f"at most {MAX_BATCH} prompts per request")
       if not prompts[0].strip(): return self.send(400, dict(error=dict(message="nothing to continue", type="invalid_request_error")))
       max_tokens = max(1, min(int(body.get("max_tokens", body.get("max_new_tokens", 200))), lm.max_context - 2 - max(lm.count(p) for p in prompts)))
       temperature, top_k, seed = float(body.get("temperature", 1.0)), int(body.get("top_k", 0)), body.get("seed")
@@ -124,14 +133,14 @@ class ApiHandler(BaseHTTPRequestHandler):
         self.wfile.write(f"data: {json.dumps(dict(id=cid, object=obj + '.chunk', created=created, model=MODEL_ID, choices=choices), ensure_ascii=False)}\n\n".encode("utf-8"))
         self.wfile.flush()
       try:
-        if chat: chunk([dict(index=0, delta=dict(role="assistant", content=""), finish_reason=None)])
+        if chat: chunk([dict(index=i, delta=dict(role="assistant", content=""), finish_reason=None) for i in range(len(prompts))])
         with lm.lock:
           gen = api.generate(prompts, max_tokens, temperature, seed, top_k, guide)
           try:
             for row, piece in gen:
               if not piece: continue
               texts[row] += piece; gens[row] += 1; usage_tokens += 1
-              if chat: chunk([dict(index=0, delta=dict(content=piece), finish_reason=None)])
+              if chat: chunk([dict(index=row, delta=dict(content=piece), finish_reason=None)])
               else: chunk([dict(index=row, text=piece, logprobs=None, finish_reason=None)])
           finally: gen.close()                 # a client gone in the middle: the lock is given back
           last = dict(lm.last)
@@ -142,7 +151,7 @@ class ApiHandler(BaseHTTPRequestHandler):
         self.wfile.write(f"data: {json.dumps(dict(error=dict(message=f'the stick failed: {e}', type='server_error')))}\n\n".encode("utf-8"))
         self.wfile.write(b"data: [DONE]\n\n"); self.wfile.flush()
         return
-      ends = [dict(index=0, delta={}, finish_reason=finish(0, last))] if chat else \
+      ends = [dict(index=i, delta={}, finish_reason=finish(i, last)) for i in range(len(prompts))] if chat else \
               [dict(index=i, text="", logprobs=None, finish_reason=finish(i, last)) for i in range(len(prompts))]
       chunk(ends)
       if body.get("stream_options", {}).get("include_usage") if isinstance(body.get("stream_options"), dict) else False:
@@ -161,7 +170,7 @@ class ApiHandler(BaseHTTPRequestHandler):
       return self.send(503, dict(error=dict(message=f"the stick failed: {e}", type="server_error")))
     total = sum(counts) + sum(gens)
     if chat:
-      choices = [dict(index=0, message=dict(role="assistant", content=texts[0]), logprobs=None, finish_reason=finish(0, last))]
+      choices = [dict(index=i, message=dict(role="assistant", content=texts[i]), logprobs=None, finish_reason=finish(i, last)) for i in range(len(prompts))]
     else:
       choices = [dict(text=(prompts[i] if echo else "") + texts[i], index=i, logprobs=None, finish_reason=finish(i, last)) for i in range(len(prompts))]
     self.send(200, dict(id=cid, object=obj, created=created, model=MODEL_ID, choices=choices,
@@ -206,4 +215,7 @@ if __name__ == "__main__":
     LM.generate_batch([chaud] * b, 2, 0.0)
     print(f"warm: batch of {b} compiled in {time.perf_counter() - st1:.1f} s", flush=True)
   print(f"{MODEL_ID} on the stick ({LM.path} path, {LM.clock} clock), ready in {time.perf_counter() - st:.1f} s: http://127.0.0.1:{a.port}/v1", flush=True)
-  api_server(Api(LM, MODEL_ID, GUIDE, Stick()), a.port).serve_forever()
+  stick = Stick()
+  srv = api_server(Api(LM, MODEL_ID, GUIDE, stick), a.port)
+  stick.register(srv)
+  srv.serve_forever()

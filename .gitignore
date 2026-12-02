@@ -29,6 +29,13 @@ runs/
 *.npy
 *.bin
 *.db
+# passages of a private corpus, and what belongs to a checkpoint: they live next to it, outside the tree
+*.calib.txt
+*.tokens.txt
+*.ranges.json
+*.res.json
+*.layer-quants.json
+*.layers
 
 # what the boot tasks ran (tools\install_boot_task.cmd)
 boot_task.log

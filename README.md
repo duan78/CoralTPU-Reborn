@@ -160,7 +160,7 @@ About 6,000 tokens per second on a 16-core processor in mixed precision: 100 mil
 | `train\quant_twin.py`, `train\qat.py` | the stick's 8-bit arithmetic as a float model: what it costs, operation by operation; fine-tune a checkpoint under it, on a processor or on a card |
 | `tools\` | two scheduled tasks that boot the stick by themselves, at sign-in and when it is plugged (`install_boot_task.cmd`) |
 | `docs\` | the language model and the detailed results, in English and in French |
-| `patches\tinycoral-windows.patch` | the Windows port of tinycoral (6 files, +295 / −15), applied as it is on a fresh clone of version 6079494 |
+| `patches\tinycoral-windows.patch` | the Windows port and fused-layer generator for tinycoral (10 files, +1532 / −20), applied as it is on a fresh clone of version 6079494 |
 | `bench\` | `anatomy.py` (what a compiled model asks of the stick, without touching it), `catalog.py` (time a folder of models), `compare.py`, `endurance.py`, `samesign.py`, `ssd_check.py`, `ssd_reference.py`, `native_py39.py` (the old stack), `llm_check.py`, `llm_vs_upstream.py`, `llm_endurance.py`, `server_check.py` |
 | `results\` | the measurements of 28 November 2026 |
 | `.github\` | what needs no stick, checked at every push; the issue forms (a bug, a run on another machine) |
@@ -171,8 +171,12 @@ The port, in `patches\tinycoral-windows.patch`:
 |---|---|
 | `coral/usbwin.py` (new) | the driver on WinUSB: no libusb, no DLL to find. The reads of a batch are all pending before the first send, as under libusb; control transfers, the boot ones included. The thread waits for the stick by polling for up to `CORAL_SPIN` microseconds (200), then sleeps on an event: a block of the language model answers in 175 us, and sleeping until then costs wake-ups and a cooled core |
 | `coral/usbdev.py` | under Windows, provides the same names from `usbwin.py` |
-| `coral/device.py` | the exclusive-access lock used `fcntl`, Unix only: a byte-range lock under Windows |
+| `coral/device.py` | the exclusive-access lock used `fcntl`, Unix only: a byte-range lock under Windows, and `close()` releases handles and lock |
+| `coral/runtime.py` | pre-wraps static instruction and parameter chunks once per executable |
 | `coral/install.py` | the symbolic link to tinygrad needs a privilege: a copy instead |
+| `coral/codegen/fused_layer.py` (new) | one-program-a-layer generator for the batch path (`llm_reborn.FusedLayers`), byte-identical to `edgetpu_compiler` |
+| `docs/isa/codegen_fused_layer.md` (new) | ISA and layout notes for the fused-layer generator |
+| `test/test_codegen_fused_layer.py` (new) | tests for the fused-layer generator |
 | `bench/hw_session.py` | finds the interpreter when the virtual environment is elsewhere |
 | `README.md` | the Windows lines |
 
