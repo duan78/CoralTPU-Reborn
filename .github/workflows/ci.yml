@@ -38,8 +38,8 @@ jobs:
       - name: packages
         run: |
           python -m pip install -q --upgrade pip
-          python -m pip install -q numpy tokenizers
-          python -m pip install -q -e tinycoral/tinygrad-src -e tinycoral
+          python -m pip install -q numpy tokenizers pillow
+          python -m pip install -q -e tinycoral/tinygrad-src -e "tinycoral[tools]"
           python -m pip install -q torch --index-url https://download.pytorch.org/whl/cpu
       - name: the CORAL device in tinygrad (what setup.cmd's sixth step does)
         run: python -m coral.install

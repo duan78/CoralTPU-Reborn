@@ -22,6 +22,7 @@ def dernieres(modele, toks:list[int]) -> np.ndarray:
   with torch.no_grad(): return modele(torch.tensor([toks], dtype=torch.long))[0, -1].float().numpy()
 
 if __name__ == "__main__":
+  for s in (sys.stdout, sys.stderr): s.reconfigure(encoding="utf-8", errors="replace")
   ck = HERE / "tinycoral" / "models" / "stories15M.bin"
   if not ck.exists(): sys.exit(f"no {ck}: setup.cmd or get_models.py brings it")
   cfg, w = lr.load_checkpoint(ck)
@@ -147,26 +148,30 @@ if __name__ == "__main__":
   out1 = tok.decode(1, party[0], b1) + tok.decode(party[0], party[1], b1)
   out0 += tok.decode(euro[0], euro[1], b0) + tok.decode(euro[1], euro[2], b0)
   out1 += tok.decode(party[1], party[2], b1) + tok.decode(party[2], party[3], b1)
-  check("per-row UTF-8 byte fallback does not leak between batch rows", out0 == "€" and out1 == "🎉", f"{out0!r} / {out1!r}")
+  check("per-row UTF-8 byte fallback does not leak between batch rows", out0 == "€" and out1 == "🎉", f"{ascii(out0)} / {ascii(out1)}")
   # coral_reborn: load_image respects (H, W) on rectangular inputs, and vectorized tensor() matches the tiled layout
-  import coral_reborn as cr
-  from PIL import Image
-  with tempfile.TemporaryDirectory() as d:
-    impath = pathlib.Path(d) / "rect.png"
-    Image.new("RGB", (60, 30), (10, 20, 30)).save(impath)
-    arr = cr.load_image(impath, (20, 40))
-    check("coral_reborn.load_image takes (H, W) and returns shape (H, W, 3)", arr.shape == (20, 40, 3), str(arr.shape))
-  lay_fake = types.SimpleNamespace(y=2, x=3, z=4, output_layout=dict(
-      y_tile=[0, 2], x_tile=[0, 1, 1], tile_byte_offset=[0, 32, 64, 96],
-      y_local_y_offset=[0, 1], x_local_row_size=[8, 8, 8], x_local_byte_offset=[0, 0, 4]))
-  raw_buf = bytes(range(128))
-  ref_t = np.empty((2, 3, 4), np.uint8)
-  L = lay_fake.output_layout
-  for rr in range(2):
-    for cc in range(3):
-      ss = L["tile_byte_offset"][L["y_tile"][rr] + L["x_tile"][cc]] + L["y_local_y_offset"][rr] * L["x_local_row_size"][cc] + L["x_local_byte_offset"][cc]
-      ref_t[rr, cc] = np.frombuffer(raw_buf, np.uint8)[ss:ss + 4]
-  check("coral_reborn.tensor vectorized gather matches tiled layout", np.array_equal(cr.tensor(lay_fake, raw_buf), ref_t))
+  try:
+    import coral_reborn as cr
+    from PIL import Image
+  except ImportError:
+    print("INFO  no tflite/pillow: coral_reborn vision checks not tried")
+  else:
+    with tempfile.TemporaryDirectory() as d:
+      impath = pathlib.Path(d) / "rect.png"
+      Image.new("RGB", (60, 30), (10, 20, 30)).save(impath)
+      arr = cr.load_image(impath, (20, 40))
+      check("coral_reborn.load_image takes (H, W) and returns shape (H, W, 3)", arr.shape == (20, 40, 3), str(arr.shape))
+    lay_fake = types.SimpleNamespace(y=2, x=3, z=4, output_layout=dict(
+        y_tile=[0, 2], x_tile=[0, 1, 1], tile_byte_offset=[0, 32, 64, 96],
+        y_local_y_offset=[0, 1], x_local_row_size=[8, 8, 8], x_local_byte_offset=[0, 0, 4]))
+    raw_buf = bytes(range(128))
+    ref_t = np.empty((2, 3, 4), np.uint8)
+    L = lay_fake.output_layout
+    for rr in range(2):
+      for cc in range(3):
+        ss = L["tile_byte_offset"][L["y_tile"][rr] + L["x_tile"][cc]] + L["y_local_y_offset"][rr] * L["x_local_row_size"][cc] + L["x_local_byte_offset"][cc]
+        ref_t[rr, cc] = np.frombuffer(raw_buf, np.uint8)[ss:ss + 4]
+    check("coral_reborn.tensor vectorized gather matches tiled layout", np.array_equal(cr.tensor(lay_fake, raw_buf), ref_t))
   # _batch_stream regressions: exact per-row step budget on heterogeneous prompts, and post-guide top_k truncation
   class _StubFwd:
     numpy = True
