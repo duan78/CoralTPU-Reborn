@@ -20,10 +20,12 @@
   main { padding:0 22px 18px; }
   .view { display:grid; grid-template-columns: minmax(320px, 440px) 1fr; gap:18px; padding-top:18px; align-items:start; }
   .view[hidden] { display:none; }
+  .view.chat { grid-template-columns: minmax(320px, 780px); justify-content:center; }
   @media (max-width: 900px) { .view { grid-template-columns: 1fr; } }
   .panel { background:var(--panel); border:1px solid var(--border); border-radius:8px; padding:14px; }
   label { display:block; font-size:12px; color:var(--muted); margin:10px 0 3px; }
   textarea { width:100%; min-height:170px; resize:vertical; background:var(--bg); color:var(--text); border:1px solid var(--border); border-radius:6px; padding:10px; font:14px/1.45 ui-monospace, Consolas, monospace; }
+  #message { min-height:66px; font:15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
   input[type=number] { width:92px; background:var(--bg); color:var(--text); border:1px solid var(--border); border-radius:6px; padding:4px 7px; font:inherit; }
   input[type=text] { width:100%; background:var(--bg); color:var(--text); border:1px solid var(--border); border-radius:6px; padding:8px 10px; font:15px/1.3 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
   .row { display:flex; flex-wrap:wrap; gap:6px 16px; }
@@ -37,7 +39,7 @@
   .card .text { white-space:pre-wrap; overflow-wrap:anywhere; font:14px/1.5 ui-monospace, Consolas, monospace; min-height:120px; flex:1; }
   .card .bar { display:flex; justify-content:space-between; align-items:center; gap:10px; color:var(--muted); font-size:12px; margin-top:8px; }
   .hint { color:var(--muted); font-size:12px; margin-top:10px; min-height:18px; }
-  .text.cursor::after { content:"▍"; color:var(--busy); animation: blink 1s steps(1) infinite; }
+  .text.cursor::after, .bulle.cursor::after { content:"▍"; color:var(--busy); animation: blink 1s steps(1) infinite; }
   @keyframes blink { 50% { opacity:0; } }
   details { margin-top:10px; font-size:12px; color:var(--muted); }
   summary { cursor:pointer; }
@@ -48,6 +50,10 @@
   #page h3 { font-size:15px; margin:16px 0 4px; color:var(--text); }
   #page p { margin:0 0 8px; }
   #page.vide { color:var(--muted); font-size:14px; }
+  #fil { display:flex; flex-direction:column; gap:10px; min-height:320px; max-height:56vh; overflow:auto; padding:6px 2px; margin-top:8px; }
+  .bulle { max-width:86%; padding:9px 13px; border-radius:12px; white-space:pre-wrap; overflow-wrap:anywhere; line-height:1.5; }
+  .bulle.user { align-self:flex-end; background:#1f6feb2e; border:1px solid #1f6feb66; }
+  .bulle.assistant { align-self:flex-start; background:var(--bg); border:1px solid var(--border); }
 </style>
 </head>
 <body>
@@ -59,6 +65,7 @@
 <nav class="tabs">
   <button class="tab on" data-tab="playground">Playground</button>
   <button class="tab" data-tab="page" id="tabpage" hidden>Écrire une page</button>
+  <button class="tab" data-tab="chat">Chat</button>
 </nav>
 <main>
   <div class="view" id="view-playground">
@@ -89,20 +96,42 @@
       <input id="keyword" type="text" placeholder="Bottes en cuir femme" spellcheck="false">
       <div class="row">
         <div><label for="variantes">Propositions par bloc</label><input id="variantes" type="number" min="2" max="12" step="1" value="6"></div>
+        <div><label for="verifs">Vérifications (LanguageTool, classement)</label><input id="verifs" type="checkbox" checked style="width:auto"></div>
       </div>
       <div class="row" style="margin-top:14px">
         <button class="primary" id="ecrire">Écrire la page</button>
         <button id="copier" disabled>Copier</button>
       </div>
-      <div class="hint" id="pstatus">Le modèle propose plusieurs textes pour chaque partie de la page, chacun passe par les règles, la page retient les propres.</div>
+      <div class="hint" id="pstatus">Cochée : chaque proposition passe par LanguageTool et le modèle en flottant les classe (environ une minute). Décochée : la première proposition de chaque bloc est retenue, à pleine vitesse (environ dix secondes).</div>
       <details><summary>Le déroulé et toutes les propositions</summary><pre id="pjournal"></pre></details>
     </section>
     <section class="panel"><article id="page" class="vide">La page apparaîtra ici.</article></section>
   </div>
+  <div class="view chat" id="view-chat" hidden>
+    <section class="panel">
+      <label for="sujet">Sujet (facultatif) : ce dont tu parles, comme une requête du site.</label>
+      <input id="sujet" type="text" placeholder="Bottes en cuir femme" spellcheck="false">
+      <div id="fil"></div>
+      <label for="message">Message</label>
+      <textarea id="message" spellcheck="false" placeholder="Écris ta question…"></textarea>
+      <div class="row">
+        <div><label for="tchat">Température</label><input id="tchat" type="number" min="0" max="2" step="0.05" value="0.4"></div>
+        <div><label for="kchat">Top-k (0: all)</label><input id="kchat" type="number" min="0" max="32000" step="1" value="40"></div>
+        <div><label for="jchat">Max tokens</label><input id="jchat" type="number" min="8" max="255" step="1" value="110"></div>
+        <div id="guidechat" hidden><label for="gdc">Guided decoding <span id="guideinfochat"></span></label><input id="gdc" type="checkbox" checked style="width:auto"></div>
+      </div>
+      <div class="row" style="margin-top:14px">
+        <button class="primary" id="envoyer">Envoyer</button>
+        <button id="stopchat" disabled>Stop</button>
+        <button id="effacer">Effacer</button>
+      </div>
+      <div class="hint" id="cstatus">Entrée envoie, Maj+Entrée va à la ligne. Le modèle n'a que 256 jetons de mémoire : seuls les derniers tours comptent.</div>
+    </section>
+  </div>
 </main>
 <script>
 const $ = (id) => document.getElementById(id);
-let controller = null, pcontroller = null, cards = [], markdown = "";
+let controller = null, pcontroller = null, ccontroller = null, cards = [], markdown = "", historique = [], enCours = false, chat_pret = false;
 
 async function presets() {
   try {
@@ -126,13 +155,31 @@ async function health() {
       : `${h.path} path · ${h.clock} clock · ${h.context} tokens of context at most · up for ${Math.floor(h.uptime_s / 60)} min`;
     $("dot").classList.toggle("away", !!h.stick && h.stick !== "ok");
     $("guidediv").hidden = !h.guide;                              // the server was given a guide: the box appears, ticked
+    $("guidechat").hidden = !h.guide;
     $("tabpage").hidden = !h.writer;                              // the server was given a page writer: its tab appears
+    if (!chat_pret && h.chat_defaults) {                          // the server's chat formatter says how to start (temperature, tokens...)
+      for (const [k, v] of Object.entries(h.chat_defaults)) { const champ = { temperature: "tchat", top_k: "kchat", max_tokens: "jchat" }[k]; if (champ) $(champ).value = v; }
+      if (h.chat_defaults.hint) $("cstatus").textContent = h.chat_defaults.hint;
+    }
+    chat_pret = true;
   } catch (e) { $("info").textContent = "the server does not answer"; }
 }
 
 function onglet(nom) {
   for (const b of document.querySelectorAll(".tab")) b.classList.toggle("on", b.dataset.tab === nom);
-  $("view-playground").hidden = nom !== "playground"; $("view-page").hidden = nom !== "page";
+  $("view-playground").hidden = nom !== "playground"; $("view-page").hidden = nom !== "page"; $("view-chat").hidden = nom !== "chat";
+}
+
+async function lire_flux(url, corps, signal, traiter) {
+  // the server's events of one request, one by one
+  const response = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(corps), signal });
+  if (!response.ok) throw new Error((await response.json()).error?.message || response.statusText);
+  const reader = response.body.getReader(), decoder = new TextDecoder(); let buffer = "";
+  for (;;) {
+    const { value, done } = await reader.read(); if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    let i; while ((i = buffer.indexOf("\n\n")) >= 0) { const raw = buffer.slice(0, i); buffer = buffer.slice(i + 2); if (raw.startsWith("data: ")) traiter(JSON.parse(raw.slice(6))); }
+  }
 }
 
 function handle(ev) {
@@ -205,18 +252,49 @@ async function ecrirePage() {
   if (!keyword || pcontroller) return;
   pcontroller = new AbortController();
   $("ecrire").disabled = true; $("copier").disabled = true; $("dot").classList.add("busy");
-  $("page").innerHTML = "La page s'écrit…"; $("page").classList.add("vide"); $("pjournal").textContent = ""; $("pstatus").textContent = "la page s'écrit… (environ une minute)";
+  $("page").innerHTML = "La page s'écrit…"; $("page").classList.add("vide"); $("pjournal").textContent = ""; $("pstatus").textContent = "la page s'écrit…";
   try {
-    const response = await fetch("page", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ keyword, variantes: parseInt($("variantes").value) }), signal: pcontroller.signal });
-    if (!response.ok) throw new Error((await response.json()).error?.message || response.statusText);
-    const reader = response.body.getReader(), decoder = new TextDecoder(); let buffer = "";
-    for (;;) {
-      const { value, done } = await reader.read(); if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      let i; while ((i = buffer.indexOf("\n\n")) >= 0) { const raw = buffer.slice(0, i); buffer = buffer.slice(i + 2); if (raw.startsWith("data: ")) handlePage(JSON.parse(raw.slice(6))); }
-    }
+    const corps = { keyword, variantes: parseInt($("variantes").value), verifs: $("verifs").checked };
+    await lire_flux("page", corps, pcontroller.signal, handlePage);
   } catch (e) { $("pstatus").textContent = e.name === "AbortError" ? "arrêté" : e.message; if (!markdown) $("page").textContent = "La page n'a pas pu être écrite."; }
   finally { $("ecrire").disabled = false; $("dot").classList.remove("busy"); pcontroller = null; }
+}
+
+// --- the chat: piece (a text piece of the answer), done (the whole answer), error
+function bulle(role, texte) {
+  const b = document.createElement("div"); b.className = "bulle " + role; b.textContent = texte || "";
+  $("fil").appendChild(b); $("fil").scrollTop = $("fil").scrollHeight; return b;
+}
+function phrase_complete(texte) {                          // an answer cut by the token limit: kept up to its last sentence
+  const m = texte.match(/^[\s\S]*[.!?»"”)]\s*/); return (m ? m[0] : texte).trim();
+}
+function handleChat(ev, b) {
+  if (ev.type === "piece") b.textContent += ev.text;
+  else if (ev.type === "done") {
+    b.textContent = ev.answer.trim();
+    $("cstatus").textContent = `${ev.answer.length} signes en ${ev.wall_s} s · ${ev.tokens} jetons · ${ev.tok_s.toFixed(0)} jetons/s` + (ev.stop_reason === "length" ? " · coupé par la limite de jetons" : "");
+  } else if (ev.type === "error") $("cstatus").textContent = ev.message;
+}
+async function envoyer() {
+  const texte = $("message").value.trim();
+  if (!texte || enCours) return;
+  enCours = true; historique.push({ role: "user", content: texte }); $("message").value = "";
+  bulle("user", texte); const b = bulle("assistant", ""); b.classList.add("cursor");
+  $("envoyer").disabled = true; $("stopchat").disabled = false; $("dot").classList.add("busy"); $("cstatus").textContent = "le modèle écrit…";
+  ccontroller = new AbortController();
+  let reponse = "";
+  try {
+    const sujet = $("sujet").value.trim();
+    const corps = { messages: historique, temperature: parseFloat($("tchat").value), top_k: parseInt($("kchat").value), max_tokens: parseInt($("jchat").value),
+                    guide: !$("guidechat").hidden && $("gdc").checked };
+    if (sujet) corps.context = sujet;
+    await lire_flux("chat", corps, ccontroller.signal, (ev) => { handleChat(ev, b); if (ev.type === "done") reponse = ev.stop_reason === "length" ? phrase_complete(ev.answer) : ev.answer.trim(); });
+  } catch (e) { $("cstatus").textContent = e.name === "AbortError" ? "arrêté" : e.message; }
+  finally {
+    if (reponse) { b.textContent = reponse; historique.push({ role: "assistant", content: reponse }); }
+    else { b.remove(); historique.pop(); if (!historique.length) $("cstatus").textContent = ""; }
+    b.classList.remove("cursor"); $("envoyer").disabled = false; $("stopchat").disabled = false; $("dot").classList.remove("busy"); enCours = false; ccontroller = null;
+  }
 }
 
 document.querySelectorAll(".tab").forEach((b) => b.onclick = () => onglet(b.dataset.tab));
@@ -227,6 +305,10 @@ $("prompt").addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.ctr
 $("ecrire").onclick = ecrirePage;
 $("keyword").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); ecrirePage(); } });
 $("copier").onclick = () => { navigator.clipboard.writeText(markdown); $("copier").textContent = "Copié"; setTimeout(() => $("copier").textContent = "Copier", 1200); };
+$("envoyer").onclick = envoyer;
+$("stopchat").onclick = () => ccontroller && ccontroller.abort();
+$("effacer").onclick = () => { if (!enCours) { historique = []; $("fil").innerHTML = ""; $("cstatus").textContent = ""; } };
+$("message").addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); envoyer(); } });
 health(); presets(); setInterval(health, 10000);
 </script>
 </body>

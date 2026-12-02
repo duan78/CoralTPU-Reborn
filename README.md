@@ -154,7 +154,7 @@ About 6,000 tokens per second on a 16-core processor in mixed precision: 100 mil
 | `examples\detect.py`, `examples\classify.py` | objects and faces on a picture; what it shows |
 | `labels\` | the lists of classes that go with Google's models |
 | `llm_reborn.py`, `get_models.py` | `TinyLM`: a llama2.c checkpoint on the stick, alone or in batches; fetch TinyStories and its vocabulary |
-| `examples\chat.py`, `examples\llm_server.py`, `examples\web.py` | write a story with the model; the OpenAI-compatible API; a page to try it in a browser. All three take a decoding guide with `--guide`; the page also takes a page writer with `--writer` (docs\llm.md, "Write a page") |
+| `examples\chat.py`, `examples\llm_server.py`, `examples\web.py` | write a story with the model; the OpenAI-compatible API; a page to try it in a browser. All three take a decoding guide with `--guide`; the page also takes a page writer with `--writer` (docs\llm.md, "Write a page") and a chat form with `--chat` ("Chat") |
 | `examples\guide_basic.py` | a decoding guide (docs\llm.md): what every candidate token has against it. This one forbids a word after itself and a sentence already written |
 | `train\build_tokens.py`, `train\train_model.py`, `train\average_models.py`, `train\check_model.py` | train, on a processor or on a CUDA GPU, a model of the 15M's shape on a corpus of your own, average its last checkpoints, export it for the stick, check all that without the stick |
 | `train\quant_twin.py`, `train\qat.py` | the stick's 8-bit arithmetic as a float model: what it costs, operation by operation; fine-tune a checkpoint under it, on a processor or on a card |

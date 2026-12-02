@@ -129,6 +129,18 @@ if __name__ == "__main__":
       fin = page_done(ev)
       check("the page writer streams its steps, then the page", fin is not None and any(e.get("type") == "etape" for e in ev) and "# a little dog" in str(fin.get("markdown", "")),
             f"{len(ev)} events, {str(fin.get('markdown', ''))[:70]!r}")
+    # --- the chat tab (the default form: the messages' contents)
+    (code, _, raw) = call(port, "/chat", dict(messages=[]))
+    check("a chat without messages is refused with 400", code == 400, raw[:80].decode("utf-8", "replace"))
+    ev = events(port, "/chat", dict(messages=[dict(role="user", content=debut)], max_tokens=10, temperature=0))
+    fin = page_done(ev)
+    check("the chat streams an answer, then says done", fin is not None and isinstance(fin.get("answer"), str) and fin.get("answer") == rows_of(ev).get(0, "") and fin.get("stop_reason") in ("stop", "end", "length"),
+          f"{len(ev)} events, {str(fin.get('answer', ''))[:50]!r}, {fin.get('stop_reason') if fin else None}")
+    ev = events(port, "/chat", dict(messages=[dict(role="user", content=debut)], max_tokens=8, temperature=0, stop=["e"]))
+    fin = page_done(ev)
+    check("the chat stops at a stop string", fin is not None and fin.get("stop_reason") == "stop" and len(fin.get("answer", "")) >= 1 and "e" not in fin.get("answer", ""), str(fin.get("answer"))[:40] if fin else "no done")
+    (code, _, raw) = call(port, "/chat", dict(messages=[dict(role="user", content=debut), dict(role="assistant", content="...")], max_tokens=5))
+    check("a chat whose last message is the model's is refused with 400", code == 400, raw[:80].decode("utf-8", "replace"))
     print("ALL PASS" if ok else "FAILURES", flush=True)
   finally:
     if srv is not None:
