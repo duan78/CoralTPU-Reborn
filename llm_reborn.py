@@ -598,7 +598,8 @@ def chip_programs(Ps:list[int], qm:list, qb:list, pl:list, workers:int=8, local:
   The signature is the one Chip calls (stories_chip.programs)"""
   import pickle
   from coral.codegen import layer as LY
-  key = hashlib.sha1(json.dumps([qm, qb, Ps, local]).encode()).hexdigest()[:12]
+  from coral.codegen import attention as A
+  key = hashlib.sha1(json.dumps([qm, qb, Ps, local, A.FIXED]).encode()).hexdigest()[:12]      # the kept-cache programs differ
   cache = MODELS / f"chip_programs_{key}.pickle"
   if cache.exists():
     with cache.open("rb") as f: return pickle.load(f)
@@ -619,13 +620,13 @@ def tokens_next_to(path:pathlib.Path) -> np.ndarray|None:
   if not f.is_file(): return None
   return np.unique(np.array([int(x) for x in f.read_text(encoding="utf-8-sig").split()], np.int64))
 
-def chip_object(lw:dict, qm:list, qb:list, max_context:int, token_ids:np.ndarray|None, mock:bool, tpu):
-  """tinycoral's chip object (stories_chip.Chip: the whole model in one program per token), its classifier on the checkpoint's
+def chip_object(lw:dict, qm:list, qb:list, max_context:int, token_ids:np.ndarray|None, mock:bool, tpu, keep:bool=False):
+  """the chip object (stories_chip.Chip: the whole model in one program per token), its classifier on the checkpoint's
   tokens only when there is a list of them: works on both the real stick and MOCKCORAL=1"""
   import stories_chip
   from coral.codegen import layer as LY
   from coral.runtime import run_executable
-  if token_ids is None: return stories_chip.Chip(lw, qm, qb, max_context, mock=mock, local=True, tpu=tpu)
+  if token_ids is None: return stories_chip.Chip(lw, qm, qb, max_context, mock=mock, local=True, tpu=tpu, keep=keep)
   class Restricted(stories_chip.Chip):
     def __init__(self, *a, token_ids, **k):
       super().__init__(*a, **k)
@@ -659,7 +660,7 @@ def chip_object(lw:dict, qm:list, qb:list, max_context:int, token_ids:np.ndarray
       logits = self.hors.copy()
       logits[self.token_ids] = self.step_compact(tok, pos, logits=True)
       return logits
-  return Restricted(lw, qm, qb, max_context, token_ids=token_ids, mock=mock, local=True, tpu=tpu)
+  return Restricted(lw, qm, qb, max_context, token_ids=token_ids, mock=mock, local=True, tpu=tpu, keep=keep)
 
 # *** the object ***
 class TinyLM:
@@ -667,7 +668,8 @@ class TinyLM:
   CHIP_SHAPE), "fused", "matmuls", or "auto": chip for one prompt when the checkpoint has its shape, fused otherwise (matmuls
   when the layers are too heavy for the chip). One per process"""
   def __init__(self, model:str="tinystories15m", tokenizer:str|None=None, clock:str="max", path:str="auto", argmax_from:int=64, ranges:dict|None=None,
-               calib_text:str|pathlib.Path|None=None, name:str|None=None, lean:bool=True, tokens:bool=True, layers:bool|None=None):
+               calib_text:str|pathlib.Path|None=None, name:str|None=None, lean:bool=True, tokens:bool=True, layers:bool|None=None,
+               keep:bool=True):
     """ranges: calibration ranges to use instead of this checkpoint's own (bench/llm_vs_upstream.py compares with tinycoral's).
     calib_text: what the float model is run on to find them, in the checkpoint's language and domain (a few passages
     separated by |, or their file; none: the file next to the checkpoint, see calib_text_for); name: what to call the model
@@ -675,7 +677,9 @@ class TinyLM:
     False: tinygrad's, as tinycoral's examples do. tokens: False ignores the list of the checkpoint's tokens next to it
     (tokens_next_to), when there is one. layers: the batch path with one program a layer (FusedLayers) when the checkpoint
     has the ranges of its residual stream next to it (residual_next_to); without them, three programs a layer. None (default):
-    so when a <stem>.layers file sits next to the checkpoint (layers_next_to), else three programs a layer; True and False decide"""
+    so when a <stem>.layers file sits next to the checkpoint (layers_next_to), else three programs a layer; True and False decide.
+    keep: the chip path keeps the conversation's memory on the chip between two tokens (3 December 2026: byte-identical outputs on
+    256 positions, 8.34 -> 5.71 ms a call at the last); False sends it again at every token, as before"""
     self.path_file = model_path(model)
     self.tok_file = model_path(tokenizer) if tokenizer else (tokenizer_next_to(self.path_file) or MODELS / KNOWN.get(model.lower() if isinstance(model, str) else "", ("", "tokenizer.bin"))[1])
     self.cfg, self.w = load_checkpoint(self.path_file)
@@ -709,7 +713,7 @@ class TinyLM:
         stories_chip.programs = chip_programs            # built here, and kept: see chip_programs
         r = runner()                                     # the device: None with MOCKCORAL=1, then the chip's bit model runs on the PC
         _, lw = LY.load_checkpoint(self.path_file)
-        self.chip = chip_object(lw, *calibration(lw), self.cfg["max_context"], self.token_ids, mock=r is None, tpu=r and r.tpu)
+        self.chip = chip_object(lw, *calibration(lw), self.cfg["max_context"], self.token_ids, mock=r is None, tpu=r and r.tpu, keep=keep)
     if self.path == "chip" and self.chip is None: self.path = "fused"
     if self.path == "matmuls" and not self.fits:
       print(f"{self.name}: {layer_bytes(self.cfg, self.w) / 1e6:.1f} MB of layer weights, more than the chip keeps: they cross usb on every "
@@ -753,6 +757,12 @@ class TinyLM:
       r._own(owner_key)
     return r
 
+  def _chip_lost(self) -> bool:
+    """another program took the stick since this object's last call: what it kept there (the weights, the K / V rows) is gone"""
+    from coral.tpu import runner
+    r = runner()
+    return r is not None and r.owner != (id(self.chip), "chip")
+
   def generate(self, prompt:str, max_new_tokens:int=200, temperature:float=0.0, seed:int|None=None, top_k:int=0, guide=None) -> str:
     """the prompt, continued by the model: a story in llama2.c's TinyStories, up to max_new_tokens or until the model ends it"""
     return "".join(self.stream(prompt, max_new_tokens, temperature, seed, top_k, guide))
@@ -774,6 +784,13 @@ class TinyLM:
     self._chip()                                                 # first: the batch pass may have put other weights on the chip
     try:
       for pos in range(min(plen + steps - 1, self.max_context)): # at most steps new tokens: the first comes with the prompt's last
+        if getattr(self.chip, "keep", False) and pos and self._chip_lost():
+          # the memory of the conversation stays on the chip: another program has just overwritten it. The weights again if they were
+          # replaced too, then every position passed is played again without a word (2 to 6 ms each)
+          self._chip()
+          for p in range(pos):
+            if compact: self.chip.step_compact(toks[p], p, logits=False)
+            else: self.chip.step(toks[p], p)
         if pos == plen - 1: st = time.perf_counter()  # every token of the prompt fills the cache: time what follows it
         if compact:
           lg = self.chip.step_compact(toks[pos], pos, logits=(pos >= plen - 1))

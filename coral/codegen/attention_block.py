@@ -209,7 +209,7 @@ def slot_copies(e:Emitter, g:A.Geom, src:int, X:int):
   """the new row (6 heads x 48 bytes at narrow src, on every tile) into position P-1 of a [rows][cols][48] block at X: one reformat copy
   through the identity row on each tile of the last tile column that holds positions (attention.q_broadcast's copies)"""
   cl = max(c for c in range(4) if g.cols[c])
-  j, s = g.P - 1 - g.p0(cl), g.cols[cl]
+  j, s = g.P - 1 - g.p0(cl), g.sc(cl)          # the row of position P-1; the heads are s slots apart in the block
   per = [A.chain_copy(src + DH * HEAD0[t // 4], X + DH * j, HW, 1, ROWS[t // 4], [HW, HW, HW * ROWS[t // 4]], [HW, HW * s, HW * s * ROWS[t // 4]])
          if t % 4 == cl else None for t in range(16)]
   for m, f in A._group(per): e.tile(OP.encode_op(**(f | dict(tile_mask=m, seq=e.seq))))

@@ -592,9 +592,13 @@ def narrow_sizes(g:A.Geom, L:int) -> dict:
   Y2 < H); QC / KC hold the RoPE products qc | qs 288 bytes apart (add_1d's distance); the 288-byte FC inputs XN, HN, O take 384
   bytes: a streamed FC's op walks its input in fills of 32 words (the last one partial)"""
   core = A.narrow_sizes(g)
+  if (A.FIXED is not None):                                    # the KV cache stays on the chip: one block per layer, and no staging for it
+    core = core | dict(Stg=64, XK=core["XK"] * L, XV=core["XV"] * L)
   return dict(Stg=core["Stg"], C=16, Yo=320, Y2=320, Xc=320, Xs=320, R=192, Z=16, XN=384, HN=384, Yq=320, Yk=320, Mr=256, QC=2 * DM,
               KC=2 * DM, Wm=64, Q=3 * DM * L, **{k: core[k] for k in ("XK", "XV", "Ms", "Ys", "S", "Pn", "Mv", "Yv")}, O=384, H1=HD,
               G=HD, Af=HD, H3=HD, Mm=HD, H=320, XG=320, XR=320)
+
+KV_STRIDE = 96 * 64               # bytes per layer's K block (and V block) when the KV cache is kept (attention.FIXED = 64)
 
 def model_alloc(P:int, L:int) -> dict:
   """our memory plan, nothing live at the same time shares memory. Narrow: narrow_sizes in order, 64-byte aligned. Wide (64-byte
@@ -604,18 +608,19 @@ def model_alloc(P:int, L:int) -> dict:
   [8064, 8192) and bias rows [8056, 8064); they overlap other stages' buffers in space only (every stage ends with a drain).
   Scalar memory: the attention core's scores and p."""
   g = A.Geom(P)
+  gs = A.Geom(256) if (A.FIXED is not None) else g             # every buffer sized once for the most positions: the addresses do not move with P
   a, at = {}, 0
-  for name, size in narrow_sizes(g, L).items():
+  for name, size in narrow_sizes(gs, L).items():
     a[name] = at
     at += round_up(size, 64)
   a["narrow_end"] = at
   wt = WIDE_TOP
-  for name, size in [("const", 4), ("outfifo", 4), ("unused", 8), ("in_kv", 8 * A.g4_of(P).c_in), ("mulfifo", 32), ("sumfifo", 16),
+  for name, size in [("const", 4), ("outfifo", 4), ("unused", 8), ("in_kv", 8 if (A.FIXED is not None) else 8 * A.g4_of(P).c_in), ("mulfifo", 32), ("sumfifo", 16),
                      ("smfifo", 8), ("pfifo", 4), ("bfifo", 4), ("relay", 4 * 2 * cdiv(P, 4)), ("addw", 16), ("qkvfifo", 4), ("ofifo", 4),
                      ("xfifo", 4)]:
     wt -= size
     a[name] = wt
-  a |= dict(l2fifo=L2FIFO, l2fifo2=L2FIFO2, hfifo=HFIFO, mfifo=MFIFO)
+  a |= dict(l2fifo=L2FIFO, l2fifo2=L2FIFO2, hfifo=HFIFO, mfifo=MFIFO, kv_stride=KV_STRIDE if (A.FIXED is not None) else 0)
   a["wide_bottom"] = min(wt, STREAM_BIAS, HFIFO, L2FIFO2)
   a["M"] = P
   a["p_smem_w"] = A.SMEM_TOP // 4 - 6 * P
@@ -712,7 +717,9 @@ def model_caching(pl:list[dict]) -> bytes:
 def fc_quants(q:dict) -> dict[str, dict]:
   return {m: B.fc_quant(q[i], q[w], q[o]) for m, (i, w, o) in QKEYS.items()}
 
-STOPS = ("x", "xn", "q", "k", "qc", "qs", "qkv", "att", "h", "hn", "h1", "g", "a", "h3", "m1", "m")   # prefix programs that end after a stage of a
+STOPS = ("x", "xn", "q", "k", "qc", "qs", "qkv", "sc", "ss", "sm", "pt", "pb", "pv", "att", "h", "hn", "h1", "g", "a", "h3", "m1", "m")
+# ... stage of a layer. In the attention core (timed on 3 December 2026, the memory kept on the chip): sc = the scores on the tiles,
+# ss = the scores in scalar memory, sm = the softmax computed, pt = p back on tile 0, pb = p on every tile, pv = the products p.V
 FFN_STOPS = ("h1", "g", "a", "h3", "m1")    # layer (bisection on the device); these output their 768-byte vector from tiles 0..11
 
 class Stop(Exception): pass
@@ -723,11 +730,13 @@ def stop_outputs(name:str, a:dict, l:int) -> list[tuple[int, int]]:
   Q = a["Q"] + 3 * DM * l
   return dict(x=[(a["XG"] if l == 0 else a["XR"], DM)], xn=[(a["XN"], DM)], q=[(a["Yq"], DM)], k=[(a["Yk"], DM)], qc=[(a["QC"], DM)],
               qs=[(a["QC"] + DM, DM)], qkv=[(Q, DM), (Q + DM, 2 * DM)],
+              **{n: [(a["XN"], DM)] for n in ("sc", "ss", "sm", "pt", "pb", "pv")},      # the attention core's stages: a vector to time them
               att=[(a["O"], DM)], h=[(a["H"], DM)], hn=[(a["HN"], DM)], h1=[(a["H1"], HD)], g=[(a["G"], HD)], a=[(a["Af"], HD)],
               h3=[(a["H3"], HD)], m1=[(a["Mm"], HD)], m=[(a["Mm"], HD // 2), (a["Mm"] + HD // 2, HD // 2)])[name]
 
 def layer_stages(e:Emitter, l:int, g:A.Geom, a:dict, q:dict, pl:dict, stop:tuple|None=None, reload_ident:bool=True, st:dict|None=None,
                  local:bool=False):
+  XK, XV = a["XK"] + l * a["kv_stride"], a["XV"] + l * a["kv_stride"]   # this layer's K and V blocks
   """layer l: the residual x (1-D layout at XG for layer 0, XR after) -> x_out (1-D layout at XR). stop = (layer, name): after that
   stage, put the stage's vector on tile 0 and raise Stop.
   The identity row: an L2 norm leaves it unusable on tile 0 and a streamed FC on its compute tiles (measured: the next MUL computes
@@ -761,11 +770,11 @@ def layer_stages(e:Emitter, l:int, g:A.Geom, a:dict, q:dict, pl:dict, stop:tuple
   use_ident()
   bcast(e, DM, a["XN"], 0x1e, a["xfifo"])
   # this layer's K and V cache rows (their input path copies through the identity row)
-  if P > 1:
+  if P > 1 and not (A.FIXED is not None):                      # (A.FIXED is not None): the rows 0..P-2 of every layer's block are those the earlier calls wrote
     use_ident()
-    A.input4d(e, P, a["Stg"], a["XK"], a["C"], a["const"], a["in_kv"], False)
+    A.input4d(e, P, a["Stg"], XK, a["C"], a["const"], a["in_kv"], False)
     e.sync(SC.sync_reset17)
-    A.input4d(e, P, a["Stg"], a["XV"], a["C"], a["const"], a["in_kv"], False)
+    A.input4d(e, P, a["Stg"], XV, a["C"], a["const"], a["in_kv"], False)
     e.sync(SC.sync_reset17)
   # q, k, v (1-D layout on tiles 0..4, q and k in the order SIGMA; v straight into its slot of Q), RoPE (swap(q) read as q[SWAPS])
   fc(G288, a["XN"], a["Yq"], "q")
@@ -793,28 +802,34 @@ def layer_stages(e:Emitter, l:int, g:A.Geom, a:dict, q:dict, pl:dict, stop:tuple
   if dest := sum(1 << t for t in range(1, 16) if g.cols[t % 4]): FC.broadcast(e, FC.FCGeom(64, 3 * DM), Q, 1, dest, a["qkvfifo"])
   e.sync(SC.sync_reset17)
   use_ident()
-  B.slot_copies(e, g, Q + DM, a["XK"])
-  B.slot_copies(e, g, Q + 2 * DM, a["XV"])
+  B.slot_copies(e, g, Q + DM, XK)
+  B.slot_copies(e, g, Q + 2 * DM, XV)
   e.sync(SC.sync_reset17)
   # the attention core (attention_block's, from the scores on)
   cq = B.core_quant(bq)
   def q_bcast(t): return (Q + DH * A.HEAD0[t // 4], [1, 0, DH, DH * A.ROWS[t // 4]], [DH, g.cols[t % 4], A.ROWS[t // 4]])
-  A.mul_stage(e, g, q_bcast, a["XK"], a["Ms"], a["Ys"], a["mulfifo"], a["const"], EL.mul_quant(cq["q"], cq["k"], cq["qk"]),
+  A.mul_stage(e, g, q_bcast, XK, a["Ms"], a["Ys"], a["mulfifo"], a["const"], EL.mul_quant(cq["q"], cq["k"], cq["qk"]),
               lambda t: A.HW * g.cols[t % 4])
   A.chansum_stage(e, g, a["Ys"], a["S"], a["sumfifo"], A.sum_quant(cq["qk"], cq["s"]))
+  at("sc")
   A.tiles_to_smem(e, g, a["S"], a["s_smem_w"], a["M"], a["smfifo"])
+  at("ss")
   e.scalar(A.softmax_words(NH, P, a["s_smem_w"], a["M"], a["p_smem_w"], cq["s"][1], f32(cq["s"][0]), cq["beta"], cq["p"][0], cq["p"][1]))
+  at("sm")
   A.smem_to_tiles(e, 1, a["Pn"], a["p_smem_w"], P, NH, a["pfifo"], collapse=False)
+  at("pt")
   if dest:
     e.scalar(SC.scsync_nop())
     e.sync(SC.sync_reset17)
     FC.broadcast(e, FC.FCGeom(64, 24 * P), a["Pn"], 1, dest, a["bfifo"])
     e.sync(SC.sync_reset17)
+  at("pb")
   def p_bcast(t):
     r, c = divmod(t, 4)
     return a["Pn"] + 4 * (P * A.HEAD0[r] + g.p0(c)), [0, 4, 4 * P, 4 * P * A.ROWS[r]], [DH, g.cols[c], A.ROWS[r]]
-  A.mul_stage(e, g, p_bcast, a["XV"], a["Mv"], a["Yv"], a["mulfifo"], a["const"], EL.mul_quant(cq["p"], cq["v"], cq["pv"]),
+  A.mul_stage(e, g, p_bcast, XV, a["Mv"], a["Yv"], a["mulfifo"], a["const"], EL.mul_quant(cq["p"], cq["v"], cq["pv"]),
               lambda t: A.HW * (P - g.p0(t % 4)))
+  at("pv")
   A.possum_any(e, g, a["Yv"], a["O"], a["relay"], a["const"], A.sum_quant(cq["pv"], cq["o"]))
   e.sync(SC.sync_reset17)
   B.gather_north(e, a["O"], a["R"])
@@ -897,7 +912,7 @@ def model_io(P:int, L:int, stop:tuple|None=None) -> dict:
   layer K, V [6][P][48] (P >= 2; rows 0..P-2 the cache, row P-1 a placeholder); outputs in DMA order: x_out [288] (quants[-1]['out']),
   then per layer kv = k' | v [576] (k' in the order SIGMA). A stop program returns stop_outputs instead."""
   kv_layers = L if stop is None else stop[0] + (stop[1] not in ("x", "xn"))   # a prefix program ends before the later layers' K / V inputs
-  ins = [("x", DM), ("cos", DM), ("sin", DM)] + ([(f"{kv}{l}", DM * P) for l in range(kv_layers) for kv in "kv"] if P > 1 else [])
+  ins = [("x", DM), ("cos", DM), ("sin", DM)] + ([] if (A.FIXED is not None) else [(f"{kv}{l}", DM * P) for l in range(kv_layers) for kv in "kv"] if P > 1 else [])
   if stop is None: outs = [("out", DM)] + [(f"kv{l}", 2 * DM) for l in range(L)]
   else: outs = [(f"{stop[1]}{i}", n) for i, (_, n) in enumerate(stop_outputs(stop[1], model_alloc(P, L), stop[0]))]
   return dict(inputs=ins, outputs=outs, param_bytes=L * sum(GEOM[m].param_bytes for m in MATS))
