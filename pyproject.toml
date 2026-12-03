@@ -29,7 +29,7 @@ Homepage = "https://github.com/duan78/CoralTPU-Reborn"
 Issues = "https://github.com/duan78/CoralTPU-Reborn/issues"
 
 [tool.setuptools]
-py-modules = ["coral_reborn", "host_graph", "llm_reborn"]
+py-modules = ["coral_reborn", "host_graph", "llm_reborn", "stories_chip"]
 packages = ["coral", "coral.isa", "coral.codegen"]
 
 [tool.setuptools.package-data]

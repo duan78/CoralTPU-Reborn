@@ -55,7 +55,7 @@ def use_compiler():
     llvm = pathlib.Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "LLVM" / "bin"
     if (llvm / "clang.exe").is_file(): os.environ["PATH"] = str(llvm) + os.pathsep + os.environ["PATH"]
   os.environ.setdefault("CC", "clang")
-  for p in (TINYCORAL / "tinygrad-src", TINYCORAL / "examples"):
+  for p in (TINYCORAL / "tinygrad-src",):
     if str(p) not in sys.path: sys.path.insert(0, str(p))
 
 def use_stick(clock:str):

@@ -15,9 +15,10 @@ from coral.codegen import attention as A, attention_block as B, eltops as E
 
 DM, HD, NH, DH = 288, 768, 6, 48
 ROOT = pathlib.Path(__file__).resolve().parents[2]
+MODELS = ROOT / "models" if (ROOT / "models").is_dir() else ROOT / "tinycoral" / "models"   # where get_models.py / tinycoral put them
 
 # ***** the float model (llama2.c's TinyStories-15M in float64 numpy, batch 1, KV cache) *****
-def load_checkpoint(path:pathlib.Path=ROOT / "models/stories15M.bin") -> tuple[dict, dict]:
+def load_checkpoint(path:pathlib.Path=MODELS / "stories15M.bin") -> tuple[dict, dict]:
   """karpathy's llama2.c checkpoint -> (config, float32 weights: emb, att_norm, wq, wk, wv, wo, ffn_norm, w1, w2, w3, norm, out)"""
   raw = path.read_bytes()
   dim, hidden, n_layers, n_heads, n_kv, vocab, seq_len = struct.unpack("7i", raw[:28])
