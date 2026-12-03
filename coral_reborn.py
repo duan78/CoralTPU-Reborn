@@ -143,9 +143,9 @@ class Program:
     self.inf = [e for e in self.exes if e.type != "PARAMETER_CACHING"]
     if len(self.inf) != 1: raise ValueError(f"{self.path.name}: {len(self.inf)} inference programs, this runs models with one")
     self.inf = self.inf[0]
-    if any(h.kind not in ("instruction", "dma", "interrupt") for h in self.inf.hints):
-      raise ValueError(f"{self.path.name}: a streamed program (fence or scratch hints); it stalled a stick once")
-    self.out_hints = [h for h in self.inf.hints if h.kind == "dma" and h.direction == "OUTFEED"]
+    # fences or scratch transfers: the sequential path of coral.runtime runs it (bench\streamed.py), the overlapped one cannot
+    self.streamed = any(h.kind not in ("instruction", "dma", "interrupt") for h in self.inf.hints)
+    self.out_hints = [h for h in self.inf.hints if h.kind == "dma" and h.direction == "OUTFEED" and h.desc != "SCRATCH"]
     self.outputs = list(self.inf.outputs)            # in the executable's order: host_graph pairs them with the graph
     self.layers = {l.name: l for l in self.outputs}
     self.input = self.inf.inputs[0]

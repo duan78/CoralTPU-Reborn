@@ -27,7 +27,7 @@ def verdict(path:pathlib.Path) -> tuple[str, list, list]:
   fs = [facts(e) for e in exes]
   if not any(c == "edgetpu-custom-op" for c, _ in tflite_custom_ops(raw)): return "no Edge TPU op found", exes, fs
   if len(inf) != 1: return f"{len(inf)} inference programs (host ops in between): not run", exes, fs
-  if not all(f["overlapped"] for f in fs): return "streamed program (fence or scratch hints): refused, stalled the stick", exes, fs
+  # a streamed program (fence or scratch hints) takes the sequential path of coral.runtime: run since 3 December 2026
   if any(len(e.inputs) != 1 for e in inf): return "several input tensors: not run", exes, fs
   fed = [f for f in fs if f["type"] != "PARAMETER_CACHING"][0]["ins"] / 1e6
   if fed > STREAMED_MB: return f"feeds {fed:.1f} MB per inference (weights streamed): not run", exes, fs
