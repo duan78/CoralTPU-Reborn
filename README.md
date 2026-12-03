@@ -209,7 +209,7 @@ The port, in `patches\tinycoral-windows.patch`:
 ## Roadmap
 
 1. **Several models on one stick**: `Program(model, tpu=stick)` takes an open stick, but a change of model sends its weights again (SSD COCO 9.4 ms alone, 26 ms when alternating with another model). Keeping the weights of the small models often used together on the chip takes a new placement in tinycoral's generator.
-2. **Models in several programs**: make the runtime chain the chip parts, with the PC operations in between. That is the case of the YOLO models compiled by Ultralytics.
+2. **Models in several programs**: make the runtime chain the chip parts, with the PC operations in between. YOLOv8n at 160 px, compiled by Ultralytics, is not that case: it fits in one chip program (5 MB of weights, 5.3 ms, nothing left to the PC) and `coral_reborn.Yolo` runs it (the image letterboxed, the boxes decoded from the fractions of the input the chip returns, one suppression per class). Seen on 3 December 2026: Grace Hopper (person 0.96, her tie), a cat, a bird, an owl, a crouching person; nothing on a pizza at that size. The larger YOLO inputs are what takes several programs.
 3. **Detection with recent models** (YOLO11n, YOLO26n): a YOLO written in tinygrad must keep its activations on the chip between a convolution and its activation, or they go back and forth over USB at 55 MB/s.
 4. **Automatic boot** after a replug: `tools\install_boot_task.cmd` installs the two scheduled tasks, at sign-in and once a minute (seen on 3 December 2026: the minute task restarted the firmware 0.73 s after a real replug; installing takes an administrator's agreement once).
 5. **The "one transfer at a time" path** of the runtime: report the hang, understand why `deeplab_cityscapes` derails.

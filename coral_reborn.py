@@ -297,6 +297,58 @@ class Classifier(Program):
     return [(float((out[i] - l.zero_point) * l.scale), int(i)) for i in best]
 
 
+class Yolo(Program):
+  """an Ultralytics YOLO (detect) compiled for the Edge TPU: one chip program whose output is [1, 4 + classes, anchors]: cx, cy, w, h as
+  fractions of the input's size, then the class probabilities (sigmoid already on the chip). The image goes in letterboxed
+  (its shape kept, grey borders), the boxes come out in the pixels of the original image"""
+  def __init__(self, path, clock:str="high", tpu=None):
+    super().__init__(path, clock, tpu)
+    l = self.outputs[0]
+    self.out, self.classes = l.name, l.shape[1][1] - 3   # the chip output: cx, cy, w, h, then one channel per class
+
+  def letterbox(self, image:np.ndarray, color:int=114) -> tuple[np.ndarray, float, float, float, float]:
+    """an uint8 rgb image [H, W, 3] -> (the image of the model's input size, the scale, the pads left and top, the size of
+    the resized image before padding), as Ultralytics letterboxes: the ratio kept, the short side centred"""
+    from PIL import Image
+    h, w = image.shape[:2]
+    H, W = self.shape[:2]
+    r = min(H / h, W / w)
+    rw, rh = max(1, round(w * r)), max(1, round(h * r))
+    resized = Image.fromarray(image).resize((rw, rh), Image.BILINEAR)
+    canvas = Image.new("RGB", (W, H), (color,) * 3)
+    dw, dh = (W - rw) / 2, (H - rh) / 2
+    canvas.paste(resized, (round(dw - 0.1), round(dh - 0.1)))
+    return np.asarray(canvas, np.uint8), r, dw, dh, rw, rh
+
+  def decode(self, out:dict) -> tuple[np.ndarray, np.ndarray]:
+    """the corners (x0, y0, x1, y1, in the input's pixels) of every anchor, and its [anchors, classes] probabilities"""
+    l = self.layers[self.out]
+    y = (out[self.out][0].astype(np.float32) - l.zero_point) * l.scale          # [84, anchors]
+    H, W = self.shape[:2]
+    cx, cy, bw, bh = y[0] * W, y[1] * H, y[2] * W, y[3] * H    # the chip gives fractions of the input, not its pixels
+    corners = np.stack([cx - bw / 2, cy - bh / 2, cx + bw / 2, cy + bh / 2], 1)
+    return corners, y[4:].T
+
+  def detect(self, image:np.ndarray, score:float=0.25, iou:float=0.7, max_detections:int=300) -> list[Detection]:
+    """an uint8 rgb image [H, W, 3] -> the detections (corners in the image's pixels, class from 0): the best class of each
+    anchor above `score`, then one suppression per class, as Ultralytics' non_max_suppression"""
+    padded, r, dw, dh, rw, rh = self.letterbox(image)
+    corners, scores = self.decode(self(padded))
+    cls = scores.argmax(1)
+    best = scores[np.arange(len(scores)), cls]
+    keep = np.flatnonzero(best >= score)
+    corners, cls, best = corners[keep], cls[keep], best[keep]
+    found = []
+    for c in np.unique(cls):
+      idx = np.flatnonzero(cls == c)
+      for i in suppress(corners[idx], np.zeros(len(idx), np.int64), best[idx], iou, score, max_detections):
+        x0, y0, x1, y1 = (i.box - (dw, dh, dw, dh)) / r                    # back to the pixels of the image
+        i.cls, i.box = int(c), np.array([x0, y0, x1, y1], np.float32)
+        found.append(i)
+    found.sort(key=lambda d: -d.score)
+    return found[:max_detections]
+
+
 def load_image(path, size:tuple[int, int]) -> np.ndarray:
   """an image file as the uint8 rgb array [H, W, 3] a compiled vision model takes; size is (H, W) as Program.shape[:2]"""
   from PIL import Image
