@@ -200,12 +200,13 @@ def ident_prologue(seq:int, tiles:int, narrow_byte:int, wide_addr:int, zero_word
                                          wide_addr=wide_addr, wide_lvl_mask=int(n > 256), tail_lvl=1, **sync, **WN.ttu("n", [1], [n // 4], 6),
                                          **WN.ttu("w", [1], [cdiv(n, 256)], 4))]
 
-def mul_feed_n2w_fields(seq:int, tiles:int, narrow_byte:int, fifo_addr:int, w:int, cols:int=1, rows:int=1) -> dict:
+def mul_feed_n2w_fields(seq:int, tiles:int, narrow_byte:int, fifo_addr:int, w:int, cols:int=1, rows:int=1, row_stride:int|None=None) -> dict:
   """narrowToWide that streams MUL operand b (w words per position, a dense cols x rows block at narrow_byte) into the D-row wide FIFO,
-  one narrow word per wide row (sync PARAMETERS; MUL step 1 consumes the rows)"""
+  one narrow word per wide row (sync PARAMETERS; MUL step 1 consumes the rows). row_stride: the words between two rows' first positions
+  when the block keeps more slots per row than it holds positions (the KV cache kept on the chip: attention.Geom.sc)"""
   D = mul_fifo_depth(w)
   r = w % D
-  dims = [(1, w)] + [(w, cols)] * (cols > 1) + [(cols * w, rows)] * (rows > 1)
+  dims = [(1, w)] + [(w, cols)] * (cols > 1) + [(cols * w if row_stride is None else row_stride, rows)] * (rows > 1)
   single = w * cols * rows == 1                      # a 1-word walk has narrow_lvl_mask 0
   circ = int(D > 1 or w == 1)
   f = dict(tile_mask=tiles, seq=seq, narrow_addr=narrow_byte // 4, narrow_lvl_mask=0 if single else (1 << len(dims)) - 1, wide_addr=fifo_addr,

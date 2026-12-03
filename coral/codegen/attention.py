@@ -8,6 +8,7 @@
 #   attention_ref(q, K, V, quant)      gen_attention's numpy bit model, built from the pieces' bit models
 # `python -m coral.codegen.attention` runs the acceptance test (test/test_codegen_attention.py), offline.
 from __future__ import annotations
+import os
 from dataclasses import dataclass
 import numpy as np
 from coral.isa import cdiv, round_up, f32, f32_bits, ttu, op as OP, wide_narrow as WN, ring_mesh as RM, scalar as SC, eltwise as EL
@@ -25,16 +26,29 @@ ROWS = EL.tile_split(NH)           # heads per tile row: [2, 1, 2, 1]
 HEAD0 = [sum(ROWS[:r]) for r in range(4)]
 
 # ***** geometry: a [1, 6, P, 48] tensor over the 16 tiles (eltwise.tile_split: tile row r holds heads ROWS[r], column c positions) *****
+FIXED:int|None = 64 if os.getenv("CORAL_KV_KEEP") == "1" else None
+
+def keep_kv(on:bool=True):
+  """the KV cache stays on the chip between two calls of layer.gen_model's programs (the rows a call writes are the next one's
+  K and V: nothing of them crosses USB), or not. Generate the programs with it on: their layout differs"""
+  global FIXED
+  FIXED = 64 if on else None
+# FIXED = c: a layout that does not move with P (the KV cache kept on the chip between calls, layer.KEEP): tile column c holds
+# positions FIXED*c .. in its first rows, so position i always sits at column i // FIXED, row i % FIXED. None: eltwise.tile_split.
+
 @dataclass(frozen=True)
 class Geom:
   P: int
   @property
-  def cols(self) -> list[int]: return EL.tile_split(self.P)          # positions per tile column
+  def cols(self) -> list[int]:
+    if FIXED is None: return EL.tile_split(self.P)                   # positions per tile column
+    return [min(FIXED, max(0, self.P - FIXED * c)) for c in range(4)]
   def p0(self, c:int) -> int: return sum(self.cols[:c])              # first position of tile column c
+  def sc(self, c:int) -> int: return self.cols[c] if FIXED is None else FIXED   # a block's slots per column: its head stride is sc * DH
   @property
-  def smax(self) -> int: return max(self.cols)
+  def smax(self) -> int: return max(self.cols) if FIXED is None else FIXED   # the blocks are sized once for FIXED rows
   @property
-  def even(self) -> bool: return self.P % 4 == 0                     # all columns hold the same number of positions
+  def even(self) -> bool: return len(set(self.cols)) == 1 and self.cols[0] > 0   # all columns hold the same number of positions
 
 def _group(per:list[dict|None]) -> list[tuple[int, dict]]:
   """tiles with identical fields share one instruction (conv2d._group); a 'shape' entry keeps tile shapes apart that encode the same
@@ -93,7 +107,7 @@ def mul_stage(e:Emitter, g:Geom, a_in, X_b:int, M:int, Y:int, fifo:int, const:in
                           q["clamp_min"], q["clamp_max"])
     per.append(f | OP.ttu_fine("in", strides, counts))
   for m, f in _group(per): e.tile(OP.encode_op(**(f | dict(tile_mask=m, seq=e.seq))))
-  per = [EL.mul_feed_n2w_fields(0, 0, X_b, fifo, HW, g.cols[t % 4], ROWS[t // 4]) | dict(shape=(ROWS[t // 4], g.cols[t % 4]))
+  per = [EL.mul_feed_n2w_fields(0, 0, X_b, fifo, HW, g.cols[t % 4], ROWS[t // 4], g.sc(t % 4) * HW) | dict(shape=(ROWS[t // 4], g.cols[t % 4]))
          if g.cols[t % 4] else None for t in range(16)]
   for m, f in _group(per): e.tile(WN.encode_narrow_to_wide(**(f | dict(tile_mask=m, seq=e.seq))))
   e.sync(SC.sync_wn_fence)
