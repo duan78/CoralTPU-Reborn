@@ -7,8 +7,8 @@
 #   --mock       the bit model (coral.codegen.layer.model_ref, bit-exact with the device) on the host instead of the device
 #   --float      the float model on the host, for comparison
 #   --eval N     quality offline: teacher-forced perplexity and top-1 agreement with the float model on N stories it wrote
-# In CoralTPU-Reborn since 3 December 2026 (tinycoral's examples/stories_chip.py, MIT, with `keep`: the conversation's memory
-# stays on the chip): llm_reborn's TinyLM builds its chip path on this module's Chip.
+# In CoralTPU-Reborn since 3 December 2026 (tinycoral's examples/stories_chip.py, MIT): llm_reborn's TinyLM builds its chip path
+# on this module's Chip.
 import collections, sys, json, time, hashlib, pathlib, argparse
 import numpy as np
 ROOT = pathlib.Path(__file__).resolve().parent
@@ -73,12 +73,7 @@ def programs(Ps:list[int], qm:list[dict], qb:list[dict], pl:list[dict], workers:
 
 class Chip:
   """the model with all 6 layers on the Edge TPU (or, mock=True, the bit model on the host): step(token, pos) -> logits"""
-  def __init__(self, w:dict, qm:list[dict], qb:list[dict], max_pos:int, mock:bool=False, check:str|None=None, local:bool=False, tpu=None,
-               keep:bool=False):
-    """keep: the KV cache stays on the chip (attention.keep_kv: the programs differ, only x, cos and sin cross USB at every step)"""
-    from coral.codegen import attention as A
-    A.keep_kv(keep)
-    self.keep = keep
+  def __init__(self, w:dict, qm:list[dict], qb:list[dict], max_pos:int, mock:bool=False, check:str|None=None, local:bool=False, tpu=None):
     self.w, self.qm, self.qb, self.mock, self.L, self.check, self.bad = w, qm, qb, mock, len(qm), check, []
     self.Ws = LY.quant_weights(w, qm)
     self.Kh = np.zeros((self.L, 6, 256, 48), np.uint8); self.Vh = np.zeros_like(self.Kh)   # the KV cache, head-major (k' in SIGMA order)
@@ -106,7 +101,7 @@ class Chip:
     b = self._inbuf
     b[:288] = x; b[288:576] = cos; b[576:864] = sin
     off = 864
-    if P > 1 and not self.keep:              # keep: the chip holds the rows 0..P-2 already
+    if P > 1:
       blk = 6 * P * 48
       for l in range(self.L):
         b[off:off + blk].reshape(6, P, 48)[:] = self.Kh[l, :, :P]; off += blk
