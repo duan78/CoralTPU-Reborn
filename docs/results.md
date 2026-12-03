@@ -369,3 +369,43 @@ The editorial rules of a production team (the length window of each part, agreem
 
 Reading: sorting the corpus costs more than it gives. Removing the faulty pages removes diversity too: the third candidate writes fewer faulty agreements (2.7 % against 4.0 %) but knows the language less well (+0.045 nats, and the teacher's content retained a little less in every form), and the second changes nothing. Neither was delivered. What it suggests for a corpus of this size (tens of millions of tokens): when a fault is certain and its correction deterministic, correct the text rather than throw the page away; when it is not, the writer's ranking by the rules costs no likelihood.
 **The writer, instead of the corpus.** The page writer of the private model (proposals in batches on the stick, ranked by the float model's likelihood) wrote pages of which 25 % passed a production team's editorial rules. What failed: grammar faults that only a checker sees (6 pages of 8), a section of 79 words under a window of 80 (4 of 8), a generic heading (2), "souvent" four times (1). Four changes, none of them in the model. Every proposal goes through LanguageTool before the ranking, and a grammar fault ranks it after the clean ones. The length windows are the rules' exact ones, and a page keeps 3 to 5 sections that are all inside their window when there are enough of them. The rules' generic headings are left out of the plan, replaced from the model's other plans. The proposal kept is corrected by LanguageTool's suggestions, and only when the float model finds the corrected text as likely as the original. On the same 8 keywords, scored with the rules' thresholds, their regular expressions and their LanguageTool settings (without Grammalecte): 8 pages of 8 without any fault against 1, 8 publishable against 3; about 80 s a page instead of 32 (6 proposals a block instead of 4, and 48 passages through LanguageTool). One guard learned on the way: the lexicon of the rules raises 3,537 determiner-noun alarms in the corpus, most of them wrong about the trade's loanwords ("du peps", "le silicone", "un doudou"); a dictionary of the gender each noun carries in the corpus itself (10,792 nouns) decides instead, and the writer never corrects "le silicone".
+
+## 3 December 2026: a French model trained from nothing
+
+Same PC, same stick. The goal: a model that runs on the stick and speaks French, trained on open data only, so that it can be given away — and a recipe anybody can repeat on a rented card.
+
+**A French vocabulary.** Llama-2's was learned on English: on French text it spends 1.851 tokens a word. `train\train_tokenizer.py` learns a byte-level BPE on your text, with Llama-2's conventions (a space at the head of a piece, digits apart, rare characters falling back to their bytes), and writes it twice: `tokenizer.json` for the fast tokenizer, `tokenizer.bin` for the stick. Learned on 100 MB of the French shard of `allenai/c4`, 16,384 pieces spend 1.439 on the same 300 French pages kept out of a private corpus: 22 % fewer tokens, so 28 % more text in the 256 of the context, and a classifier twice as small to train. Two traps on the way: without a space at the head of pieces and without a cap on the alphabet, a first vocabulary merged across spaces and gained only 2 %; and the trainer now checks, on a hundred texts of the corpus, that both files give the same tokens — `train\check_model.py` at every push.
+
+**On a rented A100.** Everything in one session, the files back on this PC with their SHA-256 checked:
+
+| Step | Tokens | Duration |
+|---|---|---|
+| One train shard of FineWeb-2 (`fra_Latn`) into tokens, streamed, cut into passages of 950 characters | 300 million | 2.4 min |
+| **fr-base-16k**, from random weights | 800 million | 18.7 min at 870,000 tokens/s |
+| `btecsec/tinystories-fr` into tokens (stories of at most 250 tokens) | 2.9 million | 0.8 min |
+| **TinyStories-FR-11M**, from fr-base-16k | 50 million | 1.7 min |
+| Under the 8 bits of the one-program-a-layer path (`train\qat.py --paths layers`) | 4 million | 1.6 min at 67,000 tokens/s |
+
+25 minutes from the shard to the two checkpoints. The speed comes from the vocabulary (16,384 outputs at the classifier instead of 32,000: a T4 ran at 55,000 to 60,000 tokens/s with Llama-2's, 1 December) and from `--compile`, the forward pass wrapped in `torch.compile`. Validation: 3.674 nats a token for the base on 2 million tokens of the test shard, 1.804 for TinyStories-FR-11M on 806 held-out stories (the last checkpoints, before their average).
+
+**On the stick** (temperature 0.8, top-k 40, no decoding guide). Loss on 64 stories of the validation split of TinyStories-fr (11,690 tokens), in nats a token:
+
+| Checkpoint | Float, on the processor | One prompt: the whole transformer on the chip | 16 prompts, three programs a layer | 16 prompts, one program a layer |
+|---|---|---|---|---|
+| fr-base-16k | 3.384 | 3.443 | — | — |
+| TinyStories-FR-11M | 1.647 | 1.696 | 1.676 | — |
+| TinyStories-FR-11M-layers | 1.656 | 1.698 | — | 1.689 |
+
+The float twin of the stick's arithmetic gives the same losses within 0.007 (1.6894 against 1.6962 on one prompt; 1.6756 against 1.6756 and 1.6893 against 1.6890 in batches). The 8 bits cost 0.049 nats a token on one prompt and 0.029 on batches, no checkpoint having been fine-tuned for that path; the fine-tune for one program a layer costs 0.013 in batches against the other path (1.676 to 1.689). fr-base-16k has never read a story from this set: the 50 million tokens of stories took it from 3.443 to 1.696.
+
+Speeds, over whole generations with the reading of the prompt included, four beginnings of stories and 160 new tokens at most (words a second, tokens a second in brackets):
+
+| | 1 prompt | 4 prompts | 8 prompts |
+|---|---|---|---|
+| TinyStories-FR-11M | 184 (245) | 269 (337) | 493 (638) |
+| TinyStories-FR-11M-layers | 184 (256) | 429 (539) | **682** (864) |
+| TinyStories-FR-11M-layers, its `tokens.txt` of 7,955 tokens at the classifier | — | 462 (596) | **781** (996) |
+
+A step at the 150th position: 13.66 ms for 16 rows with three programs a layer, 10.75 with one; 9.25 ms for 4 rows, then 6.72. On one prompt the whole transformer is on the chip: the two checkpoints go at the same speed. With the list of tokens the classifier loses nothing measurable (1.685 against 1.689; 4 targets out of 11,690 were outside the list).
+
+Reading: the French vocabulary makes the words — 1.25 to 1.39 tokens a word in these stories, so 245 tokens/s give 184 words/s. One program a layer, with its 4 million tokens of fine-tune, gives 38 % more words over eight prompts for 0.013 nats. The model has 10.7 million parameters (4.7 million of them in the embedding table) and writes what it is: a teller of TinyStories in French, which repeats itself and whose logic wanders — asked about photosynthesis, it ends with a moral. It is on Hugging Face ([Arnaud7513/TinyStories-FR-11M](https://huggingface.co/Arnaud7513/TinyStories-FR-11M), fetched by `get_models.py --fr`) with the base it comes from, for anybody to start a French model of their own.

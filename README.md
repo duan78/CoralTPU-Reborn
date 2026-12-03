@@ -45,9 +45,13 @@ setup.cmd
 .venv\Scripts\python boot_coral.py --elevated
 .venv\Scripts\python examples\chat.py "Once upon a time, there was a dragon"
 .venv\Scripts\python examples\detect.py photo.jpg
+.venv\Scripts\python get_models.py --fr
+.venv\Scripts\python examples\chat.py --model tinystories-fr-11m "Il était une fois"
 ```
 
 Each time the stick powers up it comes back in its bootloader: `boot_coral.py` uploads the firmware, reads it back, and restarts the port — through an administrator prompt on this PC (`pnputil /restart-device`): accept it. Without `--elevated` the script tries the restart without rights, and stops if the hub refuses it.
+
+`get_models.py --fr` brings **TinyStories-FR-11M** from Hugging Face with its French vocabulary, its form for batches (`tinystories-fr-11m-layers`) and the base it was fine-tuned from (`fr-base-16k`): the first French model trained for the stick, on open data only ([docs\results.md](docs/results.md), 3 December 2026). On the page: `examples\web.py --model tinystories-fr-11m --presets examples\presets-fr.json`.
 
 More: `examples\classify.py image.jpg` says what a picture shows; `examples\llm_server.py` serves an OpenAI-compatible API on http://127.0.0.1:8462/v1 (it follows the stick too); `examples\web.py` serves a page to try the model in a browser, http://127.0.0.1:8463 (on Windows the page follows the stick: unplugged, it says so; plugged in again, the stick boots by itself within a minute and the page comes back by itself; `--api-port 8462` has the same process serve the api too: one model, one stick, no contention between two servers); [docs\llm.md](docs/llm.md) holds everything about language models; `MOCKCORAL=1` replaces the stick by its numpy model, to try without the hardware.
 
@@ -76,6 +80,7 @@ Measured on 28 November 2026, on one stick and one PC (Windows 11, Ryzen AI, USB
 | Waiting for the stick by polling (30 November) | on Windows the thread that talks to the stick no longer sleeps between the calls of a batch step (`CORAL_SPIN`, 200 us): **16 % more tokens over 4 rows with a decoding guide** on the private model (363 → 420 tokens/s), 14 % over 16 rows without a guide, 3 % on the whole-model path; the texts are the same; `CORAL_SPIN=0` sleeps as before |
 | One program per layer (30 November) | a whole layer (matmuls, additions, norms, activation, the next layer's q, k, v) as ONE Edge TPU program, built by tinycoral's own generator (`coral/codegen/fused_layer.py`): **byte-identical to Google's compiler, checked on the stick with all six layers resident**; in the batch path a step goes from 18 calls to 6: **+26 % over 16 rows, +34 % over 4** on the private model of the evening; a checkpoint fine-tuned under its quantizations (`train\qat.py --paths layers`) keeps what the page writes (900 texts of 150 subjects: retention and language as with three programs) and carries a `<stem>.layers` file that makes every server take this path; for any other checkpoint `--layers` stays an option, off by default (docs\results.md) |
 | A checkpoint fine-tuned under the stick's 8 bits (`train\qat.py`) | on the stick the gap to the float model goes from +0.061 to +0.033 nats for one prompt, +0.068 to +0.035 in batches; the float model gives 0.010 |
+| **A French model, ready to run (3 December 2026)** | **TinyStories-FR-11M**: the six layers of TinyStories-15M around a French vocabulary of 16,384 pieces — 1.44 tokens a word, against 1.85 in Llama-2's — trained from random weights on 800 million tokens of FineWeb-2, then on 50 million of French TinyStories: 25 minutes of one rented A100, from the shard to the two checkpoints, open data only. On the stick, **184 words/s alone (245 tokens/s), the whole transformer on the chip**, 493 over 8 stories in parallel (638 tokens/s), no decoding guide. It comes with the base it was fine-tuned from, to start a French model of your own (docs\results.md) |
 
 | What is still blocked, or not verified | Why |
 |---|---|
@@ -98,6 +103,8 @@ Measured on 28 November 2026, on one stick and one PC (Windows 11, Ryzen AI, USB
 | TinyStories-15M, one prompt, whole model on the chip | 300 tokens/s |
 | TinyStories-15M, 128 prompts in parallel | 770 to 885 tokens/s |
 | TinyStories-42M (25 MB of layers, streamed over USB at every step) | 8.5 tokens/s alone, 135 for 32 in parallel |
+| TinyStories-FR-11M, one prompt, whole model on the chip | 245 tokens/s (184 words/s) |
+| TinyStories-FR-11M, 8 prompts in parallel | 638 tokens/s (493 words/s) |
 
 On a single sequence the stick does not beat a recent processor in float when every matrix has its own program: that is tinycoral's author's finding too. Its interest is in parallel processing, and on a small host.
 
@@ -144,6 +151,8 @@ No GPU needed. Tokenize a text corpus, adapt TinyStories-15M to it (it already k
 
 About 6,000 tokens per second on a 16-core processor in mixed precision: 100 million tokens take four and a half hours; on a CUDA GPU (`--device cuda`) the same recipe runs ten times faster (60,000 on a T4). The whole recipe, and what to expect: [docs\llm.md](docs/llm.md#train-your-own-model).
 
+In French, start from `fr-base-16k` and its vocabulary (`get_models.py --fr`): Llama-2's vocabulary spends 1.85 tokens on a French word, the French one 1.44, so the same context holds 28 % more text. A vocabulary of your own is learned in a minute by `train\train_tokenizer.py`; a corpus of Hugging Face is tokenized by `train\prepare_hf_corpus.py`; a teacher that shares the vocabulary lends its probabilities with `train\distill_kl.py`. On a rented A100, with a French vocabulary and `--compile`, the trainer runs at 870,000 tokens/s: 800 million tokens in 19 minutes.
+
 ## Repository map
 
 | File | Role |
@@ -153,14 +162,19 @@ About 6,000 tokens per second on a 16-core processor in mixed precision: 100 mil
 | `coral_reborn.py` | use a compiled model: `Detector`, `Classifier`, outputs put back in order |
 | `examples\detect.py`, `examples\classify.py` | objects and faces on a picture; what it shows |
 | `labels\` | the lists of classes that go with Google's models |
-| `llm_reborn.py`, `get_models.py` | `TinyLM`: a llama2.c checkpoint on the stick, alone or in batches; fetch TinyStories and its vocabulary |
+| `llm_reborn.py`, `get_models.py` | `TinyLM`: a llama2.c checkpoint on the stick, alone or in batches; fetch TinyStories and its vocabulary, and the French models (`--fr`) |
 | `examples\chat.py`, `examples\llm_server.py`, `examples\web.py` | write a story with the model; the OpenAI-compatible API; a page to try it in a browser. All three take a decoding guide with `--guide`; the page also takes a page writer with `--writer` (docs\llm.md, "Write a page") and a chat form with `--chat` ("Chat") |
 | `examples\guide_basic.py` | a decoding guide (docs\llm.md): what every candidate token has against it. This one forbids a word after itself and a sentence already written |
 | `train\build_tokens.py`, `train\train_model.py`, `train\average_models.py`, `train\check_model.py` | train, on a processor or on a CUDA GPU, a model of the 15M's shape on a corpus of your own, average its last checkpoints, export it for the stick, check all that without the stick |
 | `train\quant_twin.py`, `train\qat.py` | the stick's 8-bit arithmetic as a float model: what it costs, operation by operation; fine-tune a checkpoint under it, on a processor or on a card |
+| `train\train_tokenizer.py` | a vocabulary of your own: a byte-level BPE learned on your text, written twice — `tokenizer.bin` for the stick, `tokenizer.json` for the fast tokenizer — with the same tokens from both |
+| `train\prepare_hf_corpus.py` | token files from a Hugging Face dataset (a parquet shard, streamed) or from a local text file |
+| `train\distill_kl.py` | fine-tune a checkpoint from a teacher's probabilities (Kullback–Leibler divergence and cross entropy), for a teacher that shares its vocabulary |
+| `train\export_ranges.py`, `train\residual_ranges.py` | the range files a fine-tune under the 8 bits reads on a machine that has neither the stick nor tinygrad; the ranges of the residual stream, for one program a layer |
+| `examples\presets-fr.json` | French beginnings of stories, for the page (`web.py --presets`) |
 | `tools\` | two scheduled tasks that boot the stick by themselves, at sign-in and when it is plugged (`install_boot_task.cmd`) |
 | `docs\` | the language model and the detailed results, in English and in French |
-| `patches\tinycoral-windows.patch` | the Windows port and fused-layer generator for tinycoral (10 files, +1532 / −20), applied as it is on a fresh clone of version 6079494 |
+| `patches\tinycoral-windows.patch` | the Windows port and fused-layer generator for tinycoral, with the fixes of 2 December 2026 (20 files, +1985 / −196), applied as it is on a fresh clone of version 6079494 |
 | `bench\` | `anatomy.py` (what a compiled model asks of the stick, without touching it), `catalog.py` (time a folder of models), `compare.py`, `endurance.py`, `samesign.py`, `ssd_check.py`, `ssd_reference.py`, `native_py39.py` (the old stack), `llm_check.py`, `llm_vs_upstream.py`, `llm_endurance.py`, `server_check.py` |
 | `results\` | the measurements of 28 November 2026 |
 | `.github\` | what needs no stick, checked at every push; the issue forms (a bug, a run on another machine) |
@@ -169,16 +183,21 @@ The port, in `patches\tinycoral-windows.patch`:
 
 | File of tinycoral | Change |
 |---|---|
-| `coral/usbwin.py` (new) | the driver on WinUSB: no libusb, no DLL to find. The reads of a batch are all pending before the first send, as under libusb; control transfers, the boot ones included. The thread waits for the stick by polling for up to `CORAL_SPIN` microseconds (200), then sleeps on an event: a block of the language model answers in 175 us, and sleeping until then costs wake-ups and a cooled core |
-| `coral/usbdev.py` | under Windows, provides the same names from `usbwin.py` |
-| `coral/device.py` | the exclusive-access lock used `fcntl`, Unix only: a byte-range lock under Windows, and `close()` releases handles and lock |
-| `coral/runtime.py` | pre-wraps static instruction and parameter chunks once per executable |
+| `coral/usbwin.py` (new) | the driver on WinUSB: no libusb, no DLL to find. The reads of a batch are all pending before the first send, as under libusb; control transfers, the boot ones included. The thread waits for the stick by polling for up to `CORAL_SPIN` microseconds (200), then sleeps on an event: a block of the language model answers in 175 us, and sleeping until then costs wake-ups and a cooled core. Since 2 December: one deadline for a whole batch, a stalled request cancelled through `CancelIoEx` (`WinUsb_AbortPipe` refuses the control pipe), short writes, zero-length packets and an input that ends short while another waits on its pipe refused, the bytes of a batch sent in place, the waits beyond 63 handles by a rotating window |
+| `coral/usbdev.py` | under Windows, provides the same names from `usbwin.py`; since 2 December, the same batch logic under libusb, and the transfers freed on `close()` |
+| `coral/device.py` | the exclusive-access lock used `fcntl`, Unix only: a byte-range lock under Windows, and `close()` releases handles and lock; since 2 December, the lock and the handle are released when the opening fails, the clock is checked, the outfeed chunks are 1 KB on SuperSpeed and 256 B on USB 2.0, and a zero-length output is refused |
+| `coral/runtime.py` | pre-wraps static instruction and parameter chunks once per executable; since 2 December, the asynchronous plan is computed once per executable, the parameters are pre-wrapped only when they are immutable bytes and never for a `PARAMETER_CACHING` executable, the interrupt tags are checked, and a failure marks the stick as hung |
 | `coral/install.py` | the symbolic link to tinygrad needs a privilege: a copy instead |
-| `coral/codegen/fused_layer.py` (new) | one-program-a-layer generator for the batch path (`llm_reborn.FusedLayers`), byte-identical to `edgetpu_compiler` |
+| `coral/codegen/fused_layer.py` (new) | one-program-a-layer generator for the batch path (`llm_reborn.FusedLayers`), byte-identical to `edgetpu_compiler`; since 2 December, its input offsets follow the sizes, and the plan is checked (tile, rows, 256-byte alignment) |
 | `docs/isa/codegen_fused_layer.md` (new) | ISA and layout notes for the fused-layer generator |
 | `test/test_codegen_fused_layer.py` (new) | tests for the fused-layer generator |
 | `bench/hw_session.py` | finds the interpreter when the virtual environment is elsewhere |
 | `README.md` | the Windows lines |
+| `coral/tpu.py` | since 2 December: a cache of parameter blobs bounded to 128, the oldest out; a region of parameters larger than its tile refused; the device closed at exit |
+| `coral/dfu.py`, `coral/recover.py` | since 2 December: the device closed in every case during the firmware upload; a timeout during the recovery caught as well |
+| `coral/quantize.py`, `coral/nn.py`, `coral/isa/eltwise.py` | since 2 December: scales that never underflow to 0, the quantized bias clipped to int32, the ranges of a layer seen several times merged, the ReLU fusion skipped where a residual connection reads the pre-activation output, no division by zero on extreme scale ratios |
+| `coral/programs.py`, `coral/fused.py`, `coral/codegen/layer.py` | since 2 December: the output put back in order by one gather instead of a Python loop, a block occupying a whole 256-byte row, the RoPE tables cached by position, the sigmoid without an overflow |
+| `examples/stories_chip.py` | since 2 December: the parameters built once, a step packed into one buffer |
 
 ## Rules of the stick
 
@@ -207,3 +226,5 @@ The port, in `patches\tinycoral-windows.patch`:
 ## Credits and licenses
 
 The code of this repository is under the [MIT licence](LICENSE). tinycoral and tinygrad: MIT. Firmware and registers: [libedgetpu](https://github.com/google-coral/libedgetpu), Apache 2.0. Test models: [edgetpu](https://github.com/google-coral/edgetpu), Apache 2.0. TinyStories: [llama2.c](https://github.com/karpathy/llama2.c), MIT.
+
+The French models were trained on open data, which keeps its own licences: [FineWeb-2](https://huggingface.co/datasets/HuggingFaceFW/fineweb-2) (French, `fra_Latn`), ODC-By 1.0; [TinyStories-fr](https://huggingface.co/datasets/btecsec/tinystories-fr), the French translation by btecsec of [TinyStories](https://arxiv.org/abs/2305.07759) (Ronen Eldan and Yuanzhi Li, Microsoft Research, 2023), CDLA-Sharing-1.0; and [C4](https://huggingface.co/datasets/allenai/c4) (French), ODC-By 1.0, for the vocabulary only. Their weights are on Hugging Face: [Arnaud7513/TinyStories-FR-11M](https://huggingface.co/Arnaud7513/TinyStories-FR-11M).
