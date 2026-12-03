@@ -1,6 +1,6 @@
 # run DarwiNN executables on the Edge TPU by following the compiler's DMA hints
 from __future__ import annotations
-import os, struct, time
+import os, struct, threading, time
 from tinygrad.helpers import DEBUG
 from coral.device import EdgeTPU, TAG_INSTRUCTIONS, TAG_INPUT, TAG_PARAMETERS, TAG_INT0, EP_OUT, EP_DATA_IN, EP_EVENT_IN
 from coral.executable import Executable
@@ -64,7 +64,33 @@ def _async_plan(exe:Executable):
   exe._rt_plan = (exe.hints, res)
   return res
 
-def run_executable(tpu:EdgeTPU, exe:Executable, inputs:bytes=b"", parameters:bytes|None=None, bitstreams:list[bytes]|None=None) -> bytes:
+def prefetch(tpu:EdgeTPU, exe:Executable) -> int:
+  """sends a program's first instruction chunk ahead of its input: the chunk does not depend on the input, and the stick is idle
+  while the host works the previous outputs out (a language model's classifier and sampling). The call that follows MUST be
+  run_executable(tpu, exe, ..., prefetched=True): a program begun has to be finished. -> the bytes sent"""
+  plan = _async_plan(exe)
+  if not plan or not plan[0][0] or plan[0][0][0][0] != "inst":
+    raise ValueError(f"{exe.name!r}: its first transfer is not an instruction chunk, nothing to send ahead")
+  buf = _prewrapped_bss(exe)[plan[0][0][0][1]]
+  ahead = _AHEAD.get(id(tpu))
+  if ahead is not None: ahead[0].wait()                    # one at a time on a stick
+  try: batch = type(tpu.batch)(tpu.usb, 1)                # its own request: the main batch stays the caller's
+  except TypeError: batch = type(tpu.batch)(tpu.usb)
+  box, done = {}, threading.Event()
+  def go():
+    try: batch.run([(EP_OUT, buf)])
+    except BaseException as e: box["error"] = e           # told to the call that joins
+    done.set()
+  _AHEAD[id(tpu)] = (done, box, batch)
+  threading.Thread(target=go, name="coral-prefetch", daemon=True).start()
+  TRAFFIC["to_device"] += len(buf)
+  return len(buf)
+
+_AHEAD: dict[int, tuple] = {}     # id(tpu) -> (event set when the chunk is sent, its errors, its request)
+
+def run_executable(tpu:EdgeTPU, exe:Executable, inputs:bytes=b"", parameters:bytes|None=None, bitstreams:list[bytes]|None=None,
+                   prefetched:bool=False) -> bytes:
+  """prefetched: the first instruction chunk was already sent (prefetch()) and is not sent again"""
   params = exe.parameters if parameters is None else parameters
   plan = _async_plan(exe) if ASYNC else False
   if plan:
@@ -81,9 +107,16 @@ def run_executable(tpu:EdgeTPU, exe:Executable, inputs:bytes=b"", parameters:byt
       out_bytes = 0
       for kind, a, sz, hdr in out_specs:
         if kind == "inst":
-          buf = wbss[a] if wbss is not None else struct.pack("<II", len(bitstreams[a]), TAG_INSTRUCTIONS) + bitstreams[a]
-          outs.append((EP_OUT, buf))
-          out_bytes += len(buf)
+          if prefetched:
+            prefetched = False                                # the chunk sent ahead: not sent again
+            ahead = _AHEAD.pop(id(tpu), None)
+            if ahead is not None:
+              ahead[0].wait()
+              if "error" in ahead[1]: raise ahead[1]["error"]
+          else:
+            buf = wbss[a] if wbss is not None else struct.pack("<II", len(bitstreams[a]), TAG_INSTRUCTIONS) + bitstreams[a]
+            outs.append((EP_OUT, buf))
+            out_bytes += len(buf)
         elif kind == "in":
           data = _input_data(inputs, k, a, sz); k += 1
           outs.append((EP_OUT, (hdr, data)))

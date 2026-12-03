@@ -79,6 +79,7 @@ class Chip:
     from coral.codegen import attention as A
     A.keep_kv(keep)
     self.keep = keep
+    self._prefetched = None                      # the P whose first instruction chunk was sent ahead (prefetch)
     self.w, self.qm, self.qb, self.mock, self.L, self.check, self.bad = w, qm, qb, mock, len(qm), check, []
     self.Ws = LY.quant_weights(w, qm)
     self.Kh = np.zeros((self.L, 6, 256, 48), np.uint8); self.Vh = np.zeros_like(self.Kh)   # the KV cache, head-major (k' in SIGMA order)
@@ -99,6 +100,7 @@ class Chip:
     """the parameters into the tiles' wide memory (6 x 1.07 MB): once, or again after other programs used that memory"""
     from coral.runtime import run_executable
     st = time.perf_counter()
+    self._flush()                     # a program sent ahead would take the weights' instructions for its own
     if self._params is None: self._params = LY.model_params(self.Ws, self.qm)
     run_executable(self.tpu, self.caching, parameters=self._params)
     print(f"parameters cached on the chip: {len(self._params) / 1e6:.2f} MB in {time.perf_counter() - st:.2f} s")
@@ -112,6 +114,30 @@ class Chip:
         b[off:off + blk].reshape(6, P, 48)[:] = self.Kh[l, :, :P]; off += blk
         b[off:off + blk].reshape(6, P, 48)[:] = self.Vh[l, :, :P]; off += blk
     return memoryview(b)[:off]
+  def prefetch(self, P:int):
+    """the first instruction chunk of the program for P positions goes to the stick now: the next call runs it without sending
+    that chunk again (the stick would be idle while the host classifies and samples)"""
+    from coral.runtime import prefetch
+    prefetch(self.tpu, self.exes[P])
+    self._prefetched = P
+  def _run(self, P:int, buf) -> bytes:
+    """the program for P positions on its input buffer, then the next position's first chunk sent ahead. A program sent ahead
+    that is not this one is finished first, on zeros: a program begun has to be completed (its outputs are dropped; the rows it
+    writes are written again before anyone reads them)"""
+    from coral.runtime import run_executable
+    run = getattr(self, "_run_exe", run_executable)
+    ahead = self._prefetched
+    if ahead is not None and ahead != P: self._flush()
+    out = run(self.tpu, self.exes[P], buf, prefetched=ahead == P)
+    if P + 1 in self.exes: self.prefetch(P + 1)
+    return out
+  def _flush(self):
+    """the program sent ahead, if any, is finished on zeros (nothing of it is kept)"""
+    from coral.runtime import run_executable
+    ahead, self._prefetched = self._prefetched, None
+    if ahead is None: return
+    need = sum(h.size for h in self.exes[ahead].hints if h.kind == "dma" and h.direction == "INFEED" and h.desc == "INPUT")
+    getattr(self, "_run_exe", run_executable)(self.tpu, self.exes[ahead], bytes(need), prefetched=True)
   def quants(self, P:int) -> list[dict]: return self.qb if P == 1 else self.qm
   def step(self, tok:int, pos:int) -> np.ndarray:
     t0, P, q = time.perf_counter(), pos + 1, self.quants(pos + 1)
@@ -125,7 +151,7 @@ class Chip:
       buf = self._pack_step(x, cos, sin, P)
       t1 = time.perf_counter()
       from coral.runtime import run_executable
-      x_out, kv = LY.model_outputs(run_executable(self.tpu, self.exes[P], buf), self.L)
+      x_out, kv = LY.model_outputs(self._run(P, buf), self.L)
     t2 = time.perf_counter()
     if self.check is not None and not self.mock:     # the bit model on the same inputs: every output must be equal
       rows = lambda C: [C[l, :, :pos].transpose(1, 0, 2).reshape(pos, 288) if pos else None for l in range(self.L)]

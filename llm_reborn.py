@@ -645,7 +645,7 @@ def chip_object(lw:dict, qm:list, qb:list, max_context:int, token_ids:np.ndarray
       else:
         buf = self._pack_step(x, cos, sin, P)
         t1 = time.perf_counter()
-        x_out, kv = LY.model_outputs(self._run_exe(self.tpu, self.exes[P], buf), self.L)
+        x_out, kv = LY.model_outputs(self._run(P, buf), self.L)
       t2 = time.perf_counter()
       self.Kh[:, :, pos], self.Vh[:, :, pos] = kv[:, :288].reshape(self.L, 6, 48), kv[:, 288:].reshape(self.L, 6, 48)
       if not logits:

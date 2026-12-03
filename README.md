@@ -136,7 +136,7 @@ For language, a llama2.c checkpoint runs one of three ways, chosen by what the c
 
 | Path | How | For |
 |---|---|---|
-| `chip` | the whole transformer in one Edge TPU program, one call per token; since 3 December 2026 **the conversation's memory stays on the chip**: one K/V block per layer at fixed addresses, the rows a call writes are the next call's, x, cos and sin the only inputs (`bench\kv_keep.py`: byte-identical outputs on 256 positions) | one prompt at a time, for TinyStories-15M's dimensions: on a 172-token story 206 -> 247 tokens/s, 149 -> 179 words/s (the call at the 256th position 8.34 -> 5.71 ms) |
+| `chip` | the whole transformer in one Edge TPU program, one call per token; since 3 December 2026 **the conversation's memory stays on the chip**: one K/V block per layer at fixed addresses, the rows a call writes are the next call's, x, cos and sin the only inputs (`bench\kv_keep.py`: byte-identical outputs on 256 positions), and **the next token's instructions are sent while the host classifies and samples** (the first instruction chunk, 262 KB, does not depend on the token: `coral.runtime.prefetch`) | one prompt at a time, for TinyStories-15M's dimensions: on a 172-token story 206 -> 290 tokens/s, 149 -> 210 words/s (the call at the 256th position 8.34 -> 5.71 ms) |
 | `fused` | three programs per layer, over weights that stay resident (layers up to 7.4 MB) | dozens of prompts in parallel |
 | `matmuls` | one program per matmul; weights that do not fit cross USB at every step | any llama2.c checkpoint, grouped-query heads included |
 
