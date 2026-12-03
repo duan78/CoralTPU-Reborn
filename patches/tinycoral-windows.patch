@@ -1599,10 +1599,10 @@ index cf7208d..d94f50e 100644
 +if WIN: from coral.usbwin import find, wait_for, USBDevice, AsyncBatch   # noqa: E402  (same names, same rules)
 diff --git a/coral/usbwin.py b/coral/usbwin.py
 new file mode 100644
-index 0000000..51a2536
+index 0000000..7242c37
 --- /dev/null
 +++ b/coral/usbwin.py
-@@ -0,0 +1,355 @@
+@@ -0,0 +1,368 @@
 +# windows: the same usb driver on WinUSB, the in-box driver: no libusb, no dll to find. Control and bulk transfers are overlapped
 +# i/o; AsyncBatch queues every bulk IN before any OUT starts, as the libusb path does (coral/usbdev.py)
 +import ctypes, os, time, uuid
@@ -1871,6 +1871,13 @@ index 0000000..51a2536
 +    ins = [i for i, (ep, _) in enumerate(ops) if ep & 0x80]
 +    outs = [i for i, (ep, _) in enumerate(ops) if not (ep & 0x80)]
 +    got, out, expected, inflight, keep = [0] * n, [None] * n, [0] * n, [], []
++    # the INs of one pipe drink from a single stream of bytes: the device may cut an output with a short packet and go on
++    # behind the INs already queued (3 December 2026: EfficientDet-Lite0 on a usb 3 bus, 16288 of 20704 bytes; cancelling
++    # the others then wedged the stick until a replug). libedgetpu queues one bulk-in at a time and buffers what comes;
++    # here every piece is kept in completion order, and the stream is cut again by the sizes asked when a short one shifted
++    recv, want, seq, pipes = {}, {}, {}, {}
++    for i, (ep, d) in enumerate(ops):
++      if ep & 0x80: want[ep] = want.get(ep, 0) + d; pipes.setdefault(ep, []).append(i)
 +    batch_deadline = time.perf_counter() + timeout / 1000
 +    def submit(i:int):
 +      ep, d = ops[i]
@@ -1923,20 +1930,26 @@ index 0000000..51a2536
 +          if not ep & 0x80:
 +            if moved != expected[i]: raise RuntimeError(f"transfer on ep {ep:#x} short write {moved}/{expected[i]}")
 +            continue
++          recv[ep] = recv.get(ep, 0) + moved
++          if moved: seq.setdefault(ep, []).append(ctypes.string_at(ctypes.addressof(self.bufs[i]) + got[i], moved))
 +          got[i] += moved
 +          if got[i] < d:
 +            if moved == 0: raise RuntimeError(f"transfer on ep {ep:#x} received zero-length packet ({got[i]}/{d})")
-+            if any(ops[j][0] == ep for j in inflight):
-+              raise RuntimeError(f"transfer on ep {ep:#x} ended short ({got[i]}/{d}) while another IN on the same pipe is queued")
++            if recv[ep] >= want[ep]: raise RuntimeError(f"transfer on ep {ep:#x}: {recv[ep]} bytes came, {want[ep]} expected")
 +            if time.perf_counter() >= batch_deadline: raise RuntimeError(f"transfer on ep {ep:#x} failed: timed out")
-+            submit(i)
-+            continue     # a short packet ended one device dma: the rest of this output is still coming
-+          out[i] = ctypes.string_at(self.bufs[i], got[i])
++            submit(i)    # a short packet ended one device dma: the rest is still coming, behind what is queued on this pipe
 +        if inflight: self._wait(inflight, ops)
 +    except BaseException:
 +      # a transfer failed or was interrupted: cancel everything still pending before anybody touches the device or frees a buffer
 +      for i in inflight: self.dev._cancel(self.xfers[i], ops[i][0])
 +      raise
++    for ep, idx in pipes.items():
++      pieces = seq.get(ep, [])
++      if len(pieces) == len(idx) and all(got[i] == ops[i][1] for i in idx):
++        for i, piece in zip(idx, pieces): out[i] = piece       # nothing shifted: one piece per IN, in order
++      else:
++        stream, pos = b"".join(pieces), 0
++        for i in idx: out[i], pos = stream[pos:pos + ops[i][1]], pos + ops[i][1]
 +    return out
 +  def _wait(self, inflight:list[int], ops:list[tuple[int, bytes|int]]):
 +    """wait for any of the in-flight requests; the first one past its deadline raises. Up to SPIN_US, by polling: a fused block
