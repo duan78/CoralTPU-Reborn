@@ -43,3 +43,6 @@ boot_task.log
 # a marker that a desktop assistant's plugin leaves at the root of whatever folder it works in: not part of the project
 .video_agent/
 modeles_ext/
+
+# pip install -e . leaves it behind
+coraltpu_reborn.egg-info/

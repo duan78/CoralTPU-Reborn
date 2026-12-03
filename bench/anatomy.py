@@ -28,7 +28,10 @@ def verdict(path:pathlib.Path) -> tuple[str, list, list]:
   if not any(c == "edgetpu-custom-op" for c, _ in tflite_custom_ops(raw)): return "no Edge TPU op found", exes, fs
   if len(inf) != 1: return f"{len(inf)} inference programs (host ops in between): not run", exes, fs
   # a streamed program (fence or scratch hints) takes the sequential path of coral.runtime: run since 3 December 2026
-  if any(len(e.inputs) != 1 for e in inf): return "several input tensors: not run", exes, fs
+  # several input tensors: a list of input buffers, one per input (3 December 2026); a program with nothing to read back
+  # (Keras' stateful LSTM MNIST keeps its state in the chip) is left alone: it wedged the stick
+  if any(not any(h.direction == "OUTFEED" or h.kind == "interrupt" for h in e.hints) for e in inf):
+    return "stateful program (no output, no interrupt): not run, it wedged the stick", exes, fs
   fed = [f for f in fs if f["type"] != "PARAMETER_CACHING"][0]["ins"] / 1e6
   if fed > STREAMED_MB: return f"feeds {fed:.1f} MB per inference (weights streamed): not run", exes, fs
   return "run", exes, fs

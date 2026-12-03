@@ -40,6 +40,7 @@ setup.cmd
 ```
 
 `setup.cmd` creates `.venv`, clones tinycoral and applies `patches\tinycoral-windows.patch` to it, fetches tinygrad at the exact commit tinycoral wants, clones the two reference repositories (firmware, Google's compiled models), installs the plugin, and brings TinyStories-15M with its vocabulary. Every step is skipped when its result is already there, so the script can be run again. Validated three times from an empty folder, the third with the language model downloaded and generating.
+The three modules of the repository are also a package, `coraltpu-reborn` (`pyproject.toml`): after `setup.cmd`, `pip install -e .` makes `coral_reborn`, `host_graph` and `llm_reborn` importable from any folder, with the libraries they need. It does not bring the driver: `coral` is tinycoral's package, with the Windows port applied by `setup.cmd`. A wheel that installs everything in one command is on the roadmap.
 
 ```
 .venv\Scripts\python boot_coral.py --elevated
