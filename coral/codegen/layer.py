@@ -717,7 +717,9 @@ def model_caching(pl:list[dict]) -> bytes:
 def fc_quants(q:dict) -> dict[str, dict]:
   return {m: B.fc_quant(q[i], q[w], q[o]) for m, (i, w, o) in QKEYS.items()}
 
-STOPS = ("x", "xn", "q", "k", "qc", "qs", "qkv", "att", "h", "hn", "h1", "g", "a", "h3", "m1", "m")   # prefix programs that end after a stage of a
+STOPS = ("x", "xn", "q", "k", "qc", "qs", "qkv", "sc", "ss", "sm", "pt", "pb", "pv", "att", "h", "hn", "h1", "g", "a", "h3", "m1", "m")
+# ... stage of a layer. In the attention core (timed on 3 December 2026, the memory kept on the chip): sc = the scores on the tiles,
+# ss = the scores in scalar memory, sm = the softmax computed, pt = p back on tile 0, pb = p on every tile, pv = the products p.V
 FFN_STOPS = ("h1", "g", "a", "h3", "m1")    # layer (bisection on the device); these output their 768-byte vector from tiles 0..11
 
 class Stop(Exception): pass
@@ -728,6 +730,7 @@ def stop_outputs(name:str, a:dict, l:int) -> list[tuple[int, int]]:
   Q = a["Q"] + 3 * DM * l
   return dict(x=[(a["XG"] if l == 0 else a["XR"], DM)], xn=[(a["XN"], DM)], q=[(a["Yq"], DM)], k=[(a["Yk"], DM)], qc=[(a["QC"], DM)],
               qs=[(a["QC"] + DM, DM)], qkv=[(Q, DM), (Q + DM, 2 * DM)],
+              **{n: [(a["XN"], DM)] for n in ("sc", "ss", "sm", "pt", "pb", "pv")},      # the attention core's stages: a vector to time them
               att=[(a["O"], DM)], h=[(a["H"], DM)], hn=[(a["HN"], DM)], h1=[(a["H1"], HD)], g=[(a["G"], HD)], a=[(a["Af"], HD)],
               h3=[(a["H3"], HD)], m1=[(a["Mm"], HD)], m=[(a["Mm"], HD // 2), (a["Mm"] + HD // 2, HD // 2)])[name]
 
@@ -808,19 +811,25 @@ def layer_stages(e:Emitter, l:int, g:A.Geom, a:dict, q:dict, pl:dict, stop:tuple
   A.mul_stage(e, g, q_bcast, XK, a["Ms"], a["Ys"], a["mulfifo"], a["const"], EL.mul_quant(cq["q"], cq["k"], cq["qk"]),
               lambda t: A.HW * g.cols[t % 4])
   A.chansum_stage(e, g, a["Ys"], a["S"], a["sumfifo"], A.sum_quant(cq["qk"], cq["s"]))
+  at("sc")
   A.tiles_to_smem(e, g, a["S"], a["s_smem_w"], a["M"], a["smfifo"])
+  at("ss")
   e.scalar(A.softmax_words(NH, P, a["s_smem_w"], a["M"], a["p_smem_w"], cq["s"][1], f32(cq["s"][0]), cq["beta"], cq["p"][0], cq["p"][1]))
+  at("sm")
   A.smem_to_tiles(e, 1, a["Pn"], a["p_smem_w"], P, NH, a["pfifo"], collapse=False)
+  at("pt")
   if dest:
     e.scalar(SC.scsync_nop())
     e.sync(SC.sync_reset17)
     FC.broadcast(e, FC.FCGeom(64, 24 * P), a["Pn"], 1, dest, a["bfifo"])
     e.sync(SC.sync_reset17)
+  at("pb")
   def p_bcast(t):
     r, c = divmod(t, 4)
     return a["Pn"] + 4 * (P * A.HEAD0[r] + g.p0(c)), [0, 4, 4 * P, 4 * P * A.ROWS[r]], [DH, g.cols[c], A.ROWS[r]]
   A.mul_stage(e, g, p_bcast, XV, a["Mv"], a["Yv"], a["mulfifo"], a["const"], EL.mul_quant(cq["p"], cq["v"], cq["pv"]),
               lambda t: A.HW * (P - g.p0(t % 4)))
+  at("pv")
   A.possum_any(e, g, a["Yv"], a["O"], a["relay"], a["const"], A.sum_quant(cq["pv"], cq["o"]))
   e.sync(SC.sync_reset17)
   B.gather_north(e, a["O"], a["R"])
