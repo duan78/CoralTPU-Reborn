@@ -177,7 +177,7 @@ En français, partez de `fr-base-16k` et de son vocabulaire (`get_models.py --fr
 | `tools\` | deux tâches planifiées qui démarrent la clé toutes seules, à l'ouverture de session et au branchement (`install_boot_task.cmd`) |
 | `docs\` | le modèle de langage et les résultats détaillés, en anglais et en français |
 | `coral\` | le paquet `coral` lui-même (pilote, runtime, jeu d'instructions, générateur, firmware USB), depuis le commit 6079494 de tinycoral avec tout ce que ce projet y a ajouté ; `coral\LICENSE` est celui de tinycoral |
-| `bench\` | `streamed.py` (un modèle plus gros que la puce, sur la clé), `multi.py` (plusieurs tenseurs d'entrée), `anatomy.py` (ce qu'un modèle compilé demande à la clé, sans la toucher), `catalog.py` (chronométrer un dossier de modèles), `compare.py`, `endurance.py`, `samesign.py`, `ssd_check.py`, `ssd_reference.py`, `native_py39.py` (l'ancienne pile), `llm_check.py`, `llm_vs_upstream.py`, `llm_endurance.py`, `server_check.py` |
+| `bench\` | `streamed.py` (un modèle plus gros que la puce, sur la clé), `multi.py` (plusieurs tenseurs d'entrée), `narrow_keep.py` (la mémoire d'une tuile survit-elle entre deux programmes : oui), `kv_keep.py` (la mémoire de la conversation sur la puce), `anatomy.py` (ce qu'un modèle compilé demande à la clé, sans la toucher), `catalog.py` (chronométrer un dossier de modèles), `compare.py`, `endurance.py`, `samesign.py`, `ssd_check.py`, `ssd_reference.py`, `native_py39.py` (l'ancienne pile), `llm_check.py`, `llm_vs_upstream.py`, `llm_endurance.py`, `server_check.py` |
 | `results\` | les mesures du 28 novembre 2026 |
 | `.github\` | ce qui n'a pas besoin de la clé, vérifié à chaque poussée ; les formulaires de ticket (un bug, un essai sur une autre machine) |
 
