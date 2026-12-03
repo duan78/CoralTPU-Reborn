@@ -67,6 +67,44 @@ class Graph:
         except TypeError: out[k.AsString] = v.AsString
     return out
 
+  TYPES = {0: np.float32, 1: np.float16, 2: np.int32, 3: np.uint8, 4: np.int64, 9: np.int8}   # tflite TensorType
+
+  def tensor(self, index:int) -> dict:
+    """tensor `index`: name, shape (-1: not fixed), type, and for an 8-bit one its scale and zero point: one of each, or one per
+    channel of axis `dim`"""
+    import tflite
+    t = self.sg.Tensors(index)
+    d = {"name": t.Name().decode(), "shape": [t.Shape(i) for i in range(t.ShapeLength())], "type": self.TYPES.get(t.Type())}
+    q = t.Quantization()
+    if q is not None and q.ScaleLength():
+      d["scale"], d["zero_point"] = np.array(q.ScaleAsNumpy(), np.float64), np.array(q.ZeroPointAsNumpy(), np.int64)
+      d["dim"] = q.QuantizedDimension()
+    return d
+
+  def raw(self, index:int) -> np.ndarray|None:
+    """a constant tensor as the array it is stored as (int8 stays signed); None for a tensor the graph computes"""
+    t = self.sg.Tensors(index)
+    data = self.model.Buffers(t.Buffer()).DataAsNumpy() if t.Buffer() else None
+    if data is None or not len(data): return None
+    typ = self.TYPES.get(t.Type())
+    return np.frombuffer(bytes(data), np.uint8).view(typ).copy() if typ else np.array(data)
+
+  def builtin(self, rank:int) -> dict:
+    """the builtin options of operator `rank`: {field: value}, a vector by its `XxxAsNumpy`, `XxxLength` and `XxxIsNone` views"""
+    import tflite
+    op = self.sg.Operators(rank)
+    table = op.BuiltinOptions()
+    kind = {v: k for k, v in vars(tflite.BuiltinOptions).items() if isinstance(v, int)}.get(op.BuiltinOptionsType())
+    if table is None or kind is None or not hasattr(tflite, kind): return {}
+    typed = getattr(tflite, kind)()
+    typed.Init(table.Bytes, table.Pos)
+    out = {}
+    for name in dir(typed):
+      if not name[0].isupper() or name.startswith("GetRootAs") or name.endswith("BufferHasIdentifier") or name == "Init": continue
+      try: out[name] = getattr(typed, name)()
+      except TypeError: pass   # an element accessor: X(j)
+    return out
+
 
 def _layout_index(layer) -> np.ndarray|None:
   """precomputed [y, x, z] gather index into an Edge TPU tiled output buffer, or None when the buffer is already linear"""
@@ -93,8 +131,10 @@ def tensor(layer, buf:bytes, index:np.ndarray|None=None) -> np.ndarray:
 
 
 class Program:
-  """an *_edgetpu.tflite whose inference is one Edge TPU program (bench/anatomy.py tells): run it on the stick"""
-  def __init__(self, path, clock:str="high"):
+  """an *_edgetpu.tflite whose inference is one Edge TPU program (bench/anatomy.py tells): run it on the stick.
+  `tpu`: an Edge TPU already open, shared with other models. The stick takes one driver and each EdgeTPU() resets the chip, so
+  a service that alternates models opens it once and hands it here; the clock is then the one it was opened with"""
+  def __init__(self, path, clock:str="high", tpu=None):
     from coral.device import EdgeTPU
     from coral.executable import load_edgetpu_tflite
     from coral.runtime import Model
@@ -106,12 +146,21 @@ class Program:
     if any(h.kind not in ("instruction", "dma", "interrupt") for h in self.inf.hints):
       raise ValueError(f"{self.path.name}: a streamed program (fence or scratch hints); it stalled a stick once")
     self.out_hints = [h for h in self.inf.hints if h.kind == "dma" and h.direction == "OUTFEED"]
-    self.layers = {l.name: l for l in self.inf.outputs}
-    self._out_idx = {h.name: _layout_index(self.layers[h.name]) for h in self.out_hints}
+    self.outputs = list(self.inf.outputs)            # in the executable's order: host_graph pairs them with the graph
+    self.layers = {l.name: l for l in self.outputs}
     self.input = self.inf.inputs[0]
     self.input_bytes = max(h.offset + h.size for h in self.inf.hints if h.kind == "dma" and h.direction == "INFEED" and h.desc == "INPUT")
     self.shape = tuple(s[0] + 1 for s in self.input.shape)[1:] if self.input.shape else (self.input.y, self.input.x, self.input.z)
-    self.tpu = EdgeTPU(clock)
+    # each output hint and its layer: by name and size, since two outputs may share a name (EfficientDet's two class maps)
+    left, self._outs = list(self.outputs), []
+    for h in self.out_hints:
+      layer = next((l for l in left if l.name == h.name and l.size_bytes == h.size), None)
+      if layer is None: layer = next((l for l in left if l.name == h.name), None)
+      if layer is None: raise ValueError(f"{self.path.name}: output {h.name!r} ({h.size} bytes) matches no layer")
+      left.remove(layer)
+      self._outs.append((h, layer, _layout_index(layer)))
+    self._owned = tpu is None
+    self.tpu = EdgeTPU(clock) if tpu is None else tpu
     try: self.model = Model(self.tpu, self.exes)
     except BaseException: self.close(); raise
 
@@ -119,20 +168,29 @@ class Program:
   def __exit__(self, *exc): self.close()
 
   def close(self):
-    if getattr(self, "tpu", None) is not None: self.tpu.close(); self.tpu = None
+    if getattr(self, "tpu", None) is not None and self._owned: self.tpu.close()
+    self.tpu = None
 
-  def __call__(self, image:np.ndarray) -> dict[str, np.ndarray]:
-    """an uint8 image [H, W, C] of the model's input size -> every output of the Edge TPU program, by tensor name"""
+  def run(self, image:np.ndarray) -> list[np.ndarray]:
+    """an uint8 image [H, W, C] of the model's input size -> the outputs of the Edge TPU program, in self.outputs order, each
+    as the uint8 array of its tensor"""
     arr = np.ascontiguousarray(image, np.uint8)
     if arr.shape != self.shape: raise ValueError(f"expected image shape {self.shape}, got {arr.shape}")
-    data = arr.tobytes()
+    return self.run_bytes(arr.tobytes())
+
+  def run_bytes(self, data:bytes) -> list[np.ndarray]:
+    """the same from the bytes of the program's input (shorter: padded with the input's zero point)"""
     if len(data) > self.input_bytes: raise ValueError(f"{len(data)} bytes of input, the program reads {self.input_bytes}")
     payload = data if len(data) == self.input_bytes else data + bytes([self.input.zero_point & 0xFF]) * (self.input_bytes - len(data))
     out, res, pos = self.model(payload), {}, 0
-    for h in self.out_hints:
-      res[h.name] = tensor(self.layers[h.name], out[pos:pos + h.size], self._out_idx[h.name])
+    for h, layer, index in self._outs:
+      res[id(layer)] = tensor(layer, out[pos:pos + h.size], index)
       pos += h.size
-    return res
+    return [res[id(l)] for l in self.outputs]
+
+  def __call__(self, image:np.ndarray) -> dict[str, np.ndarray]:
+    """the same by tensor name (the last of two outputs sharing a name)"""
+    return {l.name: a for l, a in zip(self.outputs, self.run(image))}
 
 
 class Detection:
@@ -142,12 +200,46 @@ class Detection:
   def __repr__(self): return f"Detection(class {self.cls}, score {self.score:.3f}, box {np.round(self.box, 3).tolist()})"
 
 
+def decode_corners(box:np.ndarray, anchors:np.ndarray, scales) -> np.ndarray:
+  """[N, 4] encoded boxes (ycenter, xcenter, h, w) with their [N, 4] anchors -> corners ymin, xmin, ymax, xmax, each in [0, 1]"""
+  ys, xs, hs, ws = scales
+  ycenter, xcenter = box[:, 0] / ys * anchors[:, 2] + anchors[:, 0], box[:, 1] / xs * anchors[:, 3] + anchors[:, 1]
+  halfh, halfw = 0.5 * np.exp(box[:, 2] / hs) * anchors[:, 2], 0.5 * np.exp(box[:, 3] / ws) * anchors[:, 3]
+  return np.clip(np.stack([ycenter - halfh, xcenter - halfw, ycenter + halfh, xcenter + halfw], 1), 0.0, 1.0)
+
+def suppress(boxes:np.ndarray, cls:np.ndarray, score:np.ndarray, iou:float, thresh:float, max_detections:int) -> list[Detection]:
+  """greedy non-max suppression over all classes, best first: the fast variant (use_regular_nms = 0) every detector compiled
+  for the Edge TPU asks for. Boxes are corners in [0, 1], `cls` a 0-based class per box; a box scoring below `thresh` is dropped"""
+  order = np.argsort(-score, kind="stable")
+  order = order[score[order] >= thresh]
+  if not len(order): return []
+  ob = boxes[order]
+  oa = (ob[:, 2] - ob[:, 0]) * (ob[:, 3] - ob[:, 1])
+  kept_b = np.empty((max_detections, 4), np.float32)
+  kept_a = np.empty(max_detections, np.float32)
+  nk, found = 0, []
+  for idx_pos in range(len(order)):
+    b, a = ob[idx_pos], oa[idx_pos]
+    if nk:
+      k = kept_b[:nk]
+      inter = np.maximum(0.0, np.minimum(k[:, 2], b[2]) - np.maximum(k[:, 0], b[0])) * \
+              np.maximum(0.0, np.minimum(k[:, 3], b[3]) - np.maximum(k[:, 1], b[1]))
+      # a box clipped to nothing has no area: the overlap is undefined, and undefined never suppresses
+      denom = kept_a[:nk] + a - inter
+      if ((denom > 0.0) & (inter > iou * denom)).any(): continue
+    kept_b[nk] = b; kept_a[nk] = a; nk += 1
+    i = order[idx_pos]
+    found.append(Detection(score[i], cls[i], b))
+    if nk == max_detections: break
+  return found
+
+
 class Detector(Program):
   """an SSD compiled with `format=edgetpu` and the tflite detection postprocess: the stick returns the encoded boxes and the
   class scores; decode() and nms() do here, in numpy, what TFLite_Detection_PostProcess did in the interpreter (its parameters
   are read from the model)"""
-  def __init__(self, path, clock:str="high", score:float=0.3):
-    super().__init__(path, clock)
+  def __init__(self, path, clock:str="high", score:float=0.3, tpu=None):
+    super().__init__(path, clock, tpu)
     g, pp = self.graph, next(o for o in self.graph.ops if o[0] == "TFLite_Detection_PostProcess")
     o = g.options(pp[3])
     self.box_name, self.score_name = g.source(pp[1][0]), g.source(pp[1][1])
@@ -173,44 +265,17 @@ class Detector(Program):
       cls = np.argmax(su[idx], 1) + 1
       sc = (best_u[idx].astype(np.float32) - self.score_zp) * self.score_scale
       b = (out[self.box_name][0][idx].astype(np.float32) - self.box_zp) * self.box_scale
-      a = self.anchors[idx]
     else:
       s = (su.astype(np.float32) - self.score_zp) * self.score_scale
       cls = np.argmax(s, 1) + 1
       sc = s[np.arange(len(s)), cls - 1]
       b = (out[self.box_name][0].astype(np.float32) - self.box_zp) * self.box_scale
-      a = self.anchors
-    ys, xs, hs, ws = self.scales
-    ycenter, xcenter = b[:, 0] / ys * a[:, 2] + a[:, 0], b[:, 1] / xs * a[:, 3] + a[:, 1]
-    halfh, halfw = 0.5 * np.exp(b[:, 2] / hs) * a[:, 2], 0.5 * np.exp(b[:, 3] / ws) * a[:, 3]
-    boxes = np.clip(np.stack([ycenter - halfh, xcenter - halfw, ycenter + halfh, xcenter + halfw], 1), 0.0, 1.0)
-    return boxes, cls, sc
+    return decode_corners(b, self.anchors[idx] if min_score is not None and self.score_scale > 0 else self.anchors, self.scales), cls, sc
 
   def nms(self, boxes:np.ndarray, cls:np.ndarray, score:np.ndarray, keep_score:float|None=None) -> list[Detection]:
     """greedy non-max suppression over all classes, best first: the fast variant the model asks for"""
     thresh = max(self.nms_score, keep_score if keep_score is not None else self.score)
-    order = np.argsort(-score, kind="stable")
-    order = order[score[order] >= thresh]
-    if not len(order): return []
-    ob = boxes[order]
-    oa = (ob[:, 2] - ob[:, 0]) * (ob[:, 3] - ob[:, 1])
-    kept_b = np.empty((self.max_detections, 4), np.float32)
-    kept_a = np.empty(self.max_detections, np.float32)
-    nk, found = 0, []
-    for idx_pos in range(len(order)):
-      b, a = ob[idx_pos], oa[idx_pos]
-      if nk:
-        k = kept_b[:nk]
-        inter = np.maximum(0.0, np.minimum(k[:, 2], b[2]) - np.maximum(k[:, 0], b[0])) * \
-                np.maximum(0.0, np.minimum(k[:, 3], b[3]) - np.maximum(k[:, 1], b[1]))
-        # a box clipped to nothing has no area: the overlap is undefined, and undefined never suppresses
-        denom = kept_a[:nk] + a - inter
-        if ((denom > 0.0) & (inter > self.iou * denom)).any(): continue
-      kept_b[nk] = b; kept_a[nk] = a; nk += 1
-      i = order[idx_pos]
-      found.append(Detection(score[i], cls[i] - 1, b))
-      if nk == self.max_detections: break
-    return found
+    return suppress(boxes, cls - 1, score, self.iou, thresh, self.max_detections)
 
   def detect(self, image:np.ndarray, score:float|None=None) -> list[Detection]:
     """an uint8 image of the model's input size -> the detections with a score >= score (default: the detector's)"""
@@ -220,8 +285,8 @@ class Detector(Program):
 
 class Classifier(Program):
   """a quantized image classifier whose Edge TPU program ends in the scores: imagenet labels are offset by one (background)"""
-  def __init__(self, path, clock:str="high"):
-    super().__init__(path, clock)
+  def __init__(self, path, clock:str="high", tpu=None):
+    super().__init__(path, clock, tpu)
     self.out = self.out_hints[0].name
 
   def classify(self, image:np.ndarray, top:int=5) -> list[tuple[float, int]]:
