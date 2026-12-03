@@ -1,7 +1,8 @@
 # every *_edgetpu.tflite of a folder through the tinycoral runtime on the stick: which models run as Google compiled them, how
-# fast, at which clock. The rule of what is attempted is bench/anatomy.py (verdict): one inference program on the overlapped
-# path, no fence or scratch hints, nothing streamed. It stops at the first failure: a stalled transfer leaves the stick needing
-# a replug, and running anything else on it only adds a second failure to the log.
+# fast, at which clock. The rule of what is attempted is bench/anatomy.py (verdict): one inference program, one input tensor,
+# at most 2 MB fed per inference; a streamed program (fence or scratch hints) takes the sequential path of coral.runtime
+# (3 December 2026: EfficientDet-Lite1 384 and DeepLab Cityscapes ran there, bench\streamed.py). It stops at the first failure:
+# a stalled transfer leaves the stick needing a replug, and running anything else on it only adds a second failure to the log.
 #   python bench\catalog.py [high|max] [folder ...]        default: the user's folder of compiled models
 import sys, os, time, pathlib, hashlib, numpy as np
 CLOCK = sys.argv[1] if len(sys.argv) > 1 and sys.argv[1] in ("high", "max") else "high"
