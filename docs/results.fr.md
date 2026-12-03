@@ -371,3 +371,43 @@ Les règles éditoriales d'une équipe de production (la fenêtre de longueur de
 
 Lecture : trier le corpus coûte plus qu'il ne rapporte. Retirer les pages fautives retire aussi de la diversité : le troisième candidat écrit moins d'accords fautifs (2,7 % contre 4,0 %) mais connaît moins bien la langue (+0,045 nats, et le contenu du professeur un peu moins retenu dans chaque forme), et le second ne change rien. Aucun des deux n'a été remis. Ce que cela suggère pour un corpus de cette taille (des dizaines de millions de jetons) : quand une faute est certaine et sa correction déterministe, corriger le texte plutôt que jeter la page ; quand elle ne l'est pas, le classement des propositions par les règles n'enlève rien à la vraisemblance.
 **Le rédacteur, plutôt que le corpus.** Le rédacteur de pages du modèle privé (des propositions par lots sur la clé, classées par la vraisemblance que leur donne le modèle en flottant) écrivait des pages dont 25 % passaient les règles éditoriales d'une équipe de production. Ce qui ratait : des fautes de grammaire que seul un correcteur voit (6 pages sur 8), une section de 79 mots sous une fenêtre de 80 (4 sur 8), un titre générique (2), « souvent » quatre fois (1). Quatre changements, aucun dans le modèle. Chaque proposition passe par LanguageTool avant le classement, et une faute de grammaire la classe après les propres. Les fenêtres de longueur sont celles, exactes, des règles, et une page garde de 3 à 5 sections, toutes dans leur fenêtre quand il y en a assez. Les titres génériques des règles sont écartés du plan, remplacés par ceux des autres plans du modèle. La proposition retenue est corrigée par les suggestions de LanguageTool, et seulement quand le modèle en flottant trouve le texte corrigé aussi probable que l'original. Sur les mêmes 8 mots-clés, notés avec les seuils des règles, leurs expressions régulières et leurs réglages de LanguageTool (sans Grammalecte) : 8 pages sur 8 sans aucun motif contre 1, 8 publiables contre 3 ; environ 80 s par page au lieu de 32 (6 propositions par bloc au lieu de 4, et 48 passages dans LanguageTool). Un garde-fou appris en route : le lexique des règles lève 3 537 alertes « déterminant + nom » dans le corpus, fausses pour la plupart sur les emprunts du métier (« du peps », « le silicone », « un doudou ») ; un dictionnaire du genre que chaque nom porte dans le corpus lui-même (10 792 noms) tranche à sa place, et le rédacteur ne corrige jamais « le silicone ».
+
+## 3 décembre 2026 : un modèle français entraîné depuis zéro
+
+Même PC, même clé. Le but : un modèle qui tourne sur la clé et parle français, entraîné sur des données ouvertes seulement, pour pouvoir être donné — et une recette que chacun peut refaire sur une carte louée.
+
+**Un vocabulaire français.** Celui de Llama-2 a été appris sur de l'anglais : sur du français, il dépense 1,851 jeton par mot. `train\train_tokenizer.py` apprend une BPE au niveau des octets sur votre texte, avec les conventions de Llama-2 (une espace en tête de pièce, les chiffres à part, les caractères rares repliés sur leurs octets), et l'écrit deux fois : `tokenizer.json` pour le tokenizer rapide, `tokenizer.bin` pour la clé. Appris sur 100 Mo du shard français d'`allenai/c4`, un vocabulaire de 16 384 pièces dépense 1,439 sur les mêmes 300 pages françaises tenues à l'écart d'un corpus privé : 22 % de jetons en moins, donc 28 % de texte en plus dans les 256 du contexte, et un classifieur deux fois plus petit à entraîner. Deux pièges en route : sans espace en tête des pièces ni plafond sur l'alphabet, un premier vocabulaire fusionnait à travers les espaces et ne gagnait que 2 % ; et l'entraîneur vérifie maintenant, sur une centaine de textes du corpus, que les deux fichiers donnent les mêmes jetons — `train\check_model.py` à chaque poussée.
+
+**Sur une A100 louée.** Tout en une session, les fichiers revenus sur ce PC avec leur SHA-256 vérifié :
+
+| Étape | Jetons | Durée |
+|---|---|---|
+| Un shard d'entraînement de FineWeb-2 (`fra_Latn`) en jetons, lu en flux, coupé en passages de 950 caractères | 300 millions | 2,4 min |
+| **fr-base-16k**, depuis des poids aléatoires | 800 millions | 18,7 min à 870 000 jetons/s |
+| `btecsec/tinystories-fr` en jetons (histoires de 250 jetons au plus) | 2,9 millions | 0,8 min |
+| **TinyStories-FR-11M**, depuis fr-base-16k | 50 millions | 1,7 min |
+| Sous les 8 bits du chemin « une couche = un programme » (`train\qat.py --paths layers`) | 4 millions | 1,6 min à 67 000 jetons/s |
+
+25 minutes du shard aux deux points de contrôle. La vitesse vient du vocabulaire (16 384 sorties au classifieur au lieu de 32 000 : une T4 faisait 55 000 à 60 000 jetons/s avec celui de Llama-2, le 1er décembre) et de `--compile`, la passe avant enveloppée dans `torch.compile`. Validation : 3,674 nats par jeton pour le socle sur 2 millions de jetons du shard de test, 1,804 pour TinyStories-FR-11M sur 806 histoires tenues à l'écart (les derniers points de contrôle, avant leur moyenne).
+
+**Sur la clé** (température 0,8, top-k 40, sans guide de décodage). Perte sur 64 histoires de la partition de validation de TinyStories-fr (11 690 jetons), en nats par jeton :
+
+| Point de contrôle | Flottant, sur le processeur | Un prompt : le transformeur entier sur la puce | 16 prompts, trois programmes par couche | 16 prompts, une couche = un programme |
+|---|---|---|---|---|
+| fr-base-16k | 3,384 | 3,443 | — | — |
+| TinyStories-FR-11M | 1,647 | 1,696 | 1,676 | — |
+| TinyStories-FR-11M-layers | 1,656 | 1,698 | — | 1,689 |
+
+Le jumeau flottant de l'arithmétique de la clé donne les mêmes pertes à 0,007 près (1,6894 contre 1,6962 sur un prompt ; 1,6756 contre 1,6756 et 1,6893 contre 1,6890 par lots). Les 8 bits coûtent 0,049 nat par jeton sur un prompt et 0,029 par lots, aucun point de contrôle n'ayant été ajusté pour ce chemin ; l'ajustement pour une couche = un programme coûte 0,013 par lots par rapport à l'autre chemin (1,676 à 1,689). fr-base-16k n'a jamais lu d'histoire de cet ensemble : les 50 millions de jetons d'histoires l'ont fait passer de 3,443 à 1,696.
+
+Débits, sur des générations entières, la lecture du prompt comprise, quatre débuts d'histoires et 160 jetons nouveaux au plus (mots par seconde, jetons par seconde entre parenthèses) :
+
+| | 1 prompt | 4 prompts | 8 prompts |
+|---|---|---|---|
+| TinyStories-FR-11M | 184 (245) | 269 (337) | 493 (638) |
+| TinyStories-FR-11M-layers | 184 (256) | 429 (539) | **682** (864) |
+| TinyStories-FR-11M-layers, avec sa `tokens.txt` de 7 955 jetons au classifieur | — | 462 (596) | **781** (996) |
+
+Un pas à la 150ᵉ position : 13,66 ms pour 16 lignes à trois programmes par couche, 10,75 à un ; 9,25 ms pour 4 lignes, puis 6,72. Sur un prompt seul le transformeur entier est sur la puce : les deux points de contrôle vont à la même vitesse. Avec la liste de jetons, le classifieur ne perd rien de mesurable (1,685 contre 1,689 ; 4 cibles sur 11 690 étaient hors liste).
+
+Lecture : le vocabulaire français fait les mots — 1,25 à 1,39 jeton par mot dans ces histoires, si bien que 245 jetons/s font 184 mots/s. Une couche = un programme, avec ses 4 millions de jetons d'ajustement, donne 38 % de mots en plus sur huit prompts pour 0,013 nat. Le modèle compte 10,7 millions de paramètres (4,7 millions d'entre eux dans la table d'embedding) et écrit ce qu'il est : un conteur de TinyStories en français, qui se répète et dont la logique divague — interrogé sur la photosynthèse, il finit par une morale. Il est sur Hugging Face ([Arnaud7513/TinyStories-FR-11M](https://huggingface.co/Arnaud7513/TinyStories-FR-11M), rapporté par `get_models.py --fr`) avec le socle dont il vient, pour que chacun lance un modèle français à lui.

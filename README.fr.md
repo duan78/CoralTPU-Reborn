@@ -45,7 +45,11 @@ setup.cmd
 .venv\Scripts\python boot_coral.py --elevated
 .venv\Scripts\python examples\chat.py "Once upon a time, there was a dragon"
 .venv\Scripts\python examples\detect.py photo.jpg
+.venv\Scripts\python get_models.py --fr
+.venv\Scripts\python examples\chat.py --model tinystories-fr-11m "Il était une fois"
 ```
+
+`get_models.py --fr` rapporte **TinyStories-FR-11M** depuis Hugging Face avec son vocabulaire français, sa forme pour les lots (`tinystories-fr-11m-layers`) et le socle sur lequel il a été ajusté (`fr-base-16k`) : le premier modèle français entraîné pour la clé, sur des données ouvertes seulement ([docs\results.fr.md](docs/results.fr.md), 3 décembre 2026). Sur la page : `examples\web.py --model tinystories-fr-11m --presets examples\presets-fr.json`.
 
 À chaque mise sous tension, la clé revient dans son chargeur de démarrage : `boot_coral.py` envoie le firmware, le relit, puis redémarre le port — par une invite administrateur sur ce PC (`pnputil /restart-device`) : acceptez-la. Sans `--elevated`, le script tente le redémarrage sans droits et s'arrête si le hub le refuse.
 
@@ -76,6 +80,7 @@ Mesuré le 28 novembre 2026, sur une clé et un PC (Windows 11, Ryzen AI, USB 3)
 | Attendre la clé en tournant (30 novembre) | sous Windows, le fil qui parle à la clé ne s'endort plus entre les appels d'un pas de lot (`CORAL_SPIN`, 200 µs) : **16 % de jetons en plus sur 4 lignes avec un guide de décodage** sur le modèle privé (363 → 420 jetons/s), 14 % sur 16 lignes sans guide, 3 % sur le chemin entier ; mêmes textes ; `CORAL_SPIN=0` dort comme avant |
 | Un programme par couche (30 novembre) | une couche entière (produits de matrices, additions, normes, activation, les q, k, v de la couche suivante) en UN seul programme, construit par le générateur de tinycoral lui-même (`coral/codegen/fused_layer.py`) : **octet pour octet celui du compilateur de Google, vérifié sur la clé avec les six couches en cache** ; dans le chemin par lots un pas passe de 18 à 6 appels : **+26 % sur 16 lignes, +34 % sur 4** sur le modèle privé du soir ; un point de contrôle ajusté sous ses quantifications (`train\qat.py --paths layers`) garde ce qu'écrit la page (900 textes sur 150 sujets : rétention et langue comme avec trois programmes) et porte un fichier `<nom>.layers` qui fait prendre ce chemin à tous les serveurs ; pour tout autre point de contrôle, `--layers` reste une option, hors service par défaut (docs\results.md) |
 | Un point de contrôle ajusté sous les 8 bits de la clé (`train\qat.py`) | sur la clé, l'écart au modèle flottant passe de +0,061 à +0,033 nats pour un prompt seul, de +0,068 à +0,035 par lots ; le modèle flottant perd 0,010 |
+| **Un modèle français, prêt à tourner (3 décembre 2026)** | **TinyStories-FR-11M** : les six couches de TinyStories-15M autour d'un vocabulaire français de 16 384 pièces — 1,44 jeton par mot, contre 1,85 dans celui de Llama-2 — entraîné depuis des poids aléatoires sur 800 millions de jetons de FineWeb-2, puis sur 50 millions de TinyStories français : 25 minutes d'une A100 louée, du shard aux deux points de contrôle, données ouvertes seulement. Sur la clé, **184 mots/s seul (245 jetons/s), le transformeur entier sur la puce**, 493 sur 8 histoires en parallèle (638 jetons/s), sans guide de décodage. Il vient avec le socle sur lequel il a été ajusté, pour lancer un modèle français à vous (docs\results.fr.md) |
 
 | Ce qui reste bloqué ou à vérifier | Pourquoi |
 |---|---|
@@ -98,6 +103,8 @@ Mesuré le 28 novembre 2026, sur une clé et un PC (Windows 11, Ryzen AI, USB 3)
 | TinyStories-15M, un prompt seul, le modèle entier sur la puce | 300 jetons/s |
 | TinyStories-15M, 128 prompts en parallèle | de 770 à 885 jetons/s |
 | TinyStories-42M (25 Mo de couches, poids circulant par USB à chaque pas) | 8,5 jetons/s seul, 135 pour 32 en parallèle |
+| TinyStories-FR-11M, un prompt seul, le modèle entier sur la puce | 245 jetons/s (184 mots/s) |
+| TinyStories-FR-11M, 8 prompts en parallèle | 638 jetons/s (493 mots/s) |
 
 Sur une seule séquence, la clé ne bat pas un processeur récent en flottant quand chaque matrice a son programme : c'est aussi le constat de l'auteur de tinycoral. Son intérêt est dans le traitement en parallèle, et sur un petit hôte.
 
@@ -144,6 +151,8 @@ Pas de GPU nécessaire. Découper un corpus de texte en jetons, adapter TinyStor
 
 Environ 6 000 jetons par seconde sur un processeur de 16 cœurs, en précision mixte : 100 millions de jetons font quatre heures et demie ; sur une carte CUDA (`--device cuda`), la même recette va dix fois plus vite (60 000 sur une T4). La recette entière, et à quoi s'attendre : [docs\llm.fr.md](docs/llm.fr.md#entraîner-votre-propre-modèle).
 
+En français, partez de `fr-base-16k` et de son vocabulaire (`get_models.py --fr`) : le vocabulaire de Llama-2 dépense 1,85 jeton par mot français, celui-ci 1,44, le même contexte tient donc 28 % de texte en plus. Un vocabulaire à vous s'apprend en une minute par `train\train_tokenizer.py` ; un corpus de Hugging Face est découpé en jetons par `train\prepare_hf_corpus.py` ; un professeur qui partage le vocabulaire prête ses probabilités avec `train\distill_kl.py`. Sur une A100 louée, avec un vocabulaire français et `--compile`, l'entraînement va à 870 000 jetons/s : 800 millions de jetons en 19 minutes.
+
 ## Ce que contient le dépôt
 
 | Fichier | Rôle |
@@ -153,14 +162,19 @@ Environ 6 000 jetons par seconde sur un processeur de 16 cœurs, en précision m
 | `coral_reborn.py` | utiliser un modèle compilé : `Detector`, `Classifier`, remise en ordre des sorties |
 | `examples\detect.py`, `examples\classify.py` | objets et visages sur une image ; ce qu'elle montre |
 | `labels\` | les listes de classes qui vont avec les modèles de Google |
-| `llm_reborn.py`, `get_models.py` | `TinyLM` : un point de contrôle llama2.c sur la clé, seul ou par lots ; rapporter TinyStories et son vocabulaire |
+| `llm_reborn.py`, `get_models.py` | `TinyLM` : un point de contrôle llama2.c sur la clé, seul ou par lots ; rapporter TinyStories et son vocabulaire, et les modèles français (`--fr`) |
+| `train\train_tokenizer.py` | un vocabulaire à vous : une BPE au niveau des octets apprise sur votre texte, écrite deux fois — `tokenizer.bin` pour la clé, `tokenizer.json` pour le tokenizer rapide — avec les mêmes jetons des deux côtés |
+| `train\prepare_hf_corpus.py` | des fichiers de jetons depuis un jeu de données de Hugging Face (une partition parquet, lue en flux) ou depuis un fichier texte local |
+| `train\distill_kl.py` | ajuster un point de contrôle depuis les probabilités d'un professeur (divergence de Kullback–Leibler et entropie croisée), pour un professeur qui partage son vocabulaire |
 | `examples\chat.py`, `examples\llm_server.py`, `examples\web.py` | écrire une histoire avec le modèle ; l'API au format OpenAI ; une page pour l'essayer dans un navigateur. Tous trois acceptent un guide de décodage avec `--guide` ; la page accepte aussi un rédacteur de pages avec `--writer` (docs\llm.fr.md, « Écrire une page ») et une forme de dialogue avec `--chat` (« Discuter ») |
 | `examples\guide_basic.py` | un guide de décodage (docs\llm.fr.md) : ce que chaque jeton candidat a contre lui. Celui-ci interdit un mot après lui-même et une phrase déjà écrite |
 | `train\build_tokens.py`, `train\train_model.py`, `train\average_models.py`, `train\check_model.py` | entraîner, sur un processeur ou sur une carte CUDA, un modèle de la forme du 15M sur votre propre corpus de texte, faire la moyenne de ses derniers points de contrôle, l'exporter pour la clé, et vérifier tout cela sans la clé |
 | `train\quant_twin.py`, `train\qat.py` | l'arithmétique 8 bits de la clé sous forme d'un modèle en flottant : ce qu'elle coûte, opération par opération ; ajuster un point de contrôle dessous, sur un processeur ou sur une carte |
+| `train\export_ranges.py`, `train\residual_ranges.py` | les fichiers de plages qu'un ajustement sous les 8 bits lit sur une machine qui n'a ni la clé ni tinygrad ; les plages du flux résiduel, pour un programme par couche |
+| `examples\presets-fr.json` | des débuts d'histoires en français, pour la page (`web.py --presets`) |
 | `tools\` | deux tâches planifiées qui démarrent la clé toutes seules, à l'ouverture de session et au branchement (`install_boot_task.cmd`) |
 | `docs\` | le modèle de langage et les résultats détaillés, en anglais et en français |
-| `patches\tinycoral-windows.patch` | le portage Windows et le générateur couche-fusionnée de tinycoral (10 fichiers, +1532 / −20), applicable tel quel sur un clone neuf de la version 6079494 |
+| `patches\tinycoral-windows.patch` | le portage Windows et le générateur couche-fusionnée de tinycoral, avec les correctifs du 2 décembre 2026 (20 fichiers, +1985 / −196), applicable tel quel sur un clone neuf de la version 6079494 |
 | `bench\` | `anatomy.py` (ce qu'un modèle compilé demande à la clé, sans la toucher), `catalog.py` (chronométrer un dossier de modèles), `compare.py`, `endurance.py`, `samesign.py`, `ssd_check.py`, `ssd_reference.py`, `native_py39.py` (l'ancienne pile), `llm_check.py`, `llm_vs_upstream.py`, `llm_endurance.py`, `server_check.py` |
 | `results\` | les mesures du 28 novembre 2026 |
 | `.github\` | ce qui n'a pas besoin de la clé, vérifié à chaque poussée ; les formulaires de ticket (un bug, un essai sur une autre machine) |
@@ -169,16 +183,21 @@ Le portage, dans `patches\tinycoral-windows.patch` :
 
 | Fichier de tinycoral | Changement |
 |---|---|
-| `coral/usbwin.py` (nouveau) | le pilote sur WinUSB : plus de libusb, plus de DLL à trouver. Lectures d'un lot toutes en attente avant le premier envoi, comme sous libusb ; transferts de contrôle, dont ceux du démarrage. Le fil attend la clé en tournant au plus `CORAL_SPIN` microsecondes (200), puis s'endort sur un événement : un bloc du modèle de langage répond en 175 µs, et dormir jusque là coûte des réveils et un cœur refroidi |
-| `coral/usbdev.py` | sous Windows, fournit les mêmes noms depuis `usbwin.py` |
-| `coral/device.py` | le verrou d'accès exclusif utilisait `fcntl`, propre à Unix : verrou par plage d'octets sous Windows, et `close()` libère poignées et verrou |
-| `coral/runtime.py` | pré-encapsule les blocs d'instructions et de paramètres statiques une seule fois par exécutable |
+| `coral/usbwin.py` (nouveau) | le pilote sur WinUSB : plus de libusb, plus de DLL à trouver. Lectures d'un lot toutes en attente avant le premier envoi, comme sous libusb ; transferts de contrôle, dont ceux du démarrage. Le fil attend la clé en tournant au plus `CORAL_SPIN` microsecondes (200), puis s'endort sur un événement : un bloc du modèle de langage répond en 175 µs, et dormir jusque là coûte des réveils et un cœur refroidi. Depuis le 2 décembre : une échéance pour tout un lot, une requête bloquée annulée par `CancelIoEx` (`WinUsb_AbortPipe` refuse le tuyau de contrôle), écritures courtes, paquets de longueur nulle et entrée finie court pendant qu'une autre attend sur son tuyau refusées, les octets d'un lot envoyés sur place, les attentes au-delà de 63 poignées par une fenêtre tournante |
+| `coral/usbdev.py` | sous Windows, fournit les mêmes noms depuis `usbwin.py` ; depuis le 2 décembre, la même logique de lot sous libusb, et les transferts libérés par `close()` |
+| `coral/device.py` | le verrou d'accès exclusif utilisait `fcntl`, propre à Unix : verrou par plage d'octets sous Windows, et `close()` libère poignées et verrou ; depuis le 2 décembre, le verrou et la poignée libérés quand l'ouverture échoue, l'horloge vérifiée, les blocs de sortie à 1 Ko en SuperSpeed et 256 o en USB 2.0, une sortie de longueur nulle refusée |
+| `coral/runtime.py` | pré-encapsule les blocs d'instructions et de paramètres statiques une seule fois par exécutable ; depuis le 2 décembre, le plan asynchrone calculé une fois par exécutable, les paramètres pré-encapsulés seulement quand ce sont des octets immuables et jamais pour un exécutable `PARAMETER_CACHING`, les étiquettes d'interruption vérifiées, un échec marque la clé bloquée |
 | `coral/install.py` | le lien symbolique vers tinygrad exige un privilège : copie à la place |
-| `coral/codegen/fused_layer.py` (nouveau) | générateur d'un programme par couche pour le chemin par lots (`llm_reborn.FusedLayers`), identique à l'octet près à `edgetpu_compiler` |
+| `coral/codegen/fused_layer.py` (nouveau) | générateur d'un programme par couche pour le chemin par lots (`llm_reborn.FusedLayers`), identique à l'octet près à `edgetpu_compiler` ; depuis le 2 décembre, ses décalages d'entrée suivent les tailles, et le plan est vérifié (tuile, lignes, alignement de 256 octets) |
 | `docs/isa/codegen_fused_layer.md` (nouveau) | notes ISA et placement du générateur couche-fusionnée |
 | `test/test_codegen_fused_layer.py` (nouveau) | tests du générateur couche-fusionnée |
 | `bench/hw_session.py` | trouve l'interpréteur quand l'environnement virtuel est ailleurs |
 | `README.md` | les lignes sur Windows |
+| `coral/tpu.py` | depuis le 2 décembre : un cache de blobs de paramètres borné à 128, le plus vieux dehors ; une région de paramètres plus grande que sa tuile refusée ; le périphérique fermé à la sortie |
+| `coral/dfu.py`, `coral/recover.py` | depuis le 2 décembre : le périphérique fermé dans tous les cas pendant l'envoi du firmware ; un délai dépassé pendant la récupération rattrapé aussi |
+| `coral/quantize.py`, `coral/nn.py`, `coral/isa/eltwise.py` | depuis le 2 décembre : des échelles qui ne tombent jamais à 0, le biais quantifié borné à int32, les plages d'une couche vue plusieurs fois fusionnées, la fusion ReLU sautée là où une connexion résiduelle lit la sortie avant activation, pas de division par zéro sur des rapports d'échelle extrêmes |
+| `coral/programs.py`, `coral/fused.py`, `coral/codegen/layer.py` | depuis le 2 décembre : la sortie remise en ordre par un seul gather au lieu d'une boucle Python, un bloc occupant une ligne entière de 256 octets, les tables RoPE gardées par position, la sigmoïde sans débordement |
+| `examples/stories_chip.py` | depuis le 2 décembre : les paramètres construits une fois, un pas empaqueté dans un seul tampon |
 
 ## Règles d'emploi de la clé
 
@@ -207,3 +226,5 @@ Le portage, dans `patches\tinycoral-windows.patch` :
 ## Crédits et licences
 
 Le code de ce dépôt est sous [licence MIT](LICENSE). tinycoral et tinygrad : MIT. Firmware et registres : [libedgetpu](https://github.com/google-coral/libedgetpu), Apache 2.0. Modèles de test : [edgetpu](https://github.com/google-coral/edgetpu), Apache 2.0. TinyStories : [llama2.c](https://github.com/karpathy/llama2.c), MIT.
+
+Les modèles français ont été entraînés sur des données ouvertes, qui gardent leurs propres licences : [FineWeb-2](https://huggingface.co/datasets/HuggingFaceFW/fineweb-2) (français, `fra_Latn`), ODC-By 1.0 ; [TinyStories-fr](https://huggingface.co/datasets/btecsec/tinystories-fr), traduction française par btecsec de [TinyStories](https://arxiv.org/abs/2305.07759) (Ronen Eldan et Yuanzhi Li, Microsoft Research, 2023), CDLA-Sharing-1.0 ; et [C4](https://huggingface.co/datasets/allenai/c4) (français), ODC-By 1.0, pour le vocabulaire seulement. Leurs poids sont sur Hugging Face : [Arnaud7513/TinyStories-FR-11M](https://huggingface.co/Arnaud7513/TinyStories-FR-11M).
