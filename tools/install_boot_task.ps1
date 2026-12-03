@@ -13,18 +13,21 @@
 # boot_coral.py, .venv\Scripts\python.exe) is writable without an administrator's rights: any program running as this user can
 # make them run something else as an administrator within a minute. Keep that in mind on a machine other people's programs run on;
 # --remove takes the tasks away.
-param([switch]$Remove, [Parameter(ValueFromRemainingArguments = $true)]$Rest)
+param([switch]$Remove, [string]$TargetUser = '', [switch]$NonInteractive, [Parameter(ValueFromRemainingArguments = $true)]$Rest)
 $ErrorActionPreference = 'Stop'
 if ($Rest -contains '--remove') { $Remove = $true }          # the documented spelling, given through install_boot_task.cmd
+if (-not $TargetUser) { $TargetUser = [Security.Principal.WindowsIdentity]::GetCurrent().Name }
 $task = Join-Path $PSScriptRoot 'boot_task.cmd'
 $conhost = Join-Path $env:SystemRoot 'System32\conhost.exe'          # --headless: a console with no window
+$cmdexe = Join-Path $env:SystemRoot 'System32\cmd.exe'               # /d disables HKCU AutoRun under elevated execution
 $dossier, $nom1, $nom2 = 'Coral Reborn', 'boot at sign-in', 'boot when plugged'
 $principal = [Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()
 if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
-  $again = "-NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`"" + $(if ($Remove) { ' -Remove' } else { '' })
+  $again = "-NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`" -TargetUser `"$TargetUser`"" + $(if ($Remove) { ' -Remove' } else { '' }) + $(if ($NonInteractive) { ' -NonInteractive' } else { '' })
   Start-Process powershell -Verb RunAs -Wait -ArgumentList $again          # the prompt
   exit
 }
+$failed = $false
 try {
   if ($Remove) {
     foreach ($nom in $nom1, $nom2) {
@@ -33,8 +36,8 @@ try {
       } else { Write-Host "not installed: $nom" }
     }
   } else {
-    $action = New-ScheduledTaskAction -Execute $conhost -Argument "--headless `"$task`""
-    $qui = New-ScheduledTaskPrincipal -UserId ([Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive -RunLevel Highest
+    $action = New-ScheduledTaskAction -Execute $conhost -Argument "--headless `"$cmdexe`" /d /c `"`"$task`"`""
+    $qui = New-ScheduledTaskPrincipal -UserId $TargetUser -LogonType Interactive -RunLevel Highest
     # a task may be triggered again while an earlier run is not over: that one goes on, the new one is dropped; 5 minutes at most
     $regles = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 5) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable
     $t = New-ScheduledTask -Action $action -Trigger (New-ScheduledTaskTrigger -AtLogOn) -Principal $qui -Settings $regles
@@ -44,7 +47,11 @@ try {
     $t = New-ScheduledTask -Action $action -Trigger $menute -Principal $qui -Settings $regles
     Register-ScheduledTask -TaskPath "\$dossier\" -TaskName $nom2 -InputObject $t -Force | Out-Null; Write-Host "installed: $nom2"
   }
-} catch { Write-Host $_.Exception.Message -ForegroundColor Red }
+} catch {
+  $failed = $true
+  Write-Host $_.Exception.Message -ForegroundColor Red
+}
 Write-Host ''
 Write-Host 'What the tasks ran is in boot_task.log, next to the repository.'
-Read-Host 'Done. Press Enter to close'
+if (-not $NonInteractive -and [Environment]::UserInteractive) { Read-Host 'Done. Press Enter to close' }
+if ($failed) { exit 1 }

@@ -13,20 +13,22 @@ sys.path.insert(0, str(HERE))
 def run(lm, prompt:str, steps:int, temperature:float, seed:int|None, guide=None) -> str:
   st = time.perf_counter()
   print(prompt, end="", flush=True)
-  text = ""
+  parts = []
   for piece in lm.stream(prompt, steps, temperature, seed, 0, guide):
     print(piece, end="", flush=True)
-    text += piece
+    parts.append(piece)
+  text = "".join(parts)
   ended = lm.last.get("finished")
   ended = ended[0] if isinstance(ended, list) else ended
-  print(f"\n  [{len(text and text) and lm.last.get('tokens', lm.last.get('steps', 0)) or 0} tokens in {time.perf_counter() - st:.2f} s: "
+  ntoks = lm.last.get("tokens", 0)
+  print(f"\n  [{ntoks} tokens in {time.perf_counter() - st:.2f} s: "
         f"{lm.last.get('tok_s', 0):.0f} tok/s, {lm.path} path" + (", the model ended the text" if ended else ", cut by the token limit") + "]\n", flush=True)
-  return text
+  return prompt + text
 
 if __name__ == "__main__":
   ap = argparse.ArgumentParser(description="TinyStories on the Coral stick, in a terminal")
   ap.add_argument("prompt", nargs="*", help="the beginning of a story; none for a session")
-  ap.add_argument("--model", default="tinystories15m", help="tinystories15m, tinystories260k, a llama2.c checkpoint")
+  ap.add_argument("--model", default="tinystories15m", help="tinystories15m, tinystories260k, a French model of get_models.py --fr (tinystories-fr-11m), or a llama2.c checkpoint")
   ap.add_argument("--tokenizer", default=None, help="with a checkpoint of another vocabulary")
   ap.add_argument("--calib", type=pathlib.Path, default=None, help="a file with passages of what the model writes, a blank line between two: "
                    "what it is calibrated with (default: the file next to the checkpoint, model.calib.txt for model.bin)")
@@ -37,7 +39,8 @@ if __name__ == "__main__":
   ap.add_argument("--seed", type=int, default=0)
   ap.add_argument("--guide", type=pathlib.Path, default=None, help="a Python file whose guide(lm) returns a decoding guide (docs\\llm.md); /g toggles it")
   a = ap.parse_args()
-  for s in (sys.stdout, sys.stderr): s.reconfigure(encoding="utf-8", errors="replace")
+  for s in (sys.stdout, sys.stderr):
+    if hasattr(s, "reconfigure"): s.reconfigure(encoding="utf-8", errors="replace")
   import llm_reborn as lr
   st = time.perf_counter()
   lm = lr.TinyLM(a.model, a.tokenizer, clock=a.clock, path=a.path, calib_text=a.calib)
@@ -54,8 +57,20 @@ if __name__ == "__main__":
     try: line = input("> ").strip()
     except (EOFError, KeyboardInterrupt): break
     if not line or line == "/q": break
-    if line.startswith("/t "): temp = float(line[3:]); print(f"# temperature {temp}"); continue
-    if line.startswith("/s "): steps = int(line[3:]); print(f"# at most {steps} tokens"); continue
+    if line.startswith("/t "):
+      try:
+        v = float(line[3:].replace(",", "."))
+        if v < 0: raise ValueError
+        temp = v; print(f"# temperature {temp}")
+      except ValueError: print("# expected a non-negative number after /t")
+      continue
+    if line.startswith("/s "):
+      try:
+        v = int(line[3:])
+        if v < 1: raise ValueError
+        steps = v; print(f"# at most {steps} tokens")
+      except ValueError: print("# expected a positive integer after /s")
+      continue
     if line == "/g" and guide is not None: on = not on; print(f"# guided decoding {'on' if on else 'off'}"); continue
     line = line.replace("\\n", "\n")
     story = last if line == "+" else line

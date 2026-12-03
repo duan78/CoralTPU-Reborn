@@ -8,8 +8,12 @@ rem   python examples\web.py                            la page dans le navigate
 rem Sans la cle : ajouter MOCKCORAL=1 (la puce est remplacee par son modele numpy).
 rem La console reste a la racine du depot (la ou le README suppose qu'on est) ; le dossier tinycoral\ a son propre env.cmd
 rem (tinycoral\env.cmd) pour ses commandes.
+if not exist "%~dp0.venv\Scripts\activate.bat" (
+  echo .venv absent : lancez setup.cmd d'abord.
+  exit /b 1
+)
 call "%~dp0.venv\Scripts\activate.bat"
-set "PATH=C:\Program Files\LLVM\bin;%PATH%"
+set "PATH=%ProgramFiles%\LLVM\bin;%PATH%"
 set "CC=clang"
 set "DEV=CORAL"
 cd /d "%~dp0"

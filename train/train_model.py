@@ -47,8 +47,15 @@ class Block(nn.Module):
     self.ffn_norm = nn.Module(); self.ffn_norm.weight = nn.Parameter(torch.ones(dim))
   @staticmethod
   def norm(x:torch.Tensor, w:torch.Tensor) -> torch.Tensor:
-    x = x.float()
-    return (x * torch.rsqrt(x.pow(2).mean(-1, keepdim=True) + 1e-5) * w.float()).type_as(x)
+    xf = x.float()
+    return (xf * torch.rsqrt(xf.pow(2).mean(-1, keepdim=True) + 1e-5) * w.float()).type_as(x)
+  @staticmethod
+  def _sdpa(q:torch.Tensor, k:torch.Tensor, v:torch.Tensor, gqa:bool) -> torch.Tensor:
+    if not gqa: return F.scaled_dot_product_attention(q, k, v, is_causal=True)
+    try: return F.scaled_dot_product_attention(q, k, v, is_causal=True, enable_gqa=True)
+    except TypeError:
+      rep = q.shape[1] // k.shape[1]
+      return F.scaled_dot_product_attention(q, k.repeat_interleave(rep, dim=1), v.repeat_interleave(rep, dim=1), is_causal=True)
   def forward(self, x:torch.Tensor) -> torch.Tensor:
     B, T, _ = x.shape
     h = self.norm(x, self.attention_norm.weight)
@@ -56,7 +63,7 @@ class Block(nn.Module):
     k = self.attention.wk(h).view(B, T, self.n_kv_head, self.hd).transpose(1, 2)
     v = self.attention.wv(h).view(B, T, self.n_kv_head, self.hd).transpose(1, 2)
     q, k = self.rope(q), self.rope(k)
-    a = F.scaled_dot_product_attention(q, k, v, is_causal=True)
+    a = self._sdpa(q, k, v, self.n_kv_head != self.n_head)
     x = x + self.attention.wo(a.transpose(1, 2).reshape(B, T, -1))
     h = self.norm(x, self.ffn_norm.weight)
     return x + self.feed_forward.w2(F.silu(self.feed_forward.w1(h)) * self.feed_forward.w3(h))
@@ -73,9 +80,13 @@ class Model(nn.Module):
     self.norm = nn.Module(); self.norm.weight = nn.Parameter(torch.ones(dim))
     self.head = nn.Linear(dim, vocab, bias=False)
     self.head.weight = self.tok_embeddings.weight                             # tied, as in the TinyStories checkpoints
+    nn.init.normal_(self.tok_embeddings.weight, mean=0.0, std=0.02)
     for m in self.modules():
-      if isinstance(m, nn.Linear):
-        nn.init.normal_(m.weight, mean=0.0, std=(0.002 / n_layers ** 0.5) if m.out_features == vocab else 0.02)
+      if isinstance(m, nn.Linear) and m is not self.head: nn.init.normal_(m.weight, mean=0.0, std=0.02)
+    resid_std = 0.02 / math.sqrt(2 * n_layers)                                # GPT-2 / llama2.c residual projection scaling
+    for blk in self.layers:
+      nn.init.normal_(blk.attention.wo.weight, mean=0.0, std=resid_std)
+      nn.init.normal_(blk.feed_forward.w2.weight, mean=0.0, std=resid_std)
   def forward(self, tokens:torch.Tensor) -> torch.Tensor:
     x = self.tok_embeddings(tokens)
     for layer in self.layers: x = layer(x)
@@ -101,22 +112,29 @@ class Model(nn.Module):
 
 # *** llama2.c's legacy .bin: 7 int32, then float32 grouped by tensor type over the layers (run.c, memory_map_weights) ***
 def plan_llama2c(dim:int, hidden:int, n_layers:int, n_kv_heads:int, n_heads:int, vocab:int, seq_len:int) -> list[tuple[str|None, tuple]]:
-  """(state dict key, shape): a key with `layers.*.` is one tensor holding every layer's (n_layers first)"""
+  """(state dict key, shape): a key with `layers.*.` is one tensor holding every layer's (n_layers first).
+  A negative `vocab` encodes an untied classifier head (llama2.c convention)."""
+  shared, V = vocab > 0, abs(vocab)
   hd, kv = dim // n_heads, n_kv_heads * (dim // n_heads)
   formes = [("attention_norm.weight", (dim,)), ("attention.wq.weight", (dim, dim)), ("attention.wk.weight", (kv, dim)),
             ("attention.wv.weight", (kv, dim)), ("attention.wo.weight", (dim, dim)), ("ffn_norm.weight", (dim,)),
             ("feed_forward.w1.weight", (hidden, dim)), ("feed_forward.w2.weight", (dim, hidden)), ("feed_forward.w3.weight", (hidden, dim))]
-  plan = [("tok_embeddings.weight", (vocab, dim))] + [("layers.*." + k, (n_layers,) + s) for k, s in formes]
+  plan = [("tok_embeddings.weight", (V, dim))] + [("layers.*." + k, (n_layers,) + s) for k, s in formes]
   plan += [("norm.weight", (dim,)), (None, (seq_len, hd // 2)), (None, (seq_len, hd // 2))]     # the RoPE tables: read, never used
-  return plan + ([("head.weight", (vocab, dim))] if vocab < 0 else [])                          # negative vocabulary: untied head
+  return plan + ([] if shared else [("head.weight", (V, dim))])                                 # negative vocabulary: untied head
 
 def lire_bin(chemin:pathlib.Path, model:Model) -> str:
   raw = chemin.read_bytes()
+  if len(raw) < 28: raise ValueError(f"{chemin.name}: truncated header ({len(raw)} bytes)")
   dim, hidden, n_layers, n_heads, n_kv, vocab, seq = struct.unpack("7i", raw[:28])
-  if (dim, hidden, n_heads, n_kv) != (model.cfg["dim"], model.cfg["hidden_dim"], model.cfg["n_heads"], model.cfg["n_kv_heads"]):
-    raise ValueError(f"{chemin.name} is {(dim, hidden, n_heads, n_kv)}, the model is {(model.cfg['dim'], model.cfg['hidden_dim'], model.cfg['n_heads'], model.cfg['n_kv_heads'])}")
+  got = (dim, hidden, n_layers, n_heads, n_kv, abs(vocab))
+  want = (model.cfg["dim"], model.cfg["hidden_dim"], model.cfg["n_layers"], model.cfg["n_heads"], model.cfg["n_kv_heads"], model.cfg["vocab_size"])
+  if got != want: raise ValueError(f"{chemin.name} is {got}, the model is {want}")
+  plan = plan_llama2c(dim, hidden, n_layers, n_kv, n_heads, vocab, seq)
+  need = 28 + 4 * sum(int(np.prod(f)) for _, f in plan)
+  if len(raw) < need: raise ValueError(f"{chemin.name}: {len(raw)} bytes, expected at least {need}")
   etat, off = {}, 28
-  for nom, forme in plan_llama2c(dim, hidden, n_layers, n_kv, n_heads, abs(vocab), seq):
+  for nom, forme in plan:
     n = int(np.prod(forme))
     if nom:
       t = torch.from_numpy(np.frombuffer(raw, np.float32, count=n, offset=off).reshape(forme).copy())
@@ -124,22 +142,33 @@ def lire_bin(chemin:pathlib.Path, model:Model) -> str:
         for l in range(n_layers): etat[nom.replace("layers.*.", f"layers.{l}.")] = t[l]
       else: etat[nom] = t
     off += 4 * n
+  if vocab < 0 and model.head.weight is model.tok_embeddings.weight:
+    model.head.weight = nn.Parameter(torch.empty_like(model.head.weight))     # untie before loading so head does not overwrite embeddings
   manquantes, _ = model.load_state_dict(etat, strict=False)
   if [k for k in manquantes if k != "head.weight"]: raise ValueError(f"{chemin.name}: missing {manquantes}")   # the head is tied to the embedding
   return f"the weights of {chemin.name}"
 
 def ecrire_bin(chemin:pathlib.Path, model:Model):
   c, hd = model.cfg, model.cfg["dim"] // model.cfg["n_heads"]
+  shared = model.head.weight is model.tok_embeddings.weight
+  v_signed = c["vocab_size"] if shared else -c["vocab_size"]
   angles = torch.outer(torch.arange(c["max_context"]).float(), 1.0 / (10000.0 ** (torch.arange(0, hd, 2).float() / hd)))
   etat, tables, L = model.state_dict(), iter([torch.cos(angles), torch.sin(angles)]), c["n_layers"]
-  with chemin.open("wb") as f:
-    f.write(struct.pack("7i", c["dim"], c["hidden_dim"], c["n_layers"], c["n_heads"], c["n_kv_heads"], c["vocab_size"], c["max_context"]))
-    for nom, forme in plan_llama2c(c["dim"], c["hidden_dim"], c["n_layers"], c["n_kv_heads"], c["n_heads"], c["vocab_size"], c["max_context"]):
-      t = torch.stack([etat[nom.replace("layers.*.", f"layers.{l}.")] for l in range(L)]) if nom and "layers.*." in nom else etat[nom] if nom else next(tables)
-      f.write(t.detach().float().reshape(-1).cpu().numpy().tobytes())         # the two nameless entries: the RoPE tables
+  tmp = chemin.with_suffix(chemin.suffix + ".tmp")
+  try:
+    with tmp.open("wb") as f:
+      f.write(struct.pack("7i", c["dim"], c["hidden_dim"], c["n_layers"], c["n_heads"], c["n_kv_heads"], v_signed, c["max_context"]))
+      for nom, forme in plan_llama2c(c["dim"], c["hidden_dim"], c["n_layers"], c["n_kv_heads"], c["n_heads"], v_signed, c["max_context"]):
+        t = torch.stack([etat[nom.replace("layers.*.", f"layers.{l}.")] for l in range(L)]) if nom and "layers.*." in nom else etat[nom] if nom else next(tables)
+        f.write(t.detach().float().reshape(-1).cpu().numpy().tobytes())         # the two nameless entries: the RoPE tables
+    tmp.replace(chemin)
+  except BaseException:
+    tmp.unlink(missing_ok=True)
+    raise
 
 def lire_jetons(chemin:pathlib.Path) -> tuple[np.ndarray, int]:
   raw = chemin.read_bytes()
+  if len(raw) < 12: raise ValueError(f"{chemin.name}: truncated token file")
   magic, vocab, n = struct.unpack("<3I", raw[:12])
   if magic != MAGIC: raise ValueError(f"{chemin.name}: not a token file (magic {magic:#x}, {MAGIC:#x} expected)")
   return np.frombuffer(raw, np.uint16, count=n, offset=12), vocab
@@ -148,12 +177,15 @@ def ecrire_calib(chemin:pathlib.Path, jetons:np.ndarray, tok, n:int=6, seed:int=
   """the passages a checkpoint of these tokens is calibrated with on the stick (llm_reborn reads this file next to model.bin):
   n documents of the training tokens, drawn with `seed` among those of 64 tokens or more, a blank line between two. Returns them"""
   debuts = np.flatnonzero(jetons == BOS)
+  if not len(debuts): raise ValueError("no BOS token in training tokens to draw calibration passages from")
   fins = np.append(debuts[1:], len(jetons))
   assez = fins - debuts >= 64                                     # a short document shows little of the activations
   longs = np.flatnonzero(assez if assez.any() else np.ones(len(debuts), bool))
   passages = [tok.decode(jetons[debuts[i] + 1:fins[i]].tolist(), skip_special_tokens=True).strip()
               for i in np.sort(np.random.default_rng(seed).choice(longs, min(n, len(longs)), replace=False))]
-  chemin.write_text("\n\n".join(passages) + "\n", encoding="utf-8")
+  tmp = chemin.with_suffix(chemin.suffix + ".tmp")
+  tmp.write_text("\n\n".join(passages) + "\n", encoding="utf-8")
+  tmp.replace(chemin)
   return passages
 
 def bf16_natif(dev:torch.device) -> bool:
@@ -173,6 +205,7 @@ if __name__ == "__main__":
   ap.add_argument("--max-steps", type=int, default=0, help="optimizer steps to stop at (0: until the tokens are done); the learning rate still follows --tokens")
   ap.add_argument("--dim", type=int, default=288); ap.add_argument("--hidden", type=int, default=768)
   ap.add_argument("--layers", type=int, default=6); ap.add_argument("--heads", type=int, default=6)
+  ap.add_argument("--kv-heads", type=int, default=0, help="KV heads for GQA (0: same as --heads)")
   ap.add_argument("--seq", type=int, default=256, help="the context: 256 is what the chip path of the Coral runs")
   ap.add_argument("--micro", type=int, default=32, help="sequences a forward pass")
   ap.add_argument("--accum", type=int, default=2, help="forward passes an optimizer step")
@@ -180,6 +213,7 @@ if __name__ == "__main__":
   ap.add_argument("--warmup", type=int, default=150, help="optimizer steps")
   ap.add_argument("--wd", type=float, default=0.1); ap.add_argument("--seed", type=int, default=0)
   ap.add_argument("--threads", type=int, default=32); ap.add_argument("--bf16", type=int, default=1, help="mixed precision: bfloat16 on a processor that has it and on a GPU that has it (float16 with a gradient scaler on the others); 1.7 times faster on a CPU that has it")
+  ap.add_argument("--compile", action="store_true", help="wrap the forward pass with torch.compile (useful on Ampere/Hopper CUDA GPUs)")
   ap.add_argument("--save-every", type=int, default=250); ap.add_argument("--val-every", type=int, default=50)
   ap.add_argument("--garde-derniers", type=int, default=0, metavar="N", help="keep the last N checkpoints as dernier_<step>.bin, to average them (train\\average_models.py)")
   ap.add_argument("--val-seqs", type=int, default=64)
@@ -193,10 +227,15 @@ if __name__ == "__main__":
   type_dev = dev.type
   dt = torch.bfloat16 if type_dev == "cpu" or bf16_natif(dev) else torch.float16     # T4 and older: bfloat16 is only emulated there
   torch.set_num_threads(a.threads); torch.manual_seed(a.seed); rng = np.random.default_rng(a.seed)
+  for s in (sys.stdout, sys.stderr):
+    if hasattr(s, "reconfigure"): s.reconfigure(encoding="utf-8", errors="replace")
   a.out.mkdir(parents=True, exist_ok=True)
   train, vocab = lire_jetons(a.data / "train.bin")
   val, _ = lire_jetons(a.data / "val.bin")
-  model = Model(a.dim, a.hidden, a.layers, a.heads, a.heads, vocab, a.seq)
+  if len(train) < a.seq + 1: raise ValueError(f"train.bin has {len(train)} tokens, need at least seq+1={a.seq + 1}")
+  if len(val) < a.seq + 1: raise ValueError(f"val.bin has {len(val)} tokens, need at least seq+1={a.seq + 1}")
+  kv_heads = a.kv_heads or a.heads
+  model = Model(a.dim, a.hidden, a.layers, a.heads, kv_heads, vocab, a.seq)
   depart = "random weights"
   if a.init and not a.resume: depart = lire_bin(a.init, model) if a.init.suffix == ".bin" else None
   if a.init and not a.resume and depart is None:
@@ -206,93 +245,128 @@ if __name__ == "__main__":
     if [k for k in manquantes if k != "head.weight"]: raise ValueError(f"{a.init.name}: missing {manquantes}")
     depart = f"the weights of {a.init.name} ({len(etat)} tensors)"
   model.to(dev)
+  raw_model = model
+  if a.compile and type_dev == "cuda":
+    model = torch.compile(model)
   # the embedding, the attention and the feed-forward weights decay; the norms do not
-  matrices = [p for n, p in model.named_parameters() if p.dim() == 2]
-  autres = [p for p in model.parameters() if p.dim() != 2]
+  matrices = [p for n, p in raw_model.named_parameters() if p.dim() == 2]
+  autres = [p for p in raw_model.parameters() if p.dim() != 2]
   opt = torch.optim.AdamW([{"params": matrices, "weight_decay": a.wd}, {"params": autres, "weight_decay": 0.0}], lr=a.lr, betas=(0.9, 0.95), fused=True)
+  echelle = torch.amp.GradScaler(type_dev, enabled=bool(a.bf16) and dt == torch.float16)   # a pass-through when disabled
   par_pas = a.micro * a.accum * a.seq
   total = int(math.ceil(a.tokens / par_pas))
   pas, faits = 0, 0
-  if a.resume and (a.out / "ckpt.pt").exists():
-    ck = torch.load(a.out / "ckpt.pt", map_location="cpu", weights_only=False)
-    model.load_state_dict(ck["model"]); opt.load_state_dict(ck["optimizer"]); pas, faits, total = ck["step"], ck["tokens"], max(total, ck["total"])
+  if a.resume:
+    ckpt_path = a.out / "ckpt.pt"
+    if not ckpt_path.is_file(): raise FileNotFoundError(f"--resume requested but {ckpt_path} does not exist")
+    ck = torch.load(ckpt_path, map_location="cpu", weights_only=False)
+    if "cfg" in ck and ck["cfg"] != raw_model.cfg:
+      raise ValueError(f"{ckpt_path} cfg {ck['cfg']} != requested {raw_model.cfg}")
+    raw_model.load_state_dict(ck["model"]); opt.load_state_dict(ck["optimizer"]); pas, faits, total = ck["step"], ck["tokens"], max(total, ck["total"])
     rng.bit_generator.state = ck["rng"]
+    if "scaler" in ck and echelle.is_enabled(): echelle.load_state_dict(ck["scaler"])
+    if "torch_rng" in ck: torch.set_rng_state(ck["torch_rng"])
+    if type_dev == "cuda" and "cuda_rng" in ck: torch.cuda.set_rng_state(ck["cuda_rng"], dev)
     depart = f"resumed at step {pas}"
   fin = min(total, a.max_steps) if a.max_steps > 0 else total
-  val_pos = np.linspace(0, max(0, len(val) - a.seq - 1), a.val_seqs).astype(np.int64)
+  val_pos = np.linspace(0, len(val) - a.seq - 1, a.val_seqs).astype(np.int64)
+  lots_val = [torch.from_numpy(np.stack([val[p:p + a.seq + 1] for p in val_pos[i:i + 16]]).astype(np.int64)) for i in range(0, len(val_pos), 16)]
   def lot(positions) -> torch.Tensor:
-    return torch.from_numpy(np.stack([train[p:p + a.seq + 1] for p in positions]).astype(np.int64)).to(dev)
+    t = torch.from_numpy(np.stack([train[p:p + a.seq + 1] for p in positions]).astype(np.int64))
+    return t.pin_memory().to(dev, non_blocking=True) if type_dev == "cuda" else t
   def autocast(): return torch.autocast(type_dev, dtype=dt, enabled=bool(a.bf16))
-  echelle = torch.amp.GradScaler(type_dev, enabled=bool(a.bf16) and dt == torch.float16)   # a pass-through when disabled
   def validation() -> float:
-    """the loss on val_seqs fixed sequences of the validation tokens"""
-    model.eval()
+    """the sequence-weighted loss on val_seqs fixed sequences of the validation tokens"""
+    model.eval(); s, n_seq = 0.0, 0
     with torch.no_grad(), autocast():
-      lots = [np.stack([val[p:p + a.seq + 1] for p in val_pos[i:i + 16]]).astype(np.int64) for i in range(0, len(val_pos), 16)]
-      s = sum(float(model.loss(torch.from_numpy(x).to(dev))) for x in lots)
+      for x in lots_val:
+        xb = x.to(dev)
+        lg = model(xb[:, :-1])
+        s += float(F.cross_entropy(lg.reshape(-1, lg.shape[-1]).float(), xb[:, 1:].reshape(-1))) * len(x); n_seq += len(x)
     model.train()
-    return s / len(lots)
+    return s / max(1, n_seq)
   tok = None
   if a.tokenizer:
     from tokenizers import Tokenizer
     tok = Tokenizer.from_file(str(a.tokenizer))
-  prompts = [l.replace("\\n", "\n") for l in a.prompts.read_text(encoding="utf-8").splitlines() if l.strip()] if a.prompts and tok else []   # \n in a line: a new line
+    tok_bin = a.tokenizer.with_suffix(".bin")
+    if tok_bin.is_file() and vocab != 32000 and not (a.out / "model.tokenizer.bin").exists():
+      shutil.copyfile(tok_bin, a.out / "model.tokenizer.bin")
+  prompts = [l.replace("\\n", "\n") for l in a.prompts.read_text(encoding="utf-8-sig").splitlines() if l.strip()] if a.prompts and tok else []   # \n in a line: a new line
   if tok and a.calib and not (a.out / "model.calib.txt").exists():
     n = len(ecrire_calib(a.out / "model.calib.txt", train, tok, a.calib, a.seed))
     print(f"{n} passages of the corpus in model.calib.txt: what the stick calibrates model.bin with", flush=True)
   journal = (a.out / "log.txt").open("a", encoding="utf-8")
+  def _step_num(p:pathlib.Path) -> int:
+    try: return int(p.stem.split("_")[1])
+    except (IndexError, ValueError): return -1
   def sauver():
-    torch.save(dict(model=model.state_dict(), optimizer=opt.state_dict(), step=pas, tokens=faits, total=total, rng=rng.bit_generator.state, cfg=model.cfg), a.out / "ckpt.pt")
-    ecrire_bin(a.out / "model.bin", model)
+    ck_tmp = a.out / "ckpt.pt.tmp"
+    payload = dict(model=raw_model.state_dict(), optimizer=opt.state_dict(), step=pas, tokens=faits, total=total,
+                   rng=rng.bit_generator.state, torch_rng=torch.get_rng_state(), cfg=raw_model.cfg)
+    if echelle.is_enabled(): payload["scaler"] = echelle.state_dict()
+    if type_dev == "cuda": payload["cuda_rng"] = torch.cuda.get_rng_state(dev)
+    torch.save(payload, ck_tmp); ck_tmp.replace(a.out / "ckpt.pt")
+    ecrire_bin(a.out / "model.bin", raw_model)
     if a.garde_derniers > 0:                            # de quoi faire une moyenne (train\average_models.py)
       garder = a.out / f"dernier_{pas:05d}.bin"
-      shutil.copyfile(a.out / "model.bin", garder)
-      anciens = sorted(a.out.glob("dernier_*.bin"))[:-a.garde_derniers]
+      gtmp = garder.with_suffix(".bin.tmp")
+      shutil.copyfile(a.out / "model.bin", gtmp); gtmp.replace(garder)
+      anciens = sorted(a.out.glob("dernier_*.bin"), key=_step_num)[:-a.garde_derniers]
       for ancien in anciens: ancien.unlink()
     if prompts:
       with (a.out / "samples.txt").open("a", encoding="utf-8") as f:
         f.write(f"=== step {pas}, {faits / 1e6:.1f} M tokens\n")
         for p in prompts:
           ids = tok.encode(p, add_special_tokens=False).ids
-          suite = model.generate([BOS] + ids, 110)
-          f.write(p + tok.decode(suite, skip_special_tokens=True) + "\n---\n")
+          suite = raw_model.generate([BOS] + ids, 110)
+          f.write(tok.decode(ids + suite, skip_special_tokens=True) + "\n---\n")
   def lr_now() -> float:
     if pas < a.warmup: return a.lr * (pas + 1) / a.warmup
     r = min(1.0, (pas - a.warmup) / max(1, total - a.warmup))
     return a.min_lr + 0.5 * (a.lr - a.min_lr) * (1 + math.cos(math.pi * r))
-  print(f"model {a.dim}/{a.hidden}/{a.layers} layers, {sum(p.numel() for p in model.parameters()) / 1e6:.1f} M parameters; {depart}", flush=True)
+  print(f"model {a.dim}/{a.hidden}/{a.layers} layers, {sum(p.numel() for p in raw_model.parameters()) / 1e6:.1f} M parameters; {depart}", flush=True)
   ou = "the processor" if type_dev == "cpu" else torch.cuda.get_device_name(dev)
-  print(f"on {ou}" + (f", mixed precision {str(dt).removeprefix('torch.')}" if a.bf16 else ", float32") + (f"; stopped at step {fin}" if fin < total else ""), flush=True)
+  print(f"on {ou}" + (f", mixed precision {str(dt).removeprefix('torch.')}" if a.bf16 else ", float32") + (", compiled" if a.compile and type_dev == "cuda" else "") + (f"; stopped at step {fin}" if fin < total else ""), flush=True)
   print(f"corpus: {len(train) / 1e6:.1f} M training tokens, {len(val) / 1e3:.0f} k validation tokens; {par_pas} tokens a step, "
         f"{total} steps = {total * par_pas / 1e6:.0f} M tokens", flush=True)
-  pertes, deb, t10 = [], time.perf_counter(), time.perf_counter()
+  deb, t10, win_steps = time.perf_counter(), time.perf_counter(), 0
+  loss_win = torch.zeros((), device=dev, dtype=torch.float32)
   model.train()
-  v0 = validation()                                                  # a fixed point of this run: the starting weights on the validation sequences
-  print(f"validation loss before the first step: {v0:.4f}", flush=True); journal.write(f"validation loss before the first step: {v0:.4f}\n")
-  (a.out / "val.tsv").open("a", encoding="utf-8").write(f"0\t0\t{v0:.4f}\n")
+  if pas == 0:
+    v0 = validation()                                                  # a fixed point of this run: the starting weights on the validation sequences
+    print(f"validation loss before the first step: {v0:.4f}", flush=True); journal.write(f"validation loss before the first step: {v0:.4f}\n")
+    with (a.out / "val.tsv").open("a", encoding="utf-8") as vf: vf.write(f"0\t0\t{v0:.4f}\n")
+  t10 = time.perf_counter()
   for g in opt.param_groups: g["lr"] = lr_now()
   while pas < fin:
-    st = time.perf_counter()
     for i in range(a.accum):
-      x = lot(rng.integers(0, max(1, len(train) - a.seq - 1), a.micro))
+      x = lot(rng.integers(0, len(train) - a.seq, a.micro))
       with autocast():
-        perte = model.loss(x) / a.accum
+        lg = model(x[:, :-1])
+        perte = F.cross_entropy(lg.reshape(-1, lg.shape[-1]).float(), x[:, 1:].reshape(-1)) / a.accum
       echelle.scale(perte).backward()
-      pertes.append(float(perte.detach()) * a.accum)
+      loss_win += perte.detach().float()
     echelle.unscale_(opt)
-    torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+    torch.nn.utils.clip_grad_norm_(raw_model.parameters(), 1.0)
     echelle.step(opt); opt.zero_grad(set_to_none=True); echelle.update()
-    pas += 1; faits += par_pas
+    pas += 1; faits += par_pas; win_steps += 1
     for g in opt.param_groups: g["lr"] = lr_now()
     if pas % 10 == 0 or pas == fin:
+      debit = win_steps * par_pas / max(1e-9, time.perf_counter() - t10)   # pure training throughput over actual steps in window
+      mean_loss = float(loss_win.item()) / max(1, win_steps)
+      loss_win.zero_(); win_steps = 0
       v = validation() if pas % a.val_every == 0 or pas == fin else None
-      debit = 10 * par_pas / max(1e-9, time.perf_counter() - t10); t10 = time.perf_counter()     # over the last 10 steps
       reste = (fin - pas) * par_pas / debit
-      ligne = (f"step {pas:6d}/{fin}  {faits / 1e6:7.1f} M tokens  loss {np.mean(pertes[-10:]):.3f}"
+      ligne = (f"step {pas:6d}/{fin}  {faits / 1e6:7.1f} M tokens  loss {mean_loss:.3f}"
                + (f"  val {v:.3f}" if v is not None else "") + f"  lr {lr_now():.2e}  {debit:5.0f} tok/s  "
                f"{(time.perf_counter() - deb) / 60:5.1f} min  reste {reste / 3600:4.1f} h")
       print(ligne, flush=True); journal.write(ligne + "\n"); journal.flush()
-      if v is not None: (a.out / "val.tsv").open("a", encoding="utf-8").write(f"{pas}\t{faits}\t{v:.4f}\n")
-    if pas % a.save_every == 0 or pas == fin: sauver()
+      if v is not None:
+        with (a.out / "val.tsv").open("a", encoding="utf-8") as vf: vf.write(f"{pas}\t{faits}\t{v:.4f}\n")
+      t10 = time.perf_counter()
+    if pas % a.save_every == 0 or pas == fin:
+      sauver()
+      t10 = time.perf_counter()
   journal.close()
   print("done" if fin == total else f"stopped at step {pas} of {total}", flush=True)

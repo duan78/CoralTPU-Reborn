@@ -8,8 +8,10 @@
 #   .venv\Scripts\python boot_coral.py                      upload, try the port cycle
 #   .venv\Scripts\python boot_coral.py --elevated           upload, and the UAC prompt if the cycle is refused
 #   .venv\Scripts\python boot_coral.py --cycle --elevated   no upload (the firmware is in place), the UAC prompt
-import contextlib, ctypes, os, sys, tempfile, time, uuid
+import contextlib, ctypes, os, pathlib, sys, tempfile, time, uuid
 from ctypes import wintypes as wt
+_TC = str(pathlib.Path(__file__).resolve().parent / "tinycoral")
+if _TC not in sys.path: sys.path.insert(0, _TC)
 from coral import usbwin as W
 from coral.dfu import DFU_VID, DFU_PID, APP_VID, APP_PID, FW_PATH, parse_dfu_config
 
@@ -42,11 +44,17 @@ STATES = {0: "appIDLE", 1: "appDETACH", 2: "dfuIDLE", 3: "dfuDNLOAD_SYNC", 4: "d
 HUB_CLASS = W.GUID.from_buffer_copy(uuid.UUID("f18a0e88-c30c-11d0-8815-00a0c906bed8").bytes_le)
 IOCTL_USB_HUB_CYCLE_PORT = 0x220444   # CTL_CODE(FILE_DEVICE_USB, USB_HUB_CYCLE_PORT = 273, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
+class _DEVPROPKEY(ctypes.Structure):
+  _fields_ = [("fmtid", W.GUID), ("pid", wt.ULONG)]
+DEVPKEY_Device_Address = _DEVPROPKEY(W.GUID.from_buffer_copy(uuid.UUID("a45c254e-df1c-4efd-8020-67d146a850e0").bytes_le), 30)
+
 _DeviceIoControl = W.bind(W.k32, "DeviceIoControl", wt.BOOL, wt.HANDLE, wt.DWORD, wt.LPVOID, wt.DWORD, wt.LPVOID, wt.DWORD,
                           ctypes.POINTER(wt.DWORD), wt.LPVOID)
 _Locate = W.bind(W.cfgmgr, "CM_Locate_DevNodeW", wt.DWORD, ctypes.POINTER(wt.DWORD), wt.LPWSTR, wt.ULONG)
 _Parent = W.bind(W.cfgmgr, "CM_Get_Parent", wt.DWORD, ctypes.POINTER(wt.DWORD), wt.DWORD, wt.ULONG)
 _DeviceID = W.bind(W.cfgmgr, "CM_Get_Device_IDW", wt.DWORD, wt.DWORD, wt.LPWSTR, wt.ULONG, wt.ULONG)
+_DevNodeProp = W.bind(W.cfgmgr, "CM_Get_DevNode_PropertyW", wt.DWORD, wt.DWORD, ctypes.POINTER(_DEVPROPKEY),
+                      ctypes.POINTER(wt.ULONG), ctypes.c_void_p, ctypes.POINTER(wt.ULONG), wt.ULONG)
 
 def status(dev, iface:int) -> tuple[int, int]: return (lambda s: (s[0], s[4]))(dev.ctrl_in(0xA1, DFU_GETSTATUS, 0, iface, 6))
 
@@ -73,11 +81,11 @@ def upload(dev, iface:int, xfer:int, fw:bytes) -> float:
   return time.perf_counter() - st
 
 def readback(dev, iface:int, xfer:int, fw:bytes) -> bool:
-  up, blk = b"", 0
-  while len(chunk := dev.ctrl_in(0xA1, DFU_UPLOAD, blk, iface, xfer)) == xfer: up, blk = up + chunk, blk + 1
+  up, blk = bytearray(), 0
+  while len(chunk := dev.ctrl_in(0xA1, DFU_UPLOAD, blk & 0xFFFF, iface, xfer)) == xfer: up += chunk; blk += 1
   up += chunk
   to_idle(dev, iface)                                                     # the readback leaves dfuUPLOAD_IDLE
-  return up[:len(fw)] == fw
+  return bytes(up[:len(fw)]) == fw
 
 def hub_of(instance:str) -> tuple[str, str, int]:
   """(instance id, interface path, one based port number) of the hub a usb device is plugged in"""
@@ -89,7 +97,12 @@ def hub_of(instance:str) -> tuple[str, str, int]:
   hub = buf.value.upper()
   path = next((p for owner, p in W.interface_paths(HUB_CLASS) if owner == hub), None)
   if path is None: raise RuntimeError(f"hub {hub} has no interface")
-  return hub, path, int(instance.rsplit("&", 1)[1])
+  ptype, addr, sz = wt.ULONG(0), wt.ULONG(0), wt.ULONG(ctypes.sizeof(wt.ULONG))
+  if _DevNodeProp(devinst, ctypes.byref(DEVPKEY_Device_Address), ctypes.byref(ptype), ctypes.byref(addr), ctypes.byref(sz), 0) == 0 and addr.value > 0:
+    port = int(addr.value)
+  else:
+    port = int(instance.rsplit("&", 1)[1])
+  return hub, path, port
 
 def cycle_port(instance:str) -> str:
   """IOCTL_USB_HUB_CYCLE_PORT on the port the device is on: '' or why it could not be done"""
@@ -111,7 +124,8 @@ def restart_elevated(instance:str) -> int:
   0 when the command ran, 1 when the prompt was refused or closed, 2 when it could not be started"""
   shell = ctypes.WinDLL("shell32")
   fn = W.bind(shell, "ShellExecuteW", ctypes.c_ssize_t, wt.HWND, wt.LPCWSTR, wt.LPCWSTR, wt.LPCWSTR, wt.LPCWSTR, ctypes.c_int)
-  h = fn(None, "runas", "pnputil", f'/restart-device "{instance}"', None, 0)
+  pnputil = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "pnputil.exe")
+  h = fn(None, "runas", pnputil, f'/restart-device "{instance}"', None, 0)
   if h <= 32: return 2 if h == 0 else 1   # SE_ERR_ACCESSDENIED (5) is a refused prompt
   return 0
 
@@ -126,24 +140,26 @@ if __name__ == "__main__":
       print(f"firmware left as it is in {instance}"); what = ""
     else:
       dev = W.USBDevice(DFU_VID, DFU_PID)
-      iface, xfer = parse_dfu_config(dev.ctrl_in(0x80, 6, 0x0200, 0, 512))
-      dev.claim(iface)
-      code, state = status(dev, iface)
-      print(f"bootloader state: {STATES.get(state, state)} (status {code})")
-      fw = FW_PATH.read_bytes()
-      for attempt in range(1, 4):
-        # a bootloader just plugged in stalled a block on the first attempt once (2026-11-28): back to idle and again worked
-        try:
-          to_idle(dev, iface)
-          t = upload(dev, iface, xfer, fw)
-          same = readback(dev, iface, xfer, fw)
-          break
-        except (RuntimeError, AssertionError) as e:
-          print(f"upload, attempt {attempt}: {e}")
-          if attempt == 3: dev.close(); sys.exit(1)
-          time.sleep(0.2)
-      code, state = status(dev, iface)
-      dev.close()
+      try:
+        iface, xfer = parse_dfu_config(dev.ctrl_in(0x80, 6, 0x0200, 0, 512))
+        dev.claim(iface)
+        code, state = status(dev, iface)
+        print(f"bootloader state: {STATES.get(state, state)} (status {code})")
+        fw = FW_PATH.read_bytes()
+        for attempt in range(1, 4):
+          # a bootloader just plugged in stalled a block on the first attempt once (2026-11-28): back to idle and again worked
+          try:
+            to_idle(dev, iface)
+            t = upload(dev, iface, xfer, fw)
+            same = readback(dev, iface, xfer, fw)
+            break
+          except (RuntimeError, AssertionError) as e:
+            print(f"upload, attempt {attempt}: {e}")
+            if attempt == 3: sys.exit(1)
+            time.sleep(0.2)
+        code, state = status(dev, iface)
+      finally:
+        dev.close()
       print(f"firmware: {len(fw)} bytes in {len(range(0, len(fw), xfer)) + 1} blocks of {xfer} in {t:.2f}s, readback "
             f"{'identical' if same else 'DIFFERENT'}, bootloader now {STATES.get(state, state)}")
       if not same: sys.exit(1)

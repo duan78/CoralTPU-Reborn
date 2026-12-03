@@ -100,6 +100,7 @@
       </div>
       <div class="row" style="margin-top:14px">
         <button class="primary" id="ecrire">Écrire la page</button>
+        <button id="stoppage" disabled>Stop</button>
         <button id="copier" disabled>Copier</button>
       </div>
       <div class="hint" id="pstatus">Cochée : chaque proposition passe par LanguageTool et le modèle en flottant les classe (environ une minute). Décochée : la première proposition de chaque bloc est retenue, à pleine vitesse (environ dix secondes).</div>
@@ -131,7 +132,29 @@
 </main>
 <script>
 const $ = (id) => document.getElementById(id);
-let controller = null, pcontroller = null, ccontroller = null, cards = [], markdown = "", historique = [], enCours = false, chat_pret = false;
+let controller = null, pcontroller = null, ccontroller = null, cards = [], markdown = "", historique = [], enCours = false, chat_pret = false, busyCount = 0, serverBusy = false;
+function setBusy(delta) {
+  busyCount = Math.max(0, busyCount + delta);
+  $("dot").classList.toggle("busy", busyCount > 0 || serverBusy);
+}
+function numInt(id, defVal, min, max) {
+  const v = parseInt($(id).value, 10);
+  if (!Number.isFinite(v)) return defVal;
+  return Math.max(min, Math.min(max, v));
+}
+function numFloat(id, defVal, min, max) {
+  const v = parseFloat($(id).value);
+  if (!Number.isFinite(v)) return defVal;
+  return Math.max(min, Math.min(max, v));
+}
+function copyText(text, btn, okLabel, baseLabel) {
+  if (!navigator.clipboard || !navigator.clipboard.writeText) { btn.textContent = "Indisponible"; setTimeout(() => btn.textContent = baseLabel, 1400); return; }
+  navigator.clipboard.writeText(text).then(() => {
+    btn.textContent = okLabel; setTimeout(() => btn.textContent = baseLabel, 1200);
+  }).catch(() => {
+    btn.textContent = "Échec"; setTimeout(() => btn.textContent = baseLabel, 1400);
+  });
+}
 
 async function presets() {
   try {
@@ -154,6 +177,8 @@ async function health() {
                                   : "the stick is away: plug it in again, this page follows it")
       : `${h.path} path · ${h.clock} clock · ${h.context} tokens of context at most · up for ${Math.floor(h.uptime_s / 60)} min`;
     $("dot").classList.toggle("away", !!h.stick && h.stick !== "ok");
+    serverBusy = !!h.busy;
+    $("dot").classList.toggle("busy", busyCount > 0 || serverBusy);
     $("guidediv").hidden = !h.guide;                              // the server was given a guide: the box appears, ticked
     $("guidechat").hidden = !h.guide;
     $("tabpage").hidden = !h.writer;                              // the server was given a page writer: its tab appears
@@ -173,55 +198,86 @@ function onglet(nom) {
 async function lire_flux(url, corps, signal, traiter) {
   // the server's events of one request, one by one
   const response = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(corps), signal });
-  if (!response.ok) throw new Error((await response.json()).error?.message || response.statusText);
+  if (!response.ok) {
+    const raw = await response.text();
+    let msg = `${response.status} ${response.statusText}`;
+    try { msg = JSON.parse(raw).error?.message || msg; } catch (_) { if (raw.trim()) msg = raw.trim().slice(0, 200); }
+    throw new Error(msg);
+  }
   const reader = response.body.getReader(), decoder = new TextDecoder(); let buffer = "";
+  const drain = (flush) => {
+    let i;
+    while ((i = buffer.indexOf("\n\n")) >= 0) {
+      const raw = buffer.slice(0, i); buffer = buffer.slice(i + 2);
+      if (raw.startsWith("data: ")) traiter(JSON.parse(raw.slice(6)));
+    }
+    if (flush && buffer.trim().startsWith("data: ")) {
+      traiter(JSON.parse(buffer.trim().slice(6)));
+      buffer = "";
+    }
+  };
   for (;;) {
-    const { value, done } = await reader.read(); if (done) break;
+    const { value, done } = await reader.read();
+    if (done) { buffer += decoder.decode(); drain(true); break; }
     buffer += decoder.decode(value, { stream: true });
-    let i; while ((i = buffer.indexOf("\n\n")) >= 0) { const raw = buffer.slice(0, i); buffer = buffer.slice(i + 2); if (raw.startsWith("data: ")) traiter(JSON.parse(raw.slice(6))); }
+    drain(false);
   }
 }
 
+let pendingPieces = new Map(), rafId = 0;
+function flushPieces() {
+  rafId = 0;
+  for (const [row, txt] of pendingPieces) { if (cards[row]) cards[row].node.appendData(txt); }
+  pendingPieces.clear();
+}
 function handle(ev) {
-  if (ev.type === "piece") { if (cards[ev.row]) cards[ev.row].text.textContent += ev.text; }
-  else if (ev.type === "done") {
+  if (ev.type === "piece") {
+    if (cards[ev.row]) {
+      pendingPieces.set(ev.row, (pendingPieces.get(ev.row) || "") + ev.text);
+      if (!rafId) rafId = requestAnimationFrame(flushPieces);
+    }
+  } else if (ev.type === "done") {
+    if (rafId) { cancelAnimationFrame(rafId); flushPieces(); }
     const ended = Array.isArray(ev.finished) ? ev.finished : [ev.finished];
     cards.forEach((c, i) => { c.text.classList.remove("cursor"); c.end.textContent = ended[i] ? "ended by the model" : "cut by the token limit"; });
-    const tokens = ev.tokens || (ev.steps && ev.batch ? `about ${ev.steps * ev.batch}` : "");
-    $("status").textContent = `${tokens} tokens in ${ev.wall_s} s · ${ev.tok_s.toFixed(0)} tokens/s · ${ev.path} path` + (ev.batch ? ` (batch of ${ev.batch})` : "") + (ev.guided ? " · guided" : "");
-  } else if (ev.type === "error") $("status").textContent = ev.message;
+    const tokens = ev.tokens ?? (ev.steps && ev.batch ? `about ${ev.steps * ev.batch}` : "");
+    $("status").textContent = `${tokens} tokens in ${ev.wall_s} s · ${(ev.tok_s || 0).toFixed(0)} tokens/s · ${ev.path} path` + (ev.batch ? ` (batch of ${ev.batch})` : "") + (ev.guided ? " · guided" : "");
+  } else if (ev.type === "error") {
+    if (rafId) { cancelAnimationFrame(rafId); flushPieces(); }
+    $("status").textContent = ev.message;
+  }
 }
 
 async function generate() {
-  const body = { prompt: $("prompt").value, temperature: parseFloat($("temperature").value), top_k: parseInt($("topk").value),
-                 max_tokens: parseInt($("tokens").value), n: parseInt($("n").value), seed: parseInt($("seed").value),
+  const n = numInt("n", 1, 1, 64);
+  const seedRaw = $("seed").value.trim();
+  const body = { prompt: $("prompt").value, temperature: numFloat("temperature", 0.7, 0, 2), top_k: numInt("topk", 40, 0, 32000),
+                 max_tokens: numInt("tokens", 150, 1, 255), n, seed: seedRaw === "" ? null : numInt("seed", 0, 0, 99999999),
                  guide: !$("guidediv").hidden && $("guided").checked };
   if (!body.prompt.trim() || controller) return;
   controller = new AbortController();
-  $("go").disabled = true; $("stop").disabled = false; $("dot").classList.add("busy");
-  $("outputs").innerHTML = ""; cards = [];
-  for (let i = 0; i < body.n; i++) {
+  $("go").disabled = true; $("stop").disabled = false; setBusy(1);
+  $("outputs").innerHTML = ""; cards = []; pendingPieces.clear();
+  for (let i = 0; i < n; i++) {
     const card = document.createElement("div"); card.className = "card";
     const text = document.createElement("div"); text.className = "text cursor";
+    const node = document.createTextNode(""); text.appendChild(node);
     const bar = document.createElement("div"); bar.className = "bar";
     const end = document.createElement("span");
     const copy = document.createElement("button"); copy.textContent = "Copy";
-    copy.onclick = () => { navigator.clipboard.writeText($("prompt").value + text.textContent); copy.textContent = "Copied"; setTimeout(() => copy.textContent = "Copy", 1200); };
+    copy.onclick = () => copyText($("prompt").value + node.data, copy, "Copied", "Copy");
     bar.append(end, copy); card.append(text, bar); $("outputs").appendChild(card);
-    cards.push({ text, end });
+    cards.push({ text, node, end });
   }
   $("status").textContent = "generating…";
   try {
-    const response = await fetch("generate", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: controller.signal });
-    if (!response.ok) throw new Error((await response.json()).error?.message || response.statusText);
-    const reader = response.body.getReader(), decoder = new TextDecoder(); let buffer = "";
-    for (;;) {
-      const { value, done } = await reader.read(); if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      let i; while ((i = buffer.indexOf("\n\n")) >= 0) { const raw = buffer.slice(0, i); buffer = buffer.slice(i + 2); if (raw.startsWith("data: ")) handle(JSON.parse(raw.slice(6))); }
-    }
+    await lire_flux("generate", body, controller.signal, handle);
   } catch (e) { $("status").textContent = e.name === "AbortError" ? "stopped" : e.message; }
-  finally { cards.forEach((c) => c.text.classList.remove("cursor")); $("go").disabled = false; $("stop").disabled = true; $("dot").classList.remove("busy"); controller = null; }
+  finally {
+    if (rafId) { cancelAnimationFrame(rafId); flushPieces(); }
+    cards.forEach((c) => c.text.classList.remove("cursor"));
+    $("go").disabled = false; $("stop").disabled = true; setBusy(-1); controller = null;
+  }
 }
 
 // --- the page writer: etape (a line of the writer's log), done (the page in markdown), error
@@ -237,63 +293,88 @@ function rendre(md) {
   }
   fermer(); return out.join("");
 }
+let pScrollRaf = 0;
 function handlePage(ev) {
-  if (ev.type === "etape") { $("pjournal").textContent += ev.text + "\n"; $("pjournal").scrollTop = $("pjournal").scrollHeight; $("pstatus").textContent = ev.text.split("\n").pop().slice(0, 160); }
-  else if (ev.type === "done") {
+  if (ev.type === "etape") {
+    $("pjournal").appendChild(document.createTextNode(ev.text + "\n"));
+    if (!pScrollRaf) pScrollRaf = requestAnimationFrame(() => { pScrollRaf = 0; $("pjournal").scrollTop = $("pjournal").scrollHeight; });
+    $("pstatus").textContent = ev.text.split("\n").pop().slice(0, 160);
+  } else if (ev.type === "done") {
     markdown = ev.markdown; $("page").classList.remove("vide"); $("page").innerHTML = rendre(markdown); $("copier").disabled = false;
     const familles = {};                                          // the writer's defects, counted by family ("faute de grammaire (LanguageTool) : …" -> its beginning)
     if (ev.defauts) for (const [k, v] of Object.entries(ev.defauts)) { const f = k.split(" : ")[0]; familles[f] = (familles[f] || 0) + v; }
     const defauts = Object.entries(familles).map(([k, v]) => `${k} ×${v}`).join(", ");
     $("pstatus").textContent = `page écrite en ${ev.wall_s} s` + (ev.n_mots ? ` · ${ev.n_mots} mots` : "") + (ev.sections ? ` · ${ev.sections.length} sections` : "") + (defauts ? ` · défauts vus dans toutes les propositions : ${defauts}` : "");
-  } else if (ev.type === "error") $("pstatus").textContent = ev.message;
+  } else if (ev.type === "error") {
+    $("pstatus").textContent = ev.message;
+    if (!markdown) $("page").textContent = "La page n'a pas pu être écrite.";
+  }
 }
 async function ecrirePage() {
   const keyword = $("keyword").value.trim();
   if (!keyword || pcontroller) return;
   pcontroller = new AbortController();
-  $("ecrire").disabled = true; $("copier").disabled = true; $("dot").classList.add("busy");
-  $("page").innerHTML = "La page s'écrit…"; $("page").classList.add("vide"); $("pjournal").textContent = ""; $("pstatus").textContent = "la page s'écrit…";
+  markdown = "";
+  $("ecrire").disabled = true; $("stoppage").disabled = false; $("copier").disabled = true; setBusy(1);
+  $("page").textContent = "La page s'écrit…"; $("page").classList.add("vide"); $("pjournal").textContent = ""; $("pstatus").textContent = "la page s'écrit…";
   try {
-    const corps = { keyword, variantes: parseInt($("variantes").value), verifs: $("verifs").checked };
+    const corps = { keyword, variantes: numInt("variantes", 6, 2, 12), verifs: $("verifs").checked };
     await lire_flux("page", corps, pcontroller.signal, handlePage);
   } catch (e) { $("pstatus").textContent = e.name === "AbortError" ? "arrêté" : e.message; if (!markdown) $("page").textContent = "La page n'a pas pu être écrite."; }
-  finally { $("ecrire").disabled = false; $("dot").classList.remove("busy"); pcontroller = null; }
+  finally { $("ecrire").disabled = false; $("stoppage").disabled = true; setBusy(-1); pcontroller = null; }
 }
 
 // --- the chat: piece (a text piece of the answer), done (the whole answer), error
 function bulle(role, texte) {
-  const b = document.createElement("div"); b.className = "bulle " + role; b.textContent = texte || "";
-  $("fil").appendChild(b); $("fil").scrollTop = $("fil").scrollHeight; return b;
+  const b = document.createElement("div"); b.className = "bulle " + role;
+  const node = document.createTextNode(texte || ""); b.appendChild(node);
+  $("fil").appendChild(b); $("fil").scrollTop = $("fil").scrollHeight;
+  return { el: b, node };
 }
 function phrase_complete(texte) {                          // an answer cut by the token limit: kept up to its last sentence
   const m = texte.match(/^[\s\S]*[.!?»"”)]\s*/); return (m ? m[0] : texte).trim();
 }
+let cScrollRaf = 0;
 function handleChat(ev, b) {
-  if (ev.type === "piece") b.textContent += ev.text;
-  else if (ev.type === "done") {
-    b.textContent = ev.answer.trim();
-    $("cstatus").textContent = `${ev.answer.length} signes en ${ev.wall_s} s · ${ev.tokens} jetons · ${ev.tok_s.toFixed(0)} jetons/s` + (ev.stop_reason === "length" ? " · coupé par la limite de jetons" : "");
+  if (ev.type === "piece") {
+    b.node.appendData(ev.text);
+    if (!cScrollRaf) cScrollRaf = requestAnimationFrame(() => { cScrollRaf = 0; $("fil").scrollTop = $("fil").scrollHeight; });
+  } else if (ev.type === "done") {
+    b.node.data = ev.answer.trim();
+    const toks = ev.tokens ?? 0;
+    $("cstatus").textContent = `${ev.answer.length} signes en ${ev.wall_s} s · ${toks} jetons · ${(ev.tok_s || 0).toFixed(0)} jetons/s` + (ev.stop_reason === "length" ? " · coupé par la limite de jetons" : "");
+    $("fil").scrollTop = $("fil").scrollHeight;
   } else if (ev.type === "error") $("cstatus").textContent = ev.message;
 }
 async function envoyer() {
   const texte = $("message").value.trim();
   if (!texte || enCours) return;
   enCours = true; historique.push({ role: "user", content: texte }); $("message").value = "";
-  bulle("user", texte); const b = bulle("assistant", ""); b.classList.add("cursor");
-  $("envoyer").disabled = true; $("stopchat").disabled = false; $("dot").classList.add("busy"); $("cstatus").textContent = "le modèle écrit…";
+  const bu = bulle("user", texte), b = bulle("assistant", ""); b.el.classList.add("cursor");
+  $("envoyer").disabled = true; $("stopchat").disabled = false; setBusy(1); $("cstatus").textContent = "le modèle écrit…";
   ccontroller = new AbortController();
-  let reponse = "";
+  let reponse = "", erreur = false, arrete = false;
   try {
     const sujet = $("sujet").value.trim();
-    const corps = { messages: historique, temperature: parseFloat($("tchat").value), top_k: parseInt($("kchat").value), max_tokens: parseInt($("jchat").value),
+    const corps = { messages: historique, temperature: numFloat("tchat", 0.4, 0, 2), top_k: numInt("kchat", 40, 0, 32000), max_tokens: numInt("jchat", 110, 8, 255),
                     guide: !$("guidechat").hidden && $("gdc").checked };
     if (sujet) corps.context = sujet;
-    await lire_flux("chat", corps, ccontroller.signal, (ev) => { handleChat(ev, b); if (ev.type === "done") reponse = ev.stop_reason === "length" ? phrase_complete(ev.answer) : ev.answer.trim(); });
-  } catch (e) { $("cstatus").textContent = e.name === "AbortError" ? "arrêté" : e.message; }
-  finally {
-    if (reponse) { b.textContent = reponse; historique.push({ role: "assistant", content: reponse }); }
-    else { b.remove(); historique.pop(); if (!historique.length) $("cstatus").textContent = ""; }
-    b.classList.remove("cursor"); $("envoyer").disabled = false; $("stopchat").disabled = true; $("dot").classList.remove("busy"); enCours = false; ccontroller = null;
+    await lire_flux("chat", corps, ccontroller.signal, (ev) => {
+      handleChat(ev, b);
+      if (ev.type === "error") erreur = true;
+      if (ev.type === "done") reponse = ev.stop_reason === "length" ? phrase_complete(ev.answer) : ev.answer.trim();
+    });
+  } catch (e) {
+    arrete = e.name === "AbortError"; erreur = !arrete;
+    $("cstatus").textContent = arrete ? "arrêté" : e.message;
+  } finally {
+    if (reponse) { b.node.data = reponse; historique.push({ role: "assistant", content: reponse }); }
+    else {
+      b.el.remove(); bu.el.remove(); historique.pop();
+      if (erreur && !$("message").value) $("message").value = texte;
+      if (!historique.length && !erreur && !arrete) $("cstatus").textContent = "";
+    }
+    b.el.classList.remove("cursor"); $("envoyer").disabled = false; $("stopchat").disabled = true; setBusy(-1); enCours = false; ccontroller = null;
   }
 }
 
@@ -303,13 +384,14 @@ $("stop").onclick = () => controller && controller.abort();
 $("clear").onclick = () => { $("outputs").innerHTML = ""; cards = []; $("status").textContent = ""; };
 $("prompt").addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); generate(); } });
 $("ecrire").onclick = ecrirePage;
+$("stoppage").onclick = () => pcontroller && pcontroller.abort();
 $("keyword").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); ecrirePage(); } });
-$("copier").onclick = () => { navigator.clipboard.writeText(markdown); $("copier").textContent = "Copié"; setTimeout(() => $("copier").textContent = "Copier", 1200); };
+$("copier").onclick = () => copyText(markdown, $("copier"), "Copié", "Copier");
 $("envoyer").onclick = envoyer;
 $("stopchat").onclick = () => ccontroller && ccontroller.abort();
 $("effacer").onclick = () => { if (!enCours) { historique = []; $("fil").innerHTML = ""; $("cstatus").textContent = ""; } };
 $("message").addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); envoyer(); } });
-health(); presets(); setInterval(health, 10000);
+health(); presets(); setInterval(() => { if (!document.hidden) health(); }, 10000);
 </script>
 </body>
 </html>

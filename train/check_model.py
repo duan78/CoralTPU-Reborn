@@ -200,10 +200,135 @@ if __name__ == "__main__":
       if piece: picked.add(piece)
   allowed_pieces = {tok.decode(tok.encode("Hi")[-1], t) for t in best3}
   check("_batch_stream truncates to top_k after guide before sampling", bool(picked) and picked <= allowed_pieces, f"{picked} <= {allowed_pieces}")
+  # invalid UTF-8 byte sequence recovery + flush()
+  b_bad = bytearray()
+  bad_id = tok.lookup[b"<0xFF>"]
+  a_id = tok.lookup[b"a"]
+  out_bad = tok.decode(1, bad_id, b_bad) + tok.decode(bad_id, a_id, b_bad) + tok.flush(b_bad)
+  check("UTF-8 byte fallback recovers from invalid byte without dropping following ASCII", out_bad.endswith("a") and not b_bad, ascii(out_bad))
+  # average_models.py on two distinct checkpoints (A != B) must equal (A + B) / 2
+  with tempfile.TemporaryDirectory() as d:
+    d = pathlib.Path(d)
+    tiny_a = tm.Model(32, 64, 1, 2, 2, 64, 16)
+    tiny_b = tm.Model(32, 64, 1, 2, 2, 64, 16)
+    with torch.no_grad():
+      for p in tiny_a.parameters(): p.fill_(1.0)
+      for p in tiny_b.parameters(): p.fill_(3.0)
+    pa, pb, pm = d / "a.bin", d / "b.bin", d / "m.bin"
+    tm.ecrire_bin(pa, tiny_a); tm.ecrire_bin(pb, tiny_b)
+    subprocess.run([sys.executable, str(HERE / "train" / "average_models.py"), str(pm), str(pa), str(pb)], check=True, capture_output=True)
+    tiny_m = tm.Model(32, 64, 1, 2, 2, 64, 16)
+    tm.lire_bin(pm, tiny_m)
+    max_diff = max(float((p.detach() - 2.0).abs().max()) for p in tiny_m.parameters())
+    check("average_models.py averages distinct checkpoints accurately", max_diff < 1e-6, f"max_diff={max_diff:.2e}")
+  # untied head (vocab < 0) round-trip + GQA forward/backward in train_model & quant_twin
+  with tempfile.TemporaryDirectory() as d:
+    d = pathlib.Path(d)
+    gqa_m = tm.Model(32, 64, 2, 4, 2, 64, 16)
+    gqa_m.head.weight = torch.nn.Parameter(torch.randn_like(gqa_m.head.weight) * 0.05)
+    p_untied = d / "untied.bin"
+    tm.ecrire_bin(p_untied, gqa_m)
+    gqa_m2 = tm.Model(32, 64, 2, 4, 2, 64, 16)
+    tm.lire_bin(p_untied, gqa_m2)
+    x_gqa = torch.tensor([[1, 2, 3, 4, 5]], dtype=torch.long)
+    with torch.no_grad():
+      lg1, lg2 = gqa_m(x_gqa), gqa_m2(x_gqa)
+    untied_ok = (gqa_m2.head.weight is not gqa_m2.tok_embeddings.weight) and float((lg1 - lg2).abs().max()) < 1e-6
+    check("train_model GQA + untied head (vocab < 0) export/load round-trip", untied_ok)
+    # quant_twin: active quantization grids + BOS qb + STE backward gradients + GQA fused twin
+    fake_fused = {f"{l}.{k}": (-1.0, 1.0, -1.0, 1.0) for l in range(2) for k in ("wqkv", "wo", "w1", "w3", "w2")}
+    tw_gqa = qt.Twin(gqa_m, "fused", None, fake_fused)
+    lg_f = tw_gqa(x_gqa[:, :-1])
+    loss_f = torch.nn.functional.cross_entropy(lg_f.reshape(-1, 64), x_gqa[:, 1:].reshape(-1))
+    loss_f.backward()
+    gqa_grad_ok = all(p.grad is not None and torch.isfinite(p.grad).all() for p in gqa_m.parameters())
+    check("quant_twin fused GQA forward + STE backward finite gradients", gqa_grad_ok)
+    # chip twin with active grids and distinct BOS qb
+    m_chip = tm.Model(32, 64, 1, 2, 2, 64, 16)
+    qm_one = [{k: (0.05, 128) for k in ("res", "x", "qf", "kf", "v", "qc", "kc", "q", "k", "qk", "s", "p", "pv", "att", "o", "mid", "hn", "h1", "h3", "g", "a", "m", "y", "out")}]
+    qb_one = [{k: (0.20, 128) for k in qm_one[0]}]
+    tw_nobos = qt.Twin(m_chip, "chip", qm_one, None)
+    tw_bos = qt.Twin(m_chip, "chip", qm_one, None, chip_bos=qb_one)
+    out_nb, out_b = tw_nobos(x_gqa[:, :-1]), tw_bos(x_gqa[:, :-1])
+    loss_b = torch.nn.functional.cross_entropy(out_b.reshape(-1, 64), x_gqa[:, 1:].reshape(-1))
+    loss_b.backward()
+    bos_ok = (float((out_nb[:, 0].detach() - out_b[:, 0].detach()).abs().max()) > 1e-4) and all(p.grad is not None and torch.isfinite(p.grad).all() for p in m_chip.parameters())
+    check("quant_twin chip active grids + BOS qb + STE backward gradients", bos_ok)
+  # build_tokens + used_tokens + train_model smoke run + --resume
+  if tjs.exists():
+    with tempfile.TemporaryDirectory() as d:
+      d = pathlib.Path(d)
+      (d / "tr.jsonl").write_text('{"text": "Hello world.\\nNext line."}\n{"text": "Another small paragraph for testing."}\n{"text": ""}\n', encoding="utf-8")
+      (d / "va.txt").write_text("Validation text one.\n\nValidation text two.\n", encoding="utf-8")
+      ddir = d / "data"
+      subprocess.run([sys.executable, str(HERE / "train" / "build_tokens.py"), "--tokenizer", str(tjs), "--train", str(d / "tr.jsonl"), "--val", str(d / "va.txt"), "--out", str(ddir)],
+                     check=True, capture_output=True)
+      ut_out = d / "used.txt"
+      subprocess.run([sys.executable, str(HERE / "train" / "used_tokens.py"), str(ddir / "train.bin"), "--min", "999", "--out", str(ut_out)],
+                     check=True, capture_output=True)
+      ut_ids = [int(x) for x in ut_out.read_text(encoding="utf-8").split()]
+      check("build_tokens + used_tokens atomic output always keeps BOS=1", (ddir / "train.bin").is_file() and 1 in ut_ids, str(ut_ids))
+      # tiny 2-step train + 2-step --resume smoke test
+      odir = d / "run"
+      base_args = [sys.executable, str(HERE / "train" / "train_model.py"), "--data", str(ddir), "--out", str(odir),
+                   "--dim", "32", "--hidden", "64", "--layers", "1", "--heads", "2", "--seq", "8",
+                   "--micro", "1", "--accum", "1", "--tokens", "32", "--val-seqs", "2", "--save-every", "2", "--val-every", "2", "--device", "cpu", "--bf16", "0"]
+      subprocess.run(base_args + ["--max-steps", "2"], check=True, capture_output=True)
+      subprocess.run(base_args + ["--resume", "--max-steps", "4"], check=True, capture_output=True)
+      val_lines = [l for l in (odir / "val.tsv").read_text(encoding="utf-8").splitlines() if l.strip()]
+      steps_logged = [int(l.split("\t")[0]) for l in val_lines]
+      check("train_model smoke run + --resume does not duplicate step 0 in val.tsv", steps_logged == [0, 2, 4] and (odir / "model.bin").is_file(), str(steps_logged))
+  # residual_ranges.py + FusedLayers MOCKCORAL=1 smoke test
+  with tempfile.TemporaryDirectory() as d:
+    d = pathlib.Path(d)
+    r_out = d / "test.res.json"
+    subprocess.run([sys.executable, str(HERE / "train" / "residual_ranges.py"), str(ck), "--passages", "4", "--longueur", "32", "--out", str(r_out)],
+                   check=True, capture_output=True)
+    import json as _json
+    r_data = _json.loads(r_out.read_text(encoding="utf-8"))
+    check("residual_ranges.py produces valid per-layer bounds", len(r_data) == cfg["n_layers"] and all(r["X"][0] < r["X"][1] for r in r_data))
+  # custom BPE tokenizer (train_tokenizer.py), tokenizer_next_to, dynamic build_tokens + prepare_hf_corpus, and distill_kl
+  try: import train_tokenizer as tt, distill_kl as dk
+  except ImportError as e: print(f"INFO  the tokenizer trainer and prepare_hf_corpus not tried ({type(e).__name__}): tokenizers is the package they read")
+  else:
+    with tempfile.TemporaryDirectory() as d:
+      d = pathlib.Path(d)
+      sample_docs = [
+        "Il etait une fois, dans un petit village pres de la foret, un renard curieux.",
+        "Les bottines en cuir souple accompagnent toutes les saisons avec elegance !",
+        "Ou sont les echelles ? Ici, repondit-il : 123,456 euros, ete, coeur, naif.",
+        "Once upon a time, a small dragon flew over the quiet hills and smiled.",
+      ] * 25
+      hf_t, pieces_t, scores_t = tt.build_tokenizer(sample_docs, vocab_size=512, min_frequency=2)
+      js_p, bin_p = tt.save_tokenizer(d, "custom512", hf_t, pieces_t, scores_t)
+      probe_s = sample_docs[:4] + ["Tabs\tand\nnewlines  and  spaces.", "oeuf, coeur, 2026"]
+      enc_ok, dec_ok, _ = tt.verify_agreement(hf_t, bin_p, probe_s)
+      check("train_tokenizer custom 512 BPE agrees bit-for-bit with llm_reborn.Tokenizer",
+            enc_ok == len(probe_s) and dec_ok == len(probe_s), f"enc={enc_ok}/{len(probe_s)} dec={dec_ok}/{len(probe_s)}")
+      fake_ck = d / "demo.bin"; fake_ck.write_bytes(b"x")
+      check("tokenizer_next_to returns None when absent and finds <stem>.tokenizer.bin when present",
+            lr.tokenizer_next_to(fake_ck) is None and (d / "demo.tokenizer.bin").write_bytes(bin_p.read_bytes()) > 0 and lr.tokenizer_next_to(fake_ck) == d / "demo.tokenizer.bin")
+      corp_txt = d / "corp.txt"; corp_txt.write_text("\n\n".join(sample_docs) + "\n", encoding="utf-8")
+      pdir = d / "prep"
+      subprocess.run([sys.executable, str(HERE / "train" / "prepare_hf_corpus.py"), "--tokenizer", str(js_p),
+                      "--local-file", str(corp_txt), "--val-fraction", "0.2", "--out", str(pdir)],
+                     check=True, capture_output=True)
+      tr_arr, tr_v = tm.lire_jetons(pdir / "train.bin")
+      check("prepare_hf_corpus writes custom-vocab train.bin, val.bin and val_passages.txt",
+            tr_v == 512 and len(tr_arr) > 100 and (pdir / "val.bin").is_file() and (pdir / "val_passages.txt").is_file(), f"vocab={tr_v} n={len(tr_arr)}")
+      # distill_kl loss math: identical logits -> KL == 0; distinct logits -> non-negative KL and finite student grads
+      torch.manual_seed(0)
+      t_lg = torch.randn(2, 8, 64); s_lg = torch.randn(2, 8, 64, requires_grad=True); tgt_k = torch.randint(0, 64, (2, 8))
+      _, _, kl_same = dk.kl_ce_loss(t_lg, t_lg, tgt_k, alpha=0.5, temperature=2.0, top_k=0)
+      loss_d, _, kl_diff = dk.kl_ce_loss(s_lg, t_lg, tgt_k, alpha=0.5, temperature=2.0, top_k=0)
+      loss_d.backward()
+      check("distill_kl exact KL loss is zero on identical logits and produces finite gradients",
+            float(kl_same) < 1e-5 and float(kl_diff) > 0.0 and s_lg.grad is not None and torch.isfinite(s_lg.grad).all(),
+            f"same={float(kl_same):.2e} diff={float(kl_diff):.4f}")
   # the two batch paths agree without a stick (bench\paths_agree.py under MOCKCORAL=1): the lean one in numpy, tinygrad's steps
   r = subprocess.run([sys.executable, str(HERE / "bench" / "paths_agree.py"), "4", "24"], capture_output=True, text=True, encoding="utf-8", errors="replace",
                      env={**os.environ, "MOCKCORAL": "1"})
-  check("the lean batch path (numpy) and tinygrad's steps give the same logits, MOCKCORAL=1", r.returncode == 0,
-        (r.stderr.strip().splitlines() if r.returncode else r.stdout.strip().splitlines() or [""])[-1][:160])   # a failure ends in stderr: its last line says why
+  msg = (r.stderr.strip().splitlines() or r.stdout.strip().splitlines() or [""]) if r.returncode else (r.stdout.strip().splitlines() or [""])
+  check("the lean batch path (numpy) and tinygrad's steps give the same logits, MOCKCORAL=1", r.returncode == 0, msg[-1][:160])
   print("ALL PASS" if ok else "FAILURES", flush=True)
   sys.exit(0 if ok else 1)

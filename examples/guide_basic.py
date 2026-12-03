@@ -8,7 +8,7 @@
 import re
 import numpy as np
 
-LETTERS = re.compile(r"[A-Za-z]+")
+LETTERS = re.compile(r"[^\W\d_]+", re.UNICODE)
 END = re.compile(r"(?<=[.!?])\s+")
 
 def guide(lm):
@@ -20,11 +20,11 @@ def guide(lm):
     words = LETTERS.findall(text[-200:])
     prev = words[-1].lower() if words else ""                                            # the last word written
     sentences = [propre(s) for s in END.split(text[-2000:]) if s.strip()]
+    dup_sentence = bool(sentences and len(sentences[-1].split()) >= 3 and sentences[-1] in sentences[:-1])
     for i, t in enumerate(candidates):
       piece = pieces[t]
       if prev and piece[:1] in (" ", "\n") and piece.strip().lower() == prev: p[i] = -np.inf   # the same word again
-      if sentences and piece.strip() in (".", "!", "?") and len(sentences[-1].split()) >= 3 and sentences[-1] in sentences[:-1]:
-        p[i] = -np.inf                                                          # a sentence already written
+      if dup_sentence and piece.strip() in (".", "!", "?"): p[i] = -np.inf              # a sentence already written
     return p
   return penalties
 

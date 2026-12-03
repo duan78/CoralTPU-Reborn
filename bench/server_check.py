@@ -73,7 +73,7 @@ if __name__ == "__main__":
     check("chat: a missing content is refused, or answered with at least one token", code == 400 or (code == 200 and r["usage"]["completion_tokens"] >= 1), str(code))
 
     ev = events(port, "/v1/completions", dict(GREEDY, stream=True, stream_options=dict(include_usage=True)))
-    text = "".join(c.get("text", "") for e in ev if e.get("object") == "text_completion.chunk" for c in e.get("choices", []))
+    text = "".join(c.get("text", "") for e in ev if e.get("object") in ("text_completion", "text_completion.chunk") for c in e.get("choices", []))
     ends = [c["finish_reason"] for e in ev for c in e.get("choices", []) if c.get("finish_reason")]
     usage = [e["usage"] for e in ev if e.get("usage")]
     check("streamed completions: the same text, in chunks, then [DONE]", ev[-1]["done"] and text.startswith(KNOWN) and ends[-1] in ("stop", "length") and usage[-1]["completion_tokens"] == 40,

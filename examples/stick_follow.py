@@ -12,14 +12,19 @@ class Stick:
     self._lock = threading.Lock()
     self._following = False
     self._servers: list = []
+    self._lm_lock = None
 
   def register(self, srv):
-    """remember an HTTP server so follow() closes its listening socket before spawning the replacement"""
+    """remember an HTTP server so follow() shuts it down cleanly before spawning the replacement"""
     if srv is not None: self._servers.append(srv)
+
+  def register_lock(self, lock):
+    """remember the model lock so follow() avoids closing the USB handle underneath an active call"""
+    self._lm_lock = lock
 
   def look(self) -> str:
     """'ok': a Coral runs its firmware; 'bootloader': one waits to be booted; 'away'; '': nowhere to look. Lost when not there"""
-    if sys.platform != "win32" or os.getenv("MOCKCORAL"): return ""
+    if sys.platform != "win32" or int(os.getenv("MOCKCORAL", "0")): return ""
     from coral import usbwin as W
     from coral.dfu import APP_VID, APP_PID, DFU_VID, DFU_PID
     state = "ok" if W.find(APP_VID, APP_PID) else "bootloader" if W.instances(DFU_VID, DFU_PID) else "away"
@@ -31,23 +36,43 @@ class Stick:
     if state == "away": return "the stick is away: plug it in again, this server follows it"
     return "the stick is in its bootloader: it boots by itself within a minute (tools\\install_boot_task.cmd), this server follows it"
 
+  def _do_follow(self):
+    # Give the HTTP handler thread a brief moment to flush the 200/503 response before stopping the server loops.
+    time.sleep(0.15)
+    for srv in self._servers:
+      try: srv.shutdown()
+      except Exception: pass
+      try: srv.server_close()
+      except OSError: pass
+    acquired = False
+    if self._lm_lock is not None:
+      try: acquired = self._lm_lock.acquire(timeout=2.0)
+      except Exception: pass
+    try:
+      from coral import tpu as _tpu
+      r = _tpu.runner() if not int(os.getenv("MOCKCORAL", "0")) else None
+      if r is not None and getattr(r, "tpu", None) is not None: r.tpu.close()
+    except Exception: pass
+    finally:
+      if acquired:
+        try: self._lm_lock.release()
+        except Exception: pass
+    for f in (sys.stdout, sys.stderr):
+      if f is not None:
+        try: f.flush()
+        except Exception: pass
+    cmd = [sys.executable] + (["-u"] if sys.flags.unbuffered else []) + sys.argv
+    if sys.platform == "win32":
+      # All sockets and TPU handles have been closed above; keep close_fds=False so redirected log files stay attached.
+      subprocess.Popen(cmd, close_fds=False)
+      os._exit(0)
+    os.execv(sys.executable, cmd)
+
   def follow(self):
-    """the stick was unplugged and is back: release listening sockets and the device lock, spawn a fresh server, exit cleanly"""
+    """the stick was unplugged and is back: coordinate clean shutdown on a non-daemon thread, spawn a fresh server, exit"""
     with self._lock:
       if self._following: return
       self._following = True
     print(f"{time.strftime('%Y-%m-%d %H:%M:%S')} the stick is back: the server starts again on it", flush=True)
-    for srv in self._servers:
-      try: srv.server_close()
-      except OSError: pass
-    try:
-      from coral import tpu as _tpu
-      r = _tpu.runner() if not os.getenv("MOCKCORAL") else None
-      if r is not None and getattr(r, "tpu", None) is not None: r.tpu.close()
-    except Exception: pass
-    for f in (sys.stdout, sys.stderr): f.flush()
-    cmd = [sys.executable] + (["-u"] if sys.flags.unbuffered else []) + sys.argv
-    if sys.platform == "win32":
-      subprocess.Popen(cmd, close_fds=True)
-      os._exit(0)
-    os.execv(sys.executable, cmd)
+    # Non-daemon thread ensures shutdown + Popen finish even after serve_forever() exits on the main thread.
+    threading.Thread(target=self._do_follow, daemon=False, name="stick-follow").start()
