@@ -177,7 +177,7 @@ In French, start from `fr-base-16k` and its vocabulary (`get_models.py --fr`): L
 | `tools\` | two scheduled tasks that boot the stick by themselves, at sign-in and when it is plugged (`install_boot_task.cmd`) |
 | `docs\` | the language model and the detailed results, in English and in French |
 | `coral\` | the `coral` package itself (driver, runtime, instruction set, generator, USB firmware), from tinycoral's commit 6079494 with everything this project added to it since; `coral\LICENSE` is tinycoral's |
-| `bench\` | `anatomy.py` (what a compiled model asks of the stick, without touching it), `catalog.py` (time a folder of models), `streamed.py` (a model bigger than the chip, on the stick), `multi.py` (several input tensors), `compare.py`, `endurance.py`, `samesign.py`, `ssd_check.py`, `ssd_reference.py`, `native_py39.py` (the old stack), `llm_check.py`, `llm_vs_upstream.py`, `llm_endurance.py`, `server_check.py` |
+| `bench\` | `anatomy.py` (what a compiled model asks of the stick, without touching it), `catalog.py` (time a folder of models), `streamed.py` (a model bigger than the chip, on the stick), `multi.py` (several input tensors), `narrow_keep.py` (does a tile's memory survive between programs: yes), `kv_keep.py` (the conversation's memory on the chip), `compare.py`, `endurance.py`, `samesign.py`, `ssd_check.py`, `ssd_reference.py`, `native_py39.py` (the old stack), `llm_check.py`, `llm_vs_upstream.py`, `llm_endurance.py`, `server_check.py` |
 | `results\` | the measurements of 28 November 2026 |
 | `.github\` | what needs no stick, checked at every push; the issue forms (a bug, a run on another machine) |
 
