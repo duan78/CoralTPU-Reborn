@@ -136,7 +136,7 @@ Pour le langage, un point de contrôle llama2.c tourne de trois façons, choisie
 
 | Chemin | Comment | Pour |
 |---|---|---|
-| `chip` | le transformeur entier dans un programme Edge TPU, un appel par jeton | un prompt à la fois, aux dimensions de TinyStories-15M : 300 jetons/s |
+| `chip` | le transformeur entier dans un programme Edge TPU, un appel par jeton ; depuis le 3 décembre 2026 **la mémoire de la conversation reste sur la puce** : un bloc K/V par couche à des adresses fixes, les lignes qu'un appel écrit sont celles du suivant, x, cos et sin seules entrées (`bench\kv_keep.py` : sorties identiques à l'octet sur 256 positions) | un prompt à la fois, aux dimensions de TinyStories-15M : sur une histoire de 172 jetons 206 -> 247 jetons/s, 149 -> 179 mots/s (l'appel à la 256ᵉ position 8,34 -> 5,71 ms) |
 | `fused` | trois programmes par couche, sur des poids qui restent résidents (couches jusqu'à 7,4 Mo) | des dizaines de prompts en parallèle |
 | `matmuls` | un programme par matrice ; les poids qui ne tiennent pas traversent l'USB à chaque pas | tout point de contrôle llama2.c, têtes de requête groupées comprises |
 
@@ -215,7 +215,7 @@ Le portage Windows et les correctifs, dans `coral\` :
 3. **Détection avec des modèles récents** (YOLO11n, YOLO26n). Un YOLO écrit dans tinygrad demande de garder les activations sur la puce entre une convolution et son activation, sinon elles font l'aller-retour par USB à 55 Mo/s.
 4. **Démarrage automatique** après rebranchement : `tools\install_boot_task.cmd` installe les deux tâches planifiées, à l'ouverture de session et une fois par minute (vu le 3 décembre 2026 : la tâche de la minute a redémarré le firmware 0,73 s après un vrai rebranchement ; l'installation demande une fois l'accord de l'administrateur).
 5. **Un wheel qui installe tout en une commande.** Depuis le 3 décembre 2026, les trois modules sont un paquet (`pyproject.toml`, `pip install -e .` après `setup.cmd`) et un programme à plusieurs tenseurs d'entrée prend un tampon par entrée (`bench\multi.py` : le modèle de circulation, 6,9 ms). Donc 20 des 21 modèles compilés de Google qui ont des opérateurs Edge TPU tournent ; le dernier, le MNIST LSTM avec état de Keras, a un programme qui ne rend rien à lire et a figé la clé : `bench\anatomy.py` le refuse.
-6. **La mémoire de la conversation sur la puce** pour le modèle de langage : aujourd'hui elle revient par USB à chaque mot, d'où 300 mots/s sur une histoire courte et 186 sur une longue. Mesuré : elle ne tient pas dans la mémoire large telle que les programmes sont disposés (8 Ko libres par tuile à la 256ᵉ position, pour 55 Ko), il faut donc un autre placement dans le générateur de tinycoral.
+6. **Le softmax de l'attention sur les tuiles.** Depuis que la mémoire de la conversation reste sur la puce (3 décembre 2026), un appel n'envoie plus 886 Ko à la 256ᵉ position, mais il passe encore de 1,9 ms à 5,7 ms : ce qui grandit avec la longueur est désormais le softmax sur les positions, un élément à la fois sur le cœur scalaire. Le calculer avec les opérateurs des tuiles rendrait un appel constant.
 7. **Un paquet installable.** Depuis le 3 décembre 2026, le paquet `coral` est dans ce dépôt et `pip install .` donne le pilote et le runtime de la clé ; reste un wheel avec tinygrad à son commit et les modèles récupérés au premier usage. Le portage Windows reste proposé en amont : [tinycoral#2](https://github.com/FrederikRogalski/tinycoral/pull/2).
 
 ## Contribuer

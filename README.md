@@ -136,7 +136,7 @@ For language, a llama2.c checkpoint runs one of three ways, chosen by what the c
 
 | Path | How | For |
 |---|---|---|
-| `chip` | the whole transformer in one Edge TPU program, one call per token | one prompt at a time, for TinyStories-15M's dimensions: 300 tokens/s |
+| `chip` | the whole transformer in one Edge TPU program, one call per token; since 3 December 2026 **the conversation's memory stays on the chip**: one K/V block per layer at fixed addresses, the rows a call writes are the next call's, x, cos and sin the only inputs (`bench\kv_keep.py`: byte-identical outputs on 256 positions) | one prompt at a time, for TinyStories-15M's dimensions: on a 172-token story 206 -> 247 tokens/s, 149 -> 179 words/s (the call at the 256th position 8.34 -> 5.71 ms) |
 | `fused` | three programs per layer, over weights that stay resident (layers up to 7.4 MB) | dozens of prompts in parallel |
 | `matmuls` | one program per matmul; weights that do not fit cross USB at every step | any llama2.c checkpoint, grouped-query heads included |
 
@@ -215,7 +215,7 @@ The Windows port and the fixes, in `coral\`:
 3. **Detection with recent models** (YOLO11n, YOLO26n): a YOLO written in tinygrad must keep its activations on the chip between a convolution and its activation, or they go back and forth over USB at 55 MB/s.
 4. **Automatic boot** after a replug: `tools\install_boot_task.cmd` installs the two scheduled tasks, at sign-in and once a minute (seen on 3 December 2026: the minute task restarted the firmware 0.73 s after a real replug; installing takes an administrator's agreement once).
 5. **A wheel that installs everything in one command.** Since 3 December 2026 the three modules are a package (`pyproject.toml`, `pip install -e .` after `setup.cmd`) and a program with several input tensors takes one buffer per input (`bench\multi.py`: the traffic model, 6.9 ms). So 20 of Google's 21 compiled models with Edge TPU operators run; the one left, Keras' stateful LSTM MNIST, has a program with nothing to read back and wedged the stick, and `bench\anatomy.py` refuses it.
-6. **The conversation's memory on the chip** for the language model: today it comes back over USB at every token, hence 300 words/s on a short story and 186 on a long one. Measured: it does not fit in the wide memory as the programs are laid out (8 KB free per tile at the 256th position, for 55 KB of it), so it takes a new placement in tinycoral's generator.
+6. **The softmax of the attention on the tiles.** With the conversation's memory on the chip (3 December 2026) a call no longer sends 886 KB at the 256th position, but it still goes from 1.9 ms to 5.7 ms: what grows with the length now is the softmax over the positions, one element at a time on the scalar core. Computing it with the tiles' operators would make a call flat.
 7. **An installable package.** Since 3 December 2026 the `coral` package is in this repository and `pip install .` gives the stick's driver and runtime; what remains is a wheel with tinygrad at its commit and the models fetched on first use. The Windows port is still proposed upstream: [tinycoral#2](https://github.com/FrederikRogalski/tinycoral/pull/2).
 
 ## Contributing
