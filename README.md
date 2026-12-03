@@ -18,7 +18,7 @@
 
 The Coral USB Accelerator (2019) is an Edge TPU on a USB key. Its official stack is frozen: Python 3.9 at most, a 2021 `edgetpu.dll`, a hand-patched libusb, a closed compiler and an archived repository.
 
-[tinycoral](https://github.com/FrederikRogalski/tinycoral) rebuilt everything from the ground up: a USB driver in pure Python, a program generator written from the reverse-engineered instruction set, and [tinygrad](https://github.com/tinygrad/tinygrad) as the compute framework. This repository is the Windows end of it, and what makes the stick usable day to day:
+[tinycoral](https://github.com/FrederikRogalski/tinycoral) rebuilt everything from the ground up: a USB driver in pure Python, a program generator written from the reverse-engineered instruction set, and [tinygrad](https://github.com/tinygrad/tinygrad) as the compute framework. Since 3 December 2026 its `coral` package lives in this repository (`coral\`, MIT, from tinycoral's commit 6079494) with the Windows port, the runtime's fixes and our own work on its generator: nothing here needs a checkout of tinycoral any more, and its tests, examples and tools stay optional. This repository is what makes the stick usable day to day:
 
 - a **native WinUSB driver**: no libusb, no DLL to hunt for;
 - a **boot tool** that uploads the firmware, reads it back and restarts the port;
@@ -39,8 +39,8 @@ cd reborn
 setup.cmd
 ```
 
-`setup.cmd` creates `.venv`, clones tinycoral and applies `patches\tinycoral-windows.patch` to it, fetches tinygrad at the exact commit tinycoral wants, clones the two reference repositories (firmware, Google's compiled models), installs the plugin, and brings TinyStories-15M with its vocabulary. Every step is skipped when its result is already there, so the script can be run again. Validated three times from an empty folder, the third with the language model downloaded and generating.
-The three modules of the repository are also a package, `coraltpu-reborn` (`pyproject.toml`): after `setup.cmd`, `pip install -e .` makes `coral_reborn`, `host_graph` and `llm_reborn` importable from any folder, with the libraries they need. It does not bring the driver: `coral` is tinycoral's package, with the Windows port applied by `setup.cmd`. A wheel that installs everything in one command is the roadmap's last item.
+`setup.cmd` creates `.venv`, installs this repository's packages (the `coral` driver and generator, with the USB firmware), fetches tinygrad at the exact commit tinycoral was developed against, clones tinycoral for its tests, its examples and Google's compiled test models (its `coral` folder becomes a link to ours), installs the plugin, and brings TinyStories-15M with its vocabulary. Every step is skipped when its result is already there, so the script can be run again. Validated three times from an empty folder, the third with the language model downloaded and generating.
+The repository is also a package, `coraltpu-reborn` (`pyproject.toml`): `coral` (driver, runtime, instruction set, generator, firmware) with `coral_reborn`, `host_graph` and `llm_reborn` and what they import. `pip install .` gives the stick's driver and runtime to any Python 3.12; tinygrad and the models come with `setup.cmd`.
 
 ```
 .venv\Scripts\python boot_coral.py --elevated
@@ -176,12 +176,12 @@ In French, start from `fr-base-16k` and its vocabulary (`get_models.py --fr`): L
 | `examples\presets-fr.json` | French beginnings of stories, for the page (`web.py --presets`) |
 | `tools\` | two scheduled tasks that boot the stick by themselves, at sign-in and when it is plugged (`install_boot_task.cmd`) |
 | `docs\` | the language model and the detailed results, in English and in French |
-| `patches\tinycoral-windows.patch` | the Windows port and fused-layer generator for tinycoral, with the fixes of 2 December 2026 (20 files, +1985 / −196), applied as it is on a fresh clone of version 6079494 |
+| `coral\` | the `coral` package itself (driver, runtime, instruction set, generator, USB firmware), from tinycoral's commit 6079494 with everything this project added to it since; `coral\LICENSE` is tinycoral's |
 | `bench\` | `anatomy.py` (what a compiled model asks of the stick, without touching it), `catalog.py` (time a folder of models), `streamed.py` (a model bigger than the chip, on the stick), `multi.py` (several input tensors), `compare.py`, `endurance.py`, `samesign.py`, `ssd_check.py`, `ssd_reference.py`, `native_py39.py` (the old stack), `llm_check.py`, `llm_vs_upstream.py`, `llm_endurance.py`, `server_check.py` |
 | `results\` | the measurements of 28 November 2026 |
 | `.github\` | what needs no stick, checked at every push; the issue forms (a bug, a run on another machine) |
 
-The port, in `patches\tinycoral-windows.patch`:
+The Windows port and the fixes, in `coral\`:
 
 | File of tinycoral | Change |
 |---|---|
@@ -203,7 +203,7 @@ The port, in `patches\tinycoral-windows.patch`:
 
 ## Rules of the stick
 
-- **One process at a time.** A `.coral.lock` file in `tinycoral\` tells who owns it.
+- **One process at a time.** A `.coral.lock` file in `coral\` tells who owns it.
 - **Never reset the USB port** while the stick answers: a hung stick then disappears until it is replugged.
 - After a hung program, the driver resets the chip and checks it with a witness program; if `.coral.hung` stays, unplug and replug.
 - The weights stay on the chip between two calls. A model fits entirely when its weights weigh less than about 8 MB; beyond that they are sent again at every call.
@@ -216,17 +216,17 @@ The port, in `patches\tinycoral-windows.patch`:
 4. **Automatic boot** after a replug: `tools\install_boot_task.cmd` installs the two scheduled tasks, at sign-in and once a minute (seen on 3 December 2026: the minute task restarted the firmware 0.73 s after a real replug; installing takes an administrator's agreement once).
 5. **A wheel that installs everything in one command.** Since 3 December 2026 the three modules are a package (`pyproject.toml`, `pip install -e .` after `setup.cmd`) and a program with several input tensors takes one buffer per input (`bench\multi.py`: the traffic model, 6.9 ms). So 20 of Google's 21 compiled models with Edge TPU operators run; the one left, Keras' stateful LSTM MNIST, has a program with nothing to read back and wedged the stick, and `bench\anatomy.py` refuses it.
 6. **The conversation's memory on the chip** for the language model: today it comes back over USB at every token, hence 300 words/s on a short story and 186 on a long one. Measured: it does not fit in the wide memory as the programs are laid out (8 KB free per tile at the 256th position, for 55 KB of it), so it takes a new placement in tinycoral's generator.
-7. **An installable package.** The Windows port is proposed upstream: [tinycoral#2](https://github.com/FrederikRogalski/tinycoral/pull/2).
+7. **An installable package.** Since 3 December 2026 the `coral` package is in this repository and `pip install .` gives the stick's driver and runtime; what remains is a wheel with tinygrad at its commit and the models fetched on first use. The Windows port is still proposed upstream: [tinycoral#2](https://github.com/FrederikRogalski/tinycoral/pull/2).
 
 ## Contributing
 
 - **You ran it somewhere else** — another PC, another stick, another model? An issue with what you measured helps everyone more than a star.
 - **What needs no stick is checked at every push**: `.github\workflows\ci.yml` runs `train\check_model.py` on Linux and on Windows. What needs the stick is measured by the scripts in `bench\`, one process at a time; their logs are in `results\`.
-- **The Windows port lives in `patches\tinycoral-windows.patch`** until it is merged upstream.
+- **The Windows port lives in `coral\`** (vendored from tinycoral on 3 December 2026); it is still proposed upstream until it is merged there.
 - Questions, results, ideas: the [Discussions](https://github.com/duan78/CoralTPU-Reborn/discussions) of the repository.
 
 ## Credits and licenses
 
-The code of this repository is under the [MIT licence](LICENSE). tinycoral and tinygrad: MIT. Firmware and registers: [libedgetpu](https://github.com/google-coral/libedgetpu), Apache 2.0. Test models: [edgetpu](https://github.com/google-coral/edgetpu), Apache 2.0. TinyStories: [llama2.c](https://github.com/karpathy/llama2.c), MIT.
+The code of this repository is under the [MIT licence](LICENSE). The `coral` package: tinycoral's, MIT (Frederik Rogalski, `coral\LICENSE`). tinygrad: MIT. Firmware and registers: [libedgetpu](https://github.com/google-coral/libedgetpu), Apache 2.0. Test models: [edgetpu](https://github.com/google-coral/edgetpu), Apache 2.0. TinyStories: [llama2.c](https://github.com/karpathy/llama2.c), MIT.
 
 The French models were trained on open data, which keeps its own licences: [FineWeb-2](https://huggingface.co/datasets/HuggingFaceFW/fineweb-2) (French, `fra_Latn`), ODC-By 1.0; [TinyStories-fr](https://huggingface.co/datasets/btecsec/tinystories-fr), the French translation by btecsec of [TinyStories](https://arxiv.org/abs/2305.07759) (Ronen Eldan and Yuanzhi Li, Microsoft Research, 2023), CDLA-Sharing-1.0; and [C4](https://huggingface.co/datasets/allenai/c4) (French), ODC-By 1.0, for the vocabulary only. Their weights are on Hugging Face: [Arnaud7513/TinyStories-FR-11M](https://huggingface.co/Arnaud7513/TinyStories-FR-11M).

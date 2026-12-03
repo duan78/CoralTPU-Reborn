@@ -18,7 +18,7 @@
 
 La clé Coral USB Accelerator (2019) est un Edge TPU sur une clé USB. Sa pile officielle est figée : Python 3.9 au maximum, un `edgetpu.dll` de 2021, une libusb patchée à la main, un compilateur fermé et un dépôt abandonné.
 
-[tinycoral](https://github.com/FrederikRogalski/tinycoral) a tout reconstruit : un pilote USB en Python pur, un générateur de programmes écrit depuis le jeu d'instructions reconstruit, et [tinygrad](https://github.com/tinygrad/tinygrad) comme cadre de calcul. Ce dépôt en est la partie Windows, et ce qui rend la clé utilisable au quotidien :
+[tinycoral](https://github.com/FrederikRogalski/tinycoral) a tout reconstruit : un pilote USB en Python pur, un générateur de programmes écrit depuis le jeu d'instructions reconstruit, et [tinygrad](https://github.com/tinygrad/tinygrad) comme cadre de calcul. Depuis le 3 décembre 2026, son paquet `coral` vit dans ce dépôt (`coral\`, MIT, depuis le commit 6079494 de tinycoral) avec le portage Windows, les correctifs du runtime et notre propre travail sur son générateur : plus rien ici n'a besoin d'une copie de tinycoral, et ses tests, exemples et outils restent facultatifs. Ce dépôt est ce qui rend la clé utilisable au quotidien :
 
 - un **pilote natif sur WinUSB** : plus de libusb, plus de DLL à chercher ;
 - un **outil de démarrage** qui envoie le firmware, le relit et redémarre le port ;
@@ -39,8 +39,8 @@ cd reborn
 setup.cmd
 ```
 
-`setup.cmd` crée `.venv`, clone tinycoral et lui applique `patches\tinycoral-windows.patch`, récupère tinygrad au commit exact voulu par tinycoral, clone les deux dépôts de référence (firmware, modèles compilés par Google), installe le greffon, et rapporte TinyStories-15M avec son vocabulaire. Chaque étape est sautée si son résultat existe déjà : le script peut être relancé. Validé trois fois depuis rien, la troisième avec le modèle de langage téléchargé et générant.
-Les trois modules du dépôt forment aussi un paquet, `coraltpu-reborn` (`pyproject.toml`) : après `setup.cmd`, `pip install -e .` rend `coral_reborn`, `host_graph` et `llm_reborn` importables de n'importe quel dossier, avec les bibliothèques qu'ils demandent. Il n'apporte pas le pilote : `coral` est le paquet de tinycoral, avec le portage Windows appliqué par `setup.cmd`. Un wheel qui installe tout en une commande est le dernier point de la feuille de route.
+`setup.cmd` crée `.venv`, installe les paquets de ce dépôt (le pilote et le générateur `coral`, avec le firmware USB), récupère tinygrad au commit exact avec lequel tinycoral a été développé, clone tinycoral pour ses tests, ses exemples et les modèles de test compilés de Google (son dossier `coral` devient un lien vers le nôtre), installe le greffon, et rapporte TinyStories-15M avec son vocabulaire. Chaque étape est sautée si son résultat existe déjà : le script peut être relancé. Validé trois fois depuis rien, la troisième avec le modèle de langage téléchargé et générant.
+Le dépôt est aussi un paquet, `coraltpu-reborn` (`pyproject.toml`) : `coral` (pilote, runtime, jeu d'instructions, générateur, firmware) avec `coral_reborn`, `host_graph` et `llm_reborn` et ce qu'ils importent. `pip install .` donne le pilote et le runtime de la clé à tout Python 3.12 ; tinygrad et les modèles viennent avec `setup.cmd`.
 
 ```
 .venv\Scripts\python boot_coral.py --elevated
@@ -176,12 +176,12 @@ En français, partez de `fr-base-16k` et de son vocabulaire (`get_models.py --fr
 | `examples\presets-fr.json` | des débuts d'histoires en français, pour la page (`web.py --presets`) |
 | `tools\` | deux tâches planifiées qui démarrent la clé toutes seules, à l'ouverture de session et au branchement (`install_boot_task.cmd`) |
 | `docs\` | le modèle de langage et les résultats détaillés, en anglais et en français |
-| `patches\tinycoral-windows.patch` | le portage Windows et le générateur couche-fusionnée de tinycoral, avec les correctifs du 2 décembre 2026 (20 fichiers, +1985 / −196), applicable tel quel sur un clone neuf de la version 6079494 |
+| `coral\` | le paquet `coral` lui-même (pilote, runtime, jeu d'instructions, générateur, firmware USB), depuis le commit 6079494 de tinycoral avec tout ce que ce projet y a ajouté ; `coral\LICENSE` est celui de tinycoral |
 | `bench\` | `streamed.py` (un modèle plus gros que la puce, sur la clé), `multi.py` (plusieurs tenseurs d'entrée), `anatomy.py` (ce qu'un modèle compilé demande à la clé, sans la toucher), `catalog.py` (chronométrer un dossier de modèles), `compare.py`, `endurance.py`, `samesign.py`, `ssd_check.py`, `ssd_reference.py`, `native_py39.py` (l'ancienne pile), `llm_check.py`, `llm_vs_upstream.py`, `llm_endurance.py`, `server_check.py` |
 | `results\` | les mesures du 28 novembre 2026 |
 | `.github\` | ce qui n'a pas besoin de la clé, vérifié à chaque poussée ; les formulaires de ticket (un bug, un essai sur une autre machine) |
 
-Le portage, dans `patches\tinycoral-windows.patch` :
+Le portage Windows et les correctifs, dans `coral\` :
 
 | Fichier de tinycoral | Changement |
 |---|---|
@@ -203,7 +203,7 @@ Le portage, dans `patches\tinycoral-windows.patch` :
 
 ## Règles d'emploi de la clé
 
-- **Un seul processus à la fois.** Un fichier `.coral.lock` dans `tinycoral\` dit à qui elle appartient.
+- **Un seul processus à la fois.** Un fichier `.coral.lock` dans `coral\` dit à qui elle appartient.
 - **Ne réinitialisez jamais le port USB** pendant que la clé répond : une clé bloquée disparaît alors jusqu'au rebranchement.
 - Après un programme bloqué, le pilote réinitialise la puce et la vérifie avec un programme témoin ; si `.coral.hung` reste, débranchez et rebranchez.
 - Les poids restent sur la puce entre deux appels. Un modèle tient entièrement si ses poids pèsent moins d'environ 8 Mo ; au-delà, ils sont renvoyés à chaque appel.
@@ -216,17 +216,17 @@ Le portage, dans `patches\tinycoral-windows.patch` :
 4. **Démarrage automatique** après rebranchement : `tools\install_boot_task.cmd` installe les deux tâches planifiées, à l'ouverture de session et une fois par minute (vu le 3 décembre 2026 : la tâche de la minute a redémarré le firmware 0,73 s après un vrai rebranchement ; l'installation demande une fois l'accord de l'administrateur).
 5. **Un wheel qui installe tout en une commande.** Depuis le 3 décembre 2026, les trois modules sont un paquet (`pyproject.toml`, `pip install -e .` après `setup.cmd`) et un programme à plusieurs tenseurs d'entrée prend un tampon par entrée (`bench\multi.py` : le modèle de circulation, 6,9 ms). Donc 20 des 21 modèles compilés de Google qui ont des opérateurs Edge TPU tournent ; le dernier, le MNIST LSTM avec état de Keras, a un programme qui ne rend rien à lire et a figé la clé : `bench\anatomy.py` le refuse.
 6. **La mémoire de la conversation sur la puce** pour le modèle de langage : aujourd'hui elle revient par USB à chaque mot, d'où 300 mots/s sur une histoire courte et 186 sur une longue. Mesuré : elle ne tient pas dans la mémoire large telle que les programmes sont disposés (8 Ko libres par tuile à la 256ᵉ position, pour 55 Ko), il faut donc un autre placement dans le générateur de tinycoral.
-7. **Un paquet installable.** Le portage Windows est proposé en amont : [tinycoral#2](https://github.com/FrederikRogalski/tinycoral/pull/2).
+7. **Un paquet installable.** Depuis le 3 décembre 2026, le paquet `coral` est dans ce dépôt et `pip install .` donne le pilote et le runtime de la clé ; reste un wheel avec tinygrad à son commit et les modèles récupérés au premier usage. Le portage Windows reste proposé en amont : [tinycoral#2](https://github.com/FrederikRogalski/tinycoral/pull/2).
 
 ## Contribuer
 
 - **Vous l'avez fait tourner ailleurs** — un autre PC, une autre clé, un autre modèle ? Un ticket avec ce que vous avez mesuré aide plus qu'une étoile.
 - **Ce qui n'a pas besoin de la clé est vérifié à chaque poussée** : `.github\workflows\ci.yml` lance `train\check_model.py` sous Linux et sous Windows. Ce qui a besoin de la clé est mesuré par les scripts de `bench\`, un processus à la fois ; leurs journaux sont dans `results\`.
-- **Le portage Windows vit dans `patches\tinycoral-windows.patch`** jusqu'à ce qu'il soit accepté en amont.
+- **Le portage Windows vit dans `coral\`** (copié de tinycoral le 3 décembre 2026) ; il reste proposé en amont jusqu'à y être accepté.
 - Questions, résultats, idées : les [Discussions](https://github.com/duan78/CoralTPU-Reborn/discussions) du dépôt.
 
 ## Crédits et licences
 
-Le code de ce dépôt est sous [licence MIT](LICENSE). tinycoral et tinygrad : MIT. Firmware et registres : [libedgetpu](https://github.com/google-coral/libedgetpu), Apache 2.0. Modèles de test : [edgetpu](https://github.com/google-coral/edgetpu), Apache 2.0. TinyStories : [llama2.c](https://github.com/karpathy/llama2.c), MIT.
+Le code de ce dépôt est sous [licence MIT](LICENSE). Le paquet `coral` : celui de tinycoral, MIT (Frederik Rogalski, `coral\LICENSE`). tinygrad : MIT. Firmware et registres : [libedgetpu](https://github.com/google-coral/libedgetpu), Apache 2.0. Modèles de test : [edgetpu](https://github.com/google-coral/edgetpu), Apache 2.0. TinyStories : [llama2.c](https://github.com/karpathy/llama2.c), MIT.
 
 Les modèles français ont été entraînés sur des données ouvertes, qui gardent leurs propres licences : [FineWeb-2](https://huggingface.co/datasets/HuggingFaceFW/fineweb-2) (français, `fra_Latn`), ODC-By 1.0 ; [TinyStories-fr](https://huggingface.co/datasets/btecsec/tinystories-fr), traduction française par btecsec de [TinyStories](https://arxiv.org/abs/2305.07759) (Ronen Eldan et Yuanzhi Li, Microsoft Research, 2023), CDLA-Sharing-1.0 ; et [C4](https://huggingface.co/datasets/allenai/c4) (français), ODC-By 1.0, pour le vocabulaire seulement. Leurs poids sont sur Hugging Face : [Arnaud7513/TinyStories-FR-11M](https://huggingface.co/Arnaud7513/TinyStories-FR-11M).

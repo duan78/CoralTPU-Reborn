@@ -2,15 +2,15 @@
 requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
-# The three modules of this repository, with what they import. It does NOT bring the driver: `coral` is tinycoral's package, and
-# on Windows it must carry the port in patches\tinycoral-windows.patch. setup.cmd clones tinycoral at its exact commit, applies the
-# patch and installs it (`pip install -e tinycoral[tools]`), with tinygrad at the commit tinycoral wants and the CORAL plugin
-# (`python -m coral.install`). So: `setup.cmd` once, then, if you want the three modules importable from anywhere,
-#   pip install -e .
-# A wheel that installs everything in one command is the roadmap's last item: it waits for the Windows port to be in tinycoral.
+# The `coral` package (the USB driver, the runtime, the instruction set and the program generator: tinycoral at its commit 6079494,
+# MIT, see coral\LICENSE, with this project's Windows port, runtime fixes and generator work), the USB firmware it boots the stick
+# with, and the three modules of this repository. What it does not bring: tinygrad, wanted at the commit tinycoral was developed
+# against (setup.cmd installs it from its repository) and the CORAL plugin (`python -m coral.install`).
+#   setup.cmd            once: everything, in a virtual environment
+#   pip install .        the package alone (the stick's driver and runtime, vision, the language model's host side)
 [project]
 name = "coraltpu-reborn"
-version = "0.3.0"
+version = "0.4.0"
 description = "Give a Google Coral USB Accelerator a second life: vision models compiled for the Edge TPU, a language model on the stick, training, from Python 3.12 on Windows"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -30,3 +30,7 @@ Issues = "https://github.com/duan78/CoralTPU-Reborn/issues"
 
 [tool.setuptools]
 py-modules = ["coral_reborn", "host_graph", "llm_reborn"]
+packages = ["coral", "coral.isa", "coral.codegen"]
+
+[tool.setuptools.package-data]
+coral = ["firmware/*", "LICENSE"]

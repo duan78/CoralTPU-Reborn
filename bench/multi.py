@@ -3,7 +3,7 @@
 # reads a 256x256 picture of a road) is only run.
 #   python bench\multi.py [high|max]
 import sys, pathlib, time
-sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "tinycoral"))
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 from coral.device import EdgeTPU

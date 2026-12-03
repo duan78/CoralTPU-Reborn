@@ -12,11 +12,13 @@ py -3.12 -m venv .venv || exit /b 1
 :tinycoral
 call ".venv\Scripts\activate.bat"
 if exist "tinycoral\coral\usbwin.py" goto tinygrad
-echo [2/7] clonage de tinycoral au commit exact, puis application du portage Windows
+echo [2/7] clonage de tinycoral au commit exact : ses tests, ses exemples, les modeles de test de Google. Son dossier coral devient un lien vers le notre
 if not exist "tinycoral\.git" git -c core.autocrlf=false clone https://github.com/FrederikRogalski/tinycoral tinycoral || exit /b 1
-git -C tinycoral -c core.autocrlf=false checkout -q 60794943cca3ddc63a4438cfff91b520b12bcfef || exit /b 1
 if exist "tinycoral\coral\usbwin.py" goto patch_deja_la
+git -C tinycoral -c core.autocrlf=false checkout -q 60794943cca3ddc63a4438cfff91b520b12bcfef || exit /b 1
 git -C tinycoral -c core.autocrlf=false apply --whitespace=nowarn "..\patches\tinycoral-windows.patch" || goto patch_refuse
+rmdir /s /q tinycoral\coral
+mklink /J tinycoral\coral coral >nul || exit /b 1
 :patch_deja_la
 
 :tinygrad
@@ -29,19 +31,17 @@ git -C tinycoral\tinygrad-src checkout -q FETCH_HEAD || exit /b 1
 
 :refs
 if exist "tinycoral\ref\libedgetpu\.git" if exist "tinycoral\ref\edgetpu\.git" goto packages
-echo [4/7] clonage des references : firmware et modeles compiles par Google
+echo [4/7] clonage des references : modeles compiles par Google (le firmware est deja dans coral\firmware)
 if not exist "tinycoral\ref\libedgetpu\.git" git clone -q --depth 1 https://github.com/google-coral/libedgetpu tinycoral\ref\libedgetpu || exit /b 1
 if not exist "tinycoral\ref\edgetpu\.git" git clone -q --depth 1 https://github.com/google-coral/edgetpu tinycoral\ref\edgetpu || exit /b 1
 
 :packages
-echo [5/7] installation des paquets Python
-python -m pip install -q -e tinycoral\tinygrad-src -e "tinycoral[tools]" pillow ai-edge-litert tokenizers || exit /b 1
+echo [5/7] installation des paquets Python : ce depot (coral, coral_reborn, llm_reborn), tinygrad, tokenizers, torch
+python -m pip install -q -e tinycoral\tinygrad-src -e . tokenizers || exit /b 1
 python -m pip install -q torch --index-url https://download.pytorch.org/whl/cpu || python -m pip install -q torch || exit /b 1
 
 echo [6/7] greffon CORAL dans tinygrad
-pushd tinycoral
 python -m coral.install || goto echec
-popd
 
 echo [7/7] modele de langage TinyStories-15M et son vocabulaire, pour la cle
 python get_models.py
@@ -52,10 +52,9 @@ echo Termine. Ouvre une console avec env.cmd, puis tape les commandes du README.
 exit /b 0
 
 :echec
-popd
 exit /b 1
 
 :patch_refuse
-echo    Le portage Windows ne s'applique pas sur cette version de tinycoral : il a change de forme depuis son ecriture.
-echo    Voir patches\tinycoral-windows.patch et https://github.com/FrederikRogalski/tinycoral/pull/2 .
+echo    La rustine de tinycoral ne s'applique plus sur cette version : elle a change de forme depuis son ecriture.
+echo    Voir patches\tinycoral-windows.patch (les tests, exemples et outils de tinycoral ; le paquet coral est dans ce depot).
 exit /b 1

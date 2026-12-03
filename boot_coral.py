@@ -10,8 +10,6 @@
 #   .venv\Scripts\python boot_coral.py --cycle --elevated   no upload (the firmware is in place), the UAC prompt
 import contextlib, ctypes, os, pathlib, sys, tempfile, time, uuid
 from ctypes import wintypes as wt
-_TC = str(pathlib.Path(__file__).resolve().parent / "tinycoral")
-if _TC not in sys.path: sys.path.insert(0, _TC)
 from coral import usbwin as W
 from coral.dfu import DFU_VID, DFU_PID, APP_VID, APP_PID, FW_PATH, parse_dfu_config
 
