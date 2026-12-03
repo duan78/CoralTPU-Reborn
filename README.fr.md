@@ -136,7 +136,7 @@ Pour le langage, un point de contrôle llama2.c tourne de trois façons, choisie
 
 | Chemin | Comment | Pour |
 |---|---|---|
-| `chip` | le transformeur entier dans un programme Edge TPU, un appel par jeton ; depuis le 3 décembre 2026 **la mémoire de la conversation reste sur la puce** : un bloc K/V par couche à des adresses fixes, les lignes qu'un appel écrit sont celles du suivant, x, cos et sin seules entrées (`bench\kv_keep.py` : sorties identiques à l'octet sur 256 positions) | un prompt à la fois, aux dimensions de TinyStories-15M : sur une histoire de 172 jetons 206 -> 247 jetons/s, 149 -> 179 mots/s (l'appel à la 256ᵉ position 8,34 -> 5,71 ms) |
+| `chip` | le transformeur entier dans un programme Edge TPU, un appel par jeton ; depuis le 3 décembre 2026 **la mémoire de la conversation reste sur la puce** : un bloc K/V par couche à des adresses fixes, les lignes qu'un appel écrit sont celles du suivant, x, cos et sin seules entrées (`bench\kv_keep.py` : sorties identiques à l'octet sur 256 positions), et **les instructions du jeton suivant partent pendant que le processeur classe et tire** (le premier bloc d'instructions, 262 Ko, ne dépend pas du jeton : `coral.runtime.prefetch`) | un prompt à la fois, aux dimensions de TinyStories-15M : sur une histoire de 172 jetons 206 -> 290 jetons/s, 149 -> 210 mots/s (l'appel à la 256ᵉ position 8,34 -> 5,71 ms) |
 | `fused` | trois programmes par couche, sur des poids qui restent résidents (couches jusqu'à 7,4 Mo) | des dizaines de prompts en parallèle |
 | `matmuls` | un programme par matrice ; les poids qui ne tiennent pas traversent l'USB à chaque pas | tout point de contrôle llama2.c, têtes de requête groupées comprises |
 
