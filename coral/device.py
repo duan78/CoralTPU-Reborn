@@ -20,7 +20,7 @@ CLOCKS = {"max": (0, 0), "high": (1, 1), "medium": (2, 1), "low": (3, 1)}
 def bits(v:int, lo:int, n:int) -> int: return (v >> lo) & ((1 << n) - 1)
 def setbits(v:int, lo:int, n:int, x:int) -> int: return (v & ~(((1 << n) - 1) << lo)) | ((x & ((1 << n) - 1)) << lo)
 
-ROOT = pathlib.Path(__file__).resolve().parent.parent
+ROOT = pathlib.Path(__file__).resolve().parent                 # the package's folder: the lock and the hung marker live in it
 LOCK, HUNG = ROOT / ".coral.lock", ROOT / ".coral.hung"
 
 def mark_hung(why:str):

@@ -33,7 +33,7 @@ jobs:
           git -C tinygrad-src remote add origin https://github.com/tinygrad/tinygrad
           git -C tinygrad-src fetch -q --depth 1 origin d2892164e20e9c53350abaa7e7a8cc7b7376f8d4
           git -C tinygrad-src checkout -q FETCH_HEAD
-      - name: packages (this repository: coral, coral_reborn, llm_reborn)
+      - name: "packages: this repository (coral, coral_reborn, llm_reborn) and tinygrad"
         run: |
           python -m pip install -q --upgrade pip
           python -m pip install -q tokenizers

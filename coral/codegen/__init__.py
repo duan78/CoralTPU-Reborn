@@ -47,7 +47,10 @@ def piece_parts(pieces:list[list[Piece]], row_bytes:int=256) -> list[list[tuple[
 def run_test(name:str):
   """`python -m coral.codegen.<x>` runs its acceptance test test/<name>.py (loaded by path: `test` is also a stdlib package)"""
   import sys, pathlib, importlib.util
-  spec = importlib.util.spec_from_file_location(name, pathlib.Path(__file__).resolve().parents[2] / "test" / f"{name}.py")
+  # the acceptance tests live in a `test` folder: this repository's, or a tinycoral checkout's next to it
+  _root = pathlib.Path(__file__).resolve().parents[2]
+  _test = next(d for d in (_root / "test", _root / "tinycoral" / "test") if (d / f"{name}.py").is_file())
+  spec = importlib.util.spec_from_file_location(name, _test / f"{name}.py")
   mod = importlib.util.module_from_spec(spec)
   spec.loader.exec_module(mod)
   sys.exit(mod.main(sys.argv[1:]))
