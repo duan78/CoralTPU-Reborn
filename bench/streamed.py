@@ -4,7 +4,7 @@
 #                                                                   stick is asked again (did the program leave it well)
 #deeplab
 import sys, pathlib, time
-sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "tinycoral"))
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 import numpy as np
 from PIL import Image
 from coral.device import EdgeTPU, mark_hung

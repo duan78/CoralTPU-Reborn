@@ -1,4 +1,4 @@
-# created by setup.cmd: the tinycoral checkout (patched by patches/), tinygrad, the reference clones, the models
+# created by setup.cmd: the tinycoral checkout (its tests, examples and tools; its coral folder is a link to ours), tinygrad, the reference clones, the models
 tinycoral/
 # a second checkout of tinycoral (git worktree) for work on its generator that is not ready for the patch
 tinycoral-fused/

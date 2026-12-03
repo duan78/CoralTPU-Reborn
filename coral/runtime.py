@@ -1,0 +1,157 @@
+# run DarwiNN executables on the Edge TPU by following the compiler's DMA hints
+from __future__ import annotations
+import os, struct, time
+from tinygrad.helpers import DEBUG
+from coral.device import EdgeTPU, TAG_INSTRUCTIONS, TAG_INPUT, TAG_PARAMETERS, TAG_INT0, EP_OUT, EP_DATA_IN, EP_EVENT_IN
+from coral.executable import Executable
+
+ASYNC = int(os.getenv("CORAL_ASYNC", "1"))     # 0: one blocking transfer at a time, the path of programs with other hints (fences)
+TRAFFIC = {"to_device": 0, "from_device": 0}   # bytes over usb, for the stats
+
+def _prewrapped_bss(exe:Executable) -> list[bytes]:
+  cache = getattr(exe, "_rt_bss", None)
+  if cache is None or cache[0] is not exe.bitstreams:
+    wrapped = [struct.pack("<II", len(b.data), TAG_INSTRUCTIONS) + b.data for b in exe.bitstreams]
+    exe._rt_bss = (exe.bitstreams, wrapped)
+    return wrapped
+  return cache[1]
+
+def _prewrapped_params(exe:Executable, params:bytes) -> dict[tuple[int, int], bytes]:
+  # Only cache immutable bytes for execution executables (small streamed constants); avoid pinning a second copy of 6-8 MB
+  # PARAMETER_CACHING blobs or serving stale data when a mutable bytearray/memoryview is reused by a caller.
+  cacheable = isinstance(params, bytes) and exe.type != "PARAMETER_CACHING"
+  cache = getattr(exe, "_rt_params", None) if cacheable else None
+  if cache is None or cache[0] is not params:
+    wrapped = {}
+    for h in exe.hints:
+      if h.kind == "dma" and h.direction == "INFEED" and h.desc == "PARAMETER":
+        data = params[h.offset:h.offset+h.size]
+        assert len(data) == h.size, f"{h.desc} has {len(data)} bytes, the program expects {h.size}"
+        wrapped[(h.offset, h.size)] = struct.pack("<II", h.size, TAG_PARAMETERS) + bytes(data)
+    if cacheable: exe._rt_params = (params, wrapped)
+    return wrapped
+  return cache[1]
+
+def _input_data(inputs, k:int, offset:int, size:int) -> bytes:
+  """the k-th input of a program: `inputs` is one buffer holding every input at its hint's offset, or (a model with several input
+  tensors, whose hints all say offset 0) a list with one buffer per INPUT hint"""
+  data = inputs[k] if isinstance(inputs, (list, tuple)) else inputs[offset:offset+size]
+  assert len(data) == size, f"INPUT {k} has {len(data)} bytes, the program expects {size}"
+  return data
+
+def _async_plan(exe:Executable):
+  """precomputed async segment plan for `exe`, or False when the hints require the synchronous path"""
+  plan = getattr(exe, "_rt_plan", None)
+  if plan is not None and plan[0] is exe.hints: return plan[1]
+  if not all(h.kind in ("instruction", "dma", "interrupt") and (h.kind != "dma" or h.direction != "INFEED" or h.desc in ("INPUT", "PARAMETER"))
+             for h in exe.hints):
+    exe._rt_plan = (exe.hints, False)
+    return False
+  segs = [([], [], [])]   # (out specs, in ops, expected interrupt tags)
+  for h in exe.hints:
+    if h.kind == "instruction" or (h.kind == "dma" and h.direction == "INFEED"):
+      if segs[-1][1]: segs.append(([], [], []))
+      if h.kind == "instruction": segs[-1][0].append(("inst", h.chunk, 0, None))
+      elif h.desc == "INPUT": segs[-1][0].append(("in", h.offset, h.size, struct.pack("<II", h.size, TAG_INPUT)))
+      else: segs[-1][0].append(("param", h.offset, h.size, None))
+    elif h.kind == "dma":
+      segs[-1][1].append((EP_DATA_IN, h.size))
+      segs[-1][2].append(None)
+    else:
+      segs[-1][1].append((EP_EVENT_IN, 16))
+      segs[-1][2].append(TAG_INT0 + h.interrupt)
+  res = tuple((tuple(o), list(i), tuple(e), sum(n for ep, n in i if ep == EP_DATA_IN)) for o, i, e in segs)
+  exe._rt_plan = (exe.hints, res)
+  return res
+
+def run_executable(tpu:EdgeTPU, exe:Executable, inputs:bytes=b"", parameters:bytes|None=None, bitstreams:list[bytes]|None=None) -> bytes:
+  params = exe.parameters if parameters is None else parameters
+  plan = _async_plan(exe) if ASYNC else False
+  if plan:
+    # the hints in segments: OUTs (instructions, inputs, parameters), then the INs (outputs, events) due before the next OUT.
+    # within a segment every bulk IN is queued before the OUTs (fully overlapped usb). A segment's OUTs may only start once all
+    # earlier INs completed: in single-endpoint mode a bulk-out can block a pending bulk-in until the device deadlocks
+    # (libedgetpu usb_driver.cc enforces the same rule; programs with interleaved input/output DMAs hang without it)
+    wbss = _prewrapped_bss(exe) if bitstreams is None else None
+    wparams = _prewrapped_params(exe, params) if params is not None else None
+    out = []
+    k = 0                                     # the INPUT hints, in order
+    for out_specs, ins, ev_tags, in_bytes in plan:
+      outs = []
+      out_bytes = 0
+      for kind, a, sz, hdr in out_specs:
+        if kind == "inst":
+          buf = wbss[a] if wbss is not None else struct.pack("<II", len(bitstreams[a]), TAG_INSTRUCTIONS) + bitstreams[a]
+          outs.append((EP_OUT, buf))
+          out_bytes += len(buf)
+        elif kind == "in":
+          data = _input_data(inputs, k, a, sz); k += 1
+          outs.append((EP_OUT, (hdr, data)))
+          out_bytes += 8 + sz
+        else:
+          buf = wparams[(a, sz)]
+          outs.append((EP_OUT, buf))
+          out_bytes += len(buf)
+      try: res = tpu.batch.run(ins + outs)
+      except RuntimeError as e:
+        from coral.device import mark_hung
+        mark_hung(f"{exe.type} {exe.name!r}: {e}")
+        raise
+      for (ep, _), want_tag, r in zip(ins, ev_tags, res):
+        if ep == EP_DATA_IN: out.append(r)
+        elif len(r) != 16 or (r[12] & 0xF) != want_tag:
+          from coral.device import mark_hung
+          msg = f"{exe.type} {exe.name!r}: expected interrupt tag {want_tag}, got {r.hex()}"
+          mark_hung(msg)
+          raise RuntimeError(msg)
+      TRAFFIC["to_device"] += out_bytes
+      TRAFFIC["from_device"] += in_bytes
+    return out[0] if len(out) == 1 else b"".join(out)
+  bss = [b.data for b in exe.bitstreams] if bitstreams is None else bitstreams
+  out, st = bytearray(), time.perf_counter()
+  k, scratch = 0, bytearray(exe.scratch_size)     # a streamed program's activations that come back and go in again (no tag of their own)
+  try:
+    for h in exe.hints:
+      if h.kind == "instruction":
+        tpu.send(TAG_INSTRUCTIONS, bss[h.chunk]); TRAFFIC["to_device"] += 8 + len(bss[h.chunk])
+      elif h.kind == "dma" and h.direction == "INFEED":
+        if h.desc == "INPUT":
+          tpu.send(TAG_INPUT, _input_data(inputs, k, h.offset, h.size)); k += 1; TRAFFIC["to_device"] += 8 + h.size
+        elif h.desc == "PARAMETER":
+          tpu.send(TAG_PARAMETERS, params[h.offset:h.offset+h.size]); TRAFFIC["to_device"] += 8 + h.size
+        elif h.desc == "SCRATCH":            # the USB protocol has no scratch tag (usb_ml_commands.h): it goes as an input
+          assert h.offset + h.size <= len(scratch), f"SCRATCH infeed {h.offset}+{h.size} over {len(scratch)}"
+          tpu.send(TAG_INPUT, scratch[h.offset:h.offset+h.size]); TRAFFIC["to_device"] += 8 + h.size
+        else: raise NotImplementedError(f"infeed {h}")
+      elif h.kind == "dma" and h.direction == "OUTFEED":
+        piece = tpu.read_output(h.size); TRAFFIC["from_device"] += h.size
+        if h.desc == "SCRATCH":
+          assert h.offset + h.size <= len(scratch), f"SCRATCH outfeed {h.offset}+{h.size} over {len(scratch)}"
+          scratch[h.offset:h.offset+h.size] = piece
+        else: out += piece
+      elif h.kind == "interrupt":
+        tag, _, _ = tpu.read_event()
+        assert tag == TAG_INT0 + h.interrupt, f"expected interrupt {h.interrupt}, got tag {tag}"
+      elif h.kind == "fence": pass
+      else: raise NotImplementedError(f"hint {h}")
+  except RuntimeError as e:
+    from coral.device import mark_hung
+    mark_hung(f"{exe.type} {exe.name!r}: {e}")
+    raise
+  if DEBUG >= 2: print(f"ran {exe.type} {exe.name!r} in {(time.perf_counter()-st)*1e3:.2f} ms")
+  return bytes(out)
+
+class Model:
+  """an *_edgetpu.tflite with one edgetpu custom op: caches parameters once, then runs inferences"""
+  def __init__(self, tpu:EdgeTPU, exes:list[Executable]):
+    self.tpu = tpu
+    self.caching = [e for e in exes if e.type == "PARAMETER_CACHING"]
+    self.infer = [e for e in exes if e.type != "PARAMETER_CACHING"]
+    assert len(self.infer) == 1, f"expected one inference executable, got {[e.type for e in exes]}"
+
+  def __call__(self, inputs:bytes) -> bytes:
+    exe = self.infer[0]
+    if self.caching and getattr(self.tpu, "cached_token", None) != exe.caching_token:
+      for pc in self.caching: run_executable(self.tpu, pc)
+      self.tpu.cached_token = exe.caching_token
+    return run_executable(self.tpu, exe, inputs)
