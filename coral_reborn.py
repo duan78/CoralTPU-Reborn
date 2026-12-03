@@ -32,10 +32,11 @@ class Graph:
     """the operator that writes tensor `index`: (name, inputs, outputs, rank), or None for a graph input"""
     return next((op for op in self.ops if index in op[2]), None)
 
-  def source(self, index:int, through:str="DEQUANTIZE"):
+  def source(self, index:int, through:str|tuple[str, ...]=("DEQUANTIZE",)):
     """the tensor `index` comes from, looking through the operators named in `through`"""
+    names = (through,) if isinstance(through, str) else tuple(through)
     seen = 0
-    while (p := self.producer(index)) is not None and p[0] in through and seen < 4:
+    while (p := self.producer(index)) is not None and p[0] in names and seen < 4:
       index, seen = p[1][0], seen + 1
     return self.tensor_name(index)
 
@@ -43,10 +44,17 @@ class Graph:
     """a constant tensor as float32: a quantized one (the anchors of some compiled files are int8) is dequantized"""
     t = self.sg.Tensors(index)
     dtype = {0: np.float32, 1: np.float16, 2: np.int32, 3: np.uint8, 9: np.int8}[t.Type()]
-    raw = np.frombuffer(bytes(self.model.Buffers(t.Buffer()).DataAsNumpy()), dtype).astype(np.float32)
+    shape = [t.Shape(i) for i in range(t.ShapeLength())]
+    raw = np.frombuffer(bytes(self.model.Buffers(t.Buffer()).DataAsNumpy()), dtype).astype(np.float32).reshape(shape)
     q = t.Quantization()
-    if t.Type() in (3, 9) and q is not None and q.ScaleLength(): raw = (raw - q.ZeroPointAsNumpy()) * q.ScaleAsNumpy()
-    return raw.reshape([t.Shape(i) for i in range(t.ShapeLength())])
+    if t.Type() in (3, 9) and q is not None and q.ScaleLength():
+      scales, zps = q.ScaleAsNumpy(), q.ZeroPointAsNumpy()
+      if scales.size > 1 and raw.ndim > 1:
+        dim = q.QuantizedDimension()
+        bcast = [1] * raw.ndim; bcast[dim] = scales.size
+        scales, zps = scales.reshape(bcast), zps.reshape(bcast)
+      raw = (raw - zps) * scales
+    return raw
 
   def options(self, rank:int) -> dict:
     """the flexbuffer options of a custom operator, by name"""
@@ -104,16 +112,23 @@ class Program:
     self.input_bytes = max(h.offset + h.size for h in self.inf.hints if h.kind == "dma" and h.direction == "INFEED" and h.desc == "INPUT")
     self.shape = tuple(s[0] + 1 for s in self.input.shape)[1:] if self.input.shape else (self.input.y, self.input.x, self.input.z)
     self.tpu = EdgeTPU(clock)
-    self.model = Model(self.tpu, self.exes)
+    try: self.model = Model(self.tpu, self.exes)
+    except BaseException: self.close(); raise
+
+  def __enter__(self): return self
+  def __exit__(self, *exc): self.close()
 
   def close(self):
     if getattr(self, "tpu", None) is not None: self.tpu.close(); self.tpu = None
 
   def __call__(self, image:np.ndarray) -> dict[str, np.ndarray]:
     """an uint8 image [H, W, C] of the model's input size -> every output of the Edge TPU program, by tensor name"""
-    data = np.ascontiguousarray(image, np.uint8).tobytes()
+    arr = np.ascontiguousarray(image, np.uint8)
+    if arr.shape != self.shape: raise ValueError(f"expected image shape {self.shape}, got {arr.shape}")
+    data = arr.tobytes()
     if len(data) > self.input_bytes: raise ValueError(f"{len(data)} bytes of input, the program reads {self.input_bytes}")
-    out, res, pos = self.model(data + bytes([self.input.zero_point]) * (self.input_bytes - len(data))), {}, 0
+    payload = data if len(data) == self.input_bytes else data + bytes([self.input.zero_point & 0xFF]) * (self.input_bytes - len(data))
+    out, res, pos = self.model(payload), {}, 0
     for h in self.out_hints:
       res[h.name] = tensor(self.layers[h.name], out[pos:pos + h.size], self._out_idx[h.name])
       pos += h.size
@@ -144,40 +159,63 @@ class Detector(Program):
     self.score_zp, self.score_scale = self.layers[self.score_name].zero_point, self.layers[self.score_name].scale
     self.score = score
 
-  def decode(self, out:dict) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """(boxes [N, 4] as ymin, xmin, ymax, xmax in [0, 1], class of each box from 1, its score), every anchor at its best class"""
-    b = (out[self.box_name][0].astype(np.float32) - self.box_zp) * self.box_scale
-    s = (out[self.score_name][0].astype(np.float32) - self.score_zp) * self.score_scale
+  def decode(self, out:dict, min_score:float|None=None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """(boxes [N, 4] as ymin, xmin, ymax, xmax in [0, 1], class of each box from 1, its score), every anchor at its best class.
+    When min_score is given, anchors clearly below it are filtered in uint8 before box decoding."""
+    raw_s = out[self.score_name][0]
+    has_bg = raw_s.shape[1] == self.classes + 1
+    su = raw_s[:, 1:] if has_bg else raw_s
+    if min_score is not None and self.score_scale > 0:
+      best_u = su.max(1)
+      min_u = int(np.ceil(min_score / self.score_scale + self.score_zp - 1e-6))
+      idx = np.flatnonzero(best_u >= min_u)
+      if not len(idx): return np.empty((0, 4), np.float32), np.empty(0, np.int64), np.empty(0, np.float32)
+      cls = np.argmax(su[idx], 1) + 1
+      sc = (best_u[idx].astype(np.float32) - self.score_zp) * self.score_scale
+      b = (out[self.box_name][0][idx].astype(np.float32) - self.box_zp) * self.box_scale
+      a = self.anchors[idx]
+    else:
+      s = (su.astype(np.float32) - self.score_zp) * self.score_scale
+      cls = np.argmax(s, 1) + 1
+      sc = s[np.arange(len(s)), cls - 1]
+      b = (out[self.box_name][0].astype(np.float32) - self.box_zp) * self.box_scale
+      a = self.anchors
     ys, xs, hs, ws = self.scales
-    a = self.anchors
     ycenter, xcenter = b[:, 0] / ys * a[:, 2] + a[:, 0], b[:, 1] / xs * a[:, 3] + a[:, 1]
     halfh, halfw = 0.5 * np.exp(b[:, 2] / hs) * a[:, 2], 0.5 * np.exp(b[:, 3] / ws) * a[:, 3]
     boxes = np.clip(np.stack([ycenter - halfh, xcenter - halfw, ycenter + halfh, xcenter + halfw], 1), 0.0, 1.0)
-    cls = np.argmax(s[:, 1:], 1) + 1                                  # column 0 is the background
-    return boxes, cls, s[np.arange(len(s)), cls]
+    return boxes, cls, sc
 
   def nms(self, boxes:np.ndarray, cls:np.ndarray, score:np.ndarray, keep_score:float|None=None) -> list[Detection]:
     """greedy non-max suppression over all classes, best first: the fast variant the model asks for"""
+    thresh = max(self.nms_score, keep_score if keep_score is not None else self.score)
     order = np.argsort(-score, kind="stable")
-    order = order[score[order] >= max(self.nms_score, keep_score if keep_score is not None else self.score)]
-    kept, areas, found = [], [], []
-    for i in order:
-      if kept:
-        k = np.stack(kept)
-        inter = np.maximum(0, np.minimum(k[:, 2], boxes[i, 2]) - np.maximum(k[:, 0], boxes[i, 0])) * \
-                np.maximum(0, np.minimum(k[:, 3], boxes[i, 3]) - np.maximum(k[:, 1], boxes[i, 1]))
+    order = order[score[order] >= thresh]
+    if not len(order): return []
+    ob = boxes[order]
+    oa = (ob[:, 2] - ob[:, 0]) * (ob[:, 3] - ob[:, 1])
+    kept_b = np.empty((self.max_detections, 4), np.float32)
+    kept_a = np.empty(self.max_detections, np.float32)
+    nk, found = 0, []
+    for idx_pos in range(len(order)):
+      b, a = ob[idx_pos], oa[idx_pos]
+      if nk:
+        k = kept_b[:nk]
+        inter = np.maximum(0.0, np.minimum(k[:, 2], b[2]) - np.maximum(k[:, 0], b[0])) * \
+                np.maximum(0.0, np.minimum(k[:, 3], b[3]) - np.maximum(k[:, 1], b[1]))
         # a box clipped to nothing has no area: the overlap is undefined, and undefined never suppresses
-        with np.errstate(divide="ignore", invalid="ignore"):
-          if (inter / (np.array(areas) + (boxes[i, 2] - boxes[i, 0]) * (boxes[i, 3] - boxes[i, 1]) - inter) > self.iou).any(): continue
-      kept.append(boxes[i])
-      areas.append((boxes[i, 2] - boxes[i, 0]) * (boxes[i, 3] - boxes[i, 1]))
-      found.append(Detection(score[i], cls[i] - 1, boxes[i]))
-      if len(found) == self.max_detections: break
+        denom = kept_a[:nk] + a - inter
+        if ((denom > 0.0) & (inter > self.iou * denom)).any(): continue
+      kept_b[nk] = b; kept_a[nk] = a; nk += 1
+      i = order[idx_pos]
+      found.append(Detection(score[i], cls[i] - 1, b))
+      if nk == self.max_detections: break
     return found
 
   def detect(self, image:np.ndarray, score:float|None=None) -> list[Detection]:
     """an uint8 image of the model's input size -> the detections with a score >= score (default: the detector's)"""
-    return self.nms(*self.decode(self(image)), score)
+    thresh = max(self.nms_score, score if score is not None else self.score)
+    return self.nms(*self.decode(self(image), min_score=thresh), score)
 
 
 class Classifier(Program):
@@ -204,7 +242,7 @@ def load_image(path, size:tuple[int, int]) -> np.ndarray:
 def draw(image_path, detections:list[Detection], labels:list[str], score_digits:int=2):
   """the picture with its detections drawn (PIL image): a box and 'label score' on each"""
   from PIL import Image, ImageDraw
-  im = Image.open(image_path).convert("RGB")
+  with Image.open(image_path) as src: im = src.convert("RGB")
   d, w, h = ImageDraw.Draw(im), im.width, im.height
   for det in detections:
     y0, x0, y1, x1 = (det.box * [h, w, h, w]).astype(int)

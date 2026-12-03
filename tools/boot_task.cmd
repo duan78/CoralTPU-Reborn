@@ -7,12 +7,13 @@ rem the boot tool with its administrator step (--elevated: no prompt, the tasks 
 rem fails it is tried again twice, 3 s apart.
 rem Everything it says goes to boot_task.log, next to the repository.
 cd /d "%~dp0.."
-.venv\Scripts\python.exe tools\coral_waiting.py || goto :eof
+.venv\Scripts\python.exe -I tools\coral_waiting.py || goto :eof
+for %%F in (boot_task.log) do if %%~zF GTR 1048576 move /y boot_task.log boot_task.log.old >nul 2>&1
 echo. >> boot_task.log
 echo %date% %time% >> boot_task.log
 for /L %%i in (1,1,3) do (
-  .venv\Scripts\python.exe boot_coral.py --elevated >> boot_task.log 2>&1
+  .venv\Scripts\python.exe -I boot_coral.py --elevated >> boot_task.log 2>&1
   if not errorlevel 1 goto :eof
   if errorlevel 2 goto :eof
-  ping -n 4 127.0.0.1 >nul
+  "%SystemRoot%\System32\ping.exe" -n 4 127.0.0.1 >nul
 )

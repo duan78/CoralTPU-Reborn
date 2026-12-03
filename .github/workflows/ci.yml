@@ -5,6 +5,8 @@
 # tinygrad at the commit tinycoral wants, both installed. The rest needs the hardware: it is measured by hand and
 # written up in the README and in docs\.
 name: ci
+permissions:
+  contents: read
 on:
   push:
   pull_request:
@@ -45,7 +47,12 @@ jobs:
         run: python -m coral.install
         working-directory: tinycoral
       - name: every Python file compiles
-        run: python -m compileall -q boot_coral.py coral_reborn.py llm_reborn.py get_models.py examples train bench
+        run: python -m compileall -q boot_coral.py coral_reborn.py llm_reborn.py get_models.py examples train bench tools
+      - name: cache TinyStories models
+        uses: actions/cache@v4
+        with:
+          path: tinycoral/models
+          key: coral-models-${{ hashFiles('get_models.py') }}
       - name: TinyStories-15M and its vocabulary
         run: python get_models.py
       - name: the checks without the stick

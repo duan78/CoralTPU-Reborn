@@ -5,4 +5,4 @@ here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$here/.venv/Scripts/activate"
 export PATH="/c/Program Files/LLVM/bin:$PATH"
 export CC=clang DEV=CORAL
-cd "$here/tinycoral" || return 1
+cd "$here" || return 1

@@ -39,3 +39,6 @@ runs/
 
 # what the boot tasks ran (tools\install_boot_task.cmd)
 boot_task.log
+
+# a marker that a desktop assistant's plugin leaves at the root of whatever folder it works in: not part of the project
+.video_agent/

@@ -35,10 +35,10 @@ index 6ab3a2c..8b3bbef 100644
  STEPS = {
 diff --git a/coral/codegen/fused_layer.py b/coral/codegen/fused_layer.py
 new file mode 100644
-index 0000000..7bb6679
+index 0000000..94a98a6
 --- /dev/null
 +++ b/coral/codegen/fused_layer.py
-@@ -0,0 +1,489 @@
+@@ -0,0 +1,491 @@
 +# one fused transformer layer of the batch path as ONE Edge TPU program, byte-identical to edgetpu_compiler (docs/isa/codegen_fused_layer.md):
 +#   a  = wo . P ;  x1 = X + a ;  n1 = L2_NORMALIZATION(x1) ;  r1 = n1 . c1 ;  h1 = w1 . r1 ;  h3 = w3 . r1 ;
 +#   m  = (h1 * LOGISTIC(h1)) * h3 ;  y = w2 . m ;  x2 = x1 + y ;  [n2 = L2(x2) ;  r2 = n2 . c2 ;  qkv = wqkv . r2]
@@ -164,7 +164,7 @@ index 0000000..7bb6679
 +def layer_constants(c1q:np.ndarray, c1_q:tuple, r1_q:tuple, c2q:np.ndarray|None=None, c2_q:tuple|None=None,
 +                    r2_q:tuple|None=None) -> bytes:
 +  """the execution program's streamed parameters: the constants of r1 = n1 . c1 [+ r2 = n2 . c2], 4608 bytes each"""
-+  assert len(c1q) == 4 * CONST_UNITS and (c2q is None) == (r2_q is None), "constants of 288 channels"
++  assert len(c1q) == 4 * CONST_UNITS and (c2q is None) == (c2_q is None) == (r2_q is None) and (c2q is None or len(c2q) == 4 * CONST_UNITS), "constants of 288 channels"
 +  return const_blob(c1q, c1_q, r1_q) + (b"" if c2q is None else const_blob(c2q, c2_q, r2_q))
 +
 +def add_quant(q1:tuple, q2:tuple, y_q:tuple) -> dict:
@@ -378,12 +378,12 @@ index 0000000..7bb6679
 +  k, every host DMA in issue order, the completion interrupt last. Inputs and outputs are separate host tensors (offset 0 each;
 +  runtime=True: the inputs at running offsets of one buffer, as coral.runtime.run_executable reads them); the streamed
 +  constants at running offsets of the parameters"""
-+  hints, pi, po, pp = [], 0, 0, 0
++  hints, pi, po, pp, in_off = [], 0, 0, 0, 0
 +  for k, bs in enumerate(bitstreams):
 +    hints.append(Hint("instruction", "INFEED", chunk=k))
 +    for tag, n in SC.dma_seqs(bs):
 +      if tag == SC.TAG_INPUT:
-+        hints.append(Hint("dma", "INFEED", "INPUT", in_names[pi], pi * n if runtime else 0, n)); pi += 1
++        hints.append(Hint("dma", "INFEED", "INPUT", in_names[pi], in_off if runtime else 0, n)); pi += 1; in_off += n
 +      elif tag == SC.TAG_PARAMETERS:
 +        hints.append(Hint("dma", "INFEED", "PARAMETER", "", pp, n)); pp += n
 +      elif tag == SC.TAG_OUTPUT:
@@ -505,11 +505,13 @@ index 0000000..7bb6679
 +    for name, n, pad, ps in zip(MATS, blocks, padded, ps_all):
 +      if sum(k for _, _, k in ps) != n: bad.append(f"{b.name}.{name}: {sum(k for _, _, k in ps)} of {n} rows placed")
 +      for t, o, k in ps:
++        if not (0 <= t < 16): bad.append(f"{b.name}.{name}: invalid tile {t}")
++        if k <= 0: bad.append(f"{b.name}.{name}: non-positive row count {k}")
++        if o % 256 != 0: bad.append(f"{b.name}.{name}: byte offset {o} not 256-byte aligned")
 +        regs.append((f"{b.name}.{name}", t, o // 64, o // 64 + 4 * k))
 +        if pad and o + 256 * k > 64 * PADDED_LIMIT:
 +          bad.append(f"{b.name}.{name}: piece on tile {t} [{o}, {o + 256 * k}) reaches {64 * PADDED_LIMIT} B: padded output groups stay below 256 KiB")
-+  bad += [f"{n}: tile {t} [{a}, {z}) ends above {L}" for n, t, a, z in regs if z > L] + \
-+         [f"{n}: offset {a} not 256-byte aligned" for n, t, a, z in regs if a % 4]
++  bad += [f"{n}: tile {t} [{a}, {z}) ends above {L}" for n, t, a, z in regs if z > L]
 +  for i, (n1, t1, a1, z1) in enumerate(regs):
 +    for n2, t2, a2, z2 in regs[i + 1:]:
 +      if t1 == t2 and a1 < z2 and a2 < z1: bad.append(f"{n1} and {n2} overlap on tile {t1}: [{a1}, {z1}) [{a2}, {z2})")
@@ -528,8 +530,57 @@ index 0000000..7bb6679
 +  return out
 +
 +if __name__ == "__main__": run_test("test_codegen_fused_layer")
+diff --git a/coral/codegen/layer.py b/coral/codegen/layer.py
+index bb0777a..f0d0739 100644
+--- a/coral/codegen/layer.py
++++ b/coral/codegen/layer.py
+@@ -8,7 +8,7 @@
+ #   qm, qb = calibrate_split(w, stories)                                  the quantization (the BOS position separately)
+ # `python -m coral.codegen.layer` runs the acceptance test (test/test_codegen_layer.py), offline.
+ from __future__ import annotations
+-import struct, pathlib
++import functools, struct, pathlib
+ import numpy as np
+ from coral.isa import f32, bits_f32, eltwise as EL
+ from coral.codegen import attention as A, attention_block as B, eltops as E
+@@ -260,10 +260,18 @@ def ffn_ref(hn:np.ndarray, W:dict, q:dict, parts:bool=False):
+ SIGMA = np.array([2 * (8 * (p // 16) + p % 8) + int(p % 16 >= 8) for p in range(DM)])
+ SWAPS = np.arange(DM) ^ 8                # the partner of position p in the permuted order: q[SIGMA][SWAPS] = swap(q)[SIGMA]
+ 
++@functools.lru_cache(maxsize=1024)
++def _rope_inputs_cached(pos:int, cos_q:tuple|None, sin_q:tuple|None) -> tuple[np.ndarray, np.ndarray]:
++  q = None if cos_q is None else {"cos": cos_q, "sin": sin_q}
++  c, s = B.rope_inputs(pos, q)
++  c2, s2 = np.ascontiguousarray(c[SIGMA]), np.ascontiguousarray(s[SIGMA])
++  c2.flags.writeable = s2.flags.writeable = False
++  return c2, s2
++
+ def rope_inputs(pos:int, quant:dict|None=None) -> tuple[np.ndarray, np.ndarray]:
+   """(cos, sin') [288] uint8 of position pos in the permuted order (attention_block.rope_inputs[SIGMA])"""
+-  c, s = B.rope_inputs(pos, quant)
+-  return c[SIGMA], s[SIGMA]
++  if quant is None: return _rope_inputs_cached(pos, None, None)
++  return _rope_inputs_cached(pos, tuple(quant["cos"]), tuple(quant["sin"]))
+ 
+ def attention_ref(xn:np.ndarray, cos:np.ndarray, sin:np.ndarray, K:np.ndarray|None, V:np.ndarray|None, W:dict, q:dict):
+   """the attention half's bit model (attention_block_ref with q, k in the order SIGMA): -> (o, k', v, parts)"""
+@@ -911,11 +919,11 @@ def model_executables(caching:bytes, bitstreams:list[bytes], io:dict) -> tuple:
+ def model_inputs(x:np.ndarray, cos:np.ndarray, sin:np.ndarray, Ks:list|None=None, Vs:list|None=None) -> bytes:
+   """the host buffer: x, cos, sin' [288] uint8; Ks / Vs per layer the cache rows 0..P-2 as [P-1][288] (None / empty at P = 1); row P-1
+   goes as zeros (the program writes k', v there)"""
+-  buf = b"".join(np.asarray(t, np.uint8).reshape(DM).tobytes() for t in (x, cos, sin))
++  parts = [np.asarray(t, np.uint8).reshape(DM).tobytes() for t in (x, cos, sin)]
+   for K, V in zip(Ks or [], Vs or []):
+     if K is None or not len(K): continue
+-    for C in (K, V): buf += A.heads(np.concatenate([np.asarray(C, np.uint8).reshape(-1, DM), np.zeros((1, DM), np.uint8)])).tobytes()
+-  return buf
++    for C in (K, V): parts.append(A.heads(np.concatenate([np.asarray(C, np.uint8).reshape(-1, DM), np.zeros((1, DM), np.uint8)])).tobytes())
++  return b"".join(parts)
+ 
+ def model_outputs(buf:bytes, L:int, stop:tuple|None=None):
+   """the execution's output bytes -> (x_out [288], kv [L][576]); a stop program's -> its vector (the stage's whole vector)"""
 diff --git a/coral/device.py b/coral/device.py
-index 9fe7b20..c696dfb 100644
+index 9fe7b20..c82b358 100644
 --- a/coral/device.py
 +++ b/coral/device.py
 @@ -1,6 +1,8 @@
@@ -542,23 +593,135 @@ index 9fe7b20..c696dfb 100644
  from coral.usbdev import USBDevice
  from coral.dfu import ensure_firmware, APP_VID, APP_PID
  from coral.regs import REGS
-@@ -31,8 +33,13 @@ class EdgeTPU:
+@@ -27,39 +29,56 @@ def mark_hung(why:str):
+   HUNG.write_text(f"{time.strftime('%Y-%m-%d %H:%M:%S')} pid {os.getpid()}: {why}\n")
+ 
+ class EdgeTPU:
+-  def __init__(self, clock:str=os.getenv("CORAL_CLOCK", "high")):
++  def __init__(self, clock:str|None=None):
      # one process at a time: two drivers on the same endpoints hang it. After a failed transfer: no USB port reset (it makes a
      # wedged stick vanish until it is replugged), only a chip re-initialization that a canary program has to confirm
++    self.lock = self.usb = self.batch = None
++    self.cached_token = None
++    if clock is None: clock = os.getenv("CORAL_CLOCK", "high")
++    if clock not in CLOCKS: raise ValueError(f"unknown clock {clock!r}: expected one of {sorted(CLOCKS)}")
      self.lock = open(LOCK, "a+")
 -    try: fcntl.flock(self.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
 -    except BlockingIOError: raise RuntimeError(f"the Coral is in use by another process ({LOCK.read_text().strip()})") from None
+-    self.lock.seek(0)
+-    self.lock.truncate()
+-    self.lock.write(f"pid {os.getpid()}")
+-    self.lock.flush()
+-    hung = HUNG.read_text().strip() if HUNG.exists() else None
+-    ensure_firmware()
+-    self.clock = clock
+-    for attempt in range(50):   # another process (e.g. libedgetpu) may just have released or reset the device
 +    try:
-+      if os.name == "nt":
-+        # windows range locks are mandatory (they refuse reads too): lock a byte past the text, not the text itself
-+        self.lock.seek(1 << 30)
-+        msvcrt.locking(self.lock.fileno(), msvcrt.LK_NBLCK, 1)
-+      else: fcntl.flock(self.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-+    except OSError: raise RuntimeError(f"the Coral is in use by another process ({LOCK.read_text().strip()})") from None
-     self.lock.seek(0)
-     self.lock.truncate()
-     self.lock.write(f"pid {os.getpid()}")
-@@ -150,3 +157,24 @@ class EdgeTPU:
+       try:
+-        self.usb = USBDevice(APP_VID, APP_PID)
+-        self.usb.claim(0)
+-        break
++        if os.name == "nt":
++          # windows range locks are mandatory (they refuse reads too): lock a byte past the text, not the text itself
++          self.lock.seek(1 << 30)
++          msvcrt.locking(self.lock.fileno(), msvcrt.LK_NBLCK, 1)
++        else: fcntl.flock(self.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
++      except OSError:
++        try: self.lock.close()
++        except OSError: pass
++        self.lock = None
++        raise RuntimeError(f"the Coral is in use by another process ({LOCK.read_text().strip()})") from None
++      self.lock.seek(0)
++      self.lock.truncate()
++      self.lock.write(f"pid {os.getpid()}")
++      self.lock.flush()
++      hung = HUNG.read_text().strip() if HUNG.exists() else None
++      ensure_firmware()
++      self.clock = clock
++      for attempt in range(50):   # another process (e.g. libedgetpu) may just have released or reset the device
++        try:
++          self.usb = USBDevice(APP_VID, APP_PID)
++          self.usb.claim(0)
++          break
++        except RuntimeError:
++          if attempt == 49: raise
++          time.sleep(0.1)
++      try: self.usb.ctrl_in(0xC0, 1, REGS["scu_ctrl_0"] & 0xffff, REGS["scu_ctrl_0"] >> 16, 4, timeout=500)
+       except RuntimeError:
+-        if attempt == 49: raise
+-        time.sleep(0.1)
+-    try: self.usb.ctrl_in(0xC0, 1, REGS["scu_ctrl_0"] & 0xffff, REGS["scu_ctrl_0"] >> 16, 4, timeout=500)
+-    except RuntimeError:
+-      mark_hung("no answer to a control transfer at open")
+-      raise RuntimeError(f"the Coral does not answer: replug it, then delete {HUNG} (no USB reset: it makes a wedged stick vanish)") from None
+-    self.open(clock)
+-    from coral.usbdev import AsyncBatch
+-    self.batch = AsyncBatch(self.usb, 512)
+-    if hung is not None:            # the last program stalled, but the firmware answers: re-initialize, and only a canary clears it
+-      from coral.recover import recover
+-      if not recover(self): raise RuntimeError(f"the Coral is hung ({hung}) and did not recover: replug it, then delete {HUNG}")
+-      print(f"edgetpu: recovered after a stalled program ({hung}), canary bit-exact")
+-      HUNG.unlink()
++        mark_hung("no answer to a control transfer at open")
++        raise RuntimeError(f"the Coral does not answer: replug it, then delete {HUNG} (no USB reset: it makes a wedged stick vanish)") from None
++      self.open(clock)
++      from coral.usbdev import AsyncBatch
++      self.batch = AsyncBatch(self.usb, 512)
++      if hung is not None:            # the last program stalled, but the firmware answers: re-initialize, and only a canary clears it
++        from coral.recover import recover
++        if not recover(self): raise RuntimeError(f"the Coral is hung ({hung}) and did not recover: replug it, then delete {HUNG}")
++        print(f"edgetpu: recovered after a stalled program ({hung}), canary bit-exact")
++        HUNG.unlink()
++    except BaseException:
++      self.close()
++      raise
+ 
+   def recover(self):
+     """after a hung program: drain the usb pipes and reset the chip (the usb firmware keeps running)"""
+@@ -90,6 +109,8 @@ class EdgeTPU:
+     return v
+ 
+   def open(self, clock:str):
++    if clock not in CLOCKS: raise ValueError(f"unknown clock {clock!r}: expected one of {sorted(CLOCKS)}")
++    self.cached_token = None
+     # BeagleTopLevelHandler::Open: phy modes, and note whether the gcb is hardware clock gated
+     self.write32("scu_ctrl_0", setbits(setbits(self.read32("scu_ctrl_0"), 8, 3, 0), 11, 3, 0))
+     gated = bits(self.read32("scu_ctrl_2"), 18, 2) == 1
+@@ -118,7 +139,8 @@ class EdgeTPU:
+     self.efuse_rev = bits(self.read32("omc0_00"), 24, 8)
+     self.write64("descr_ep", 0xF0)                      # only sc host interrupt descriptors on the event endpoint
+     self.write64("multi_bo_ep", 0)                      # single bulk-out endpoint mode
+-    self.write64("outfeed_chunk_length", 0x80)          # 1KB bulk-in chunks (superspeed)
++    spd = self.usb.speed()
++    self.write64("outfeed_chunk_length", 0x80 if spd >= 4 or spd == 0 else 0x20)   # 1KB superspeed, 256B USB 2.0 (b/73181174)
+     # RunControl::kMoveToRun
+     for r in SC_RUN_CONTROLS: self.write64(r, 1)
+     self.write64("tileconfig0", 0x7f)
+@@ -132,7 +154,7 @@ class EdgeTPU:
+     self.write32("scu_ctr_7", 0x3f)
+     for r, v in [("slv_abm_en", 1), ("mst_abm_en", 1), ("slv_err_resp_isr_mask", 3), ("mst_err_resp_isr_mask", 3)]: self.write32(r, v)
+     self.write32("omc0_d8", self.read32("omc0_d8") | 0x80000000)
+-    if DEBUG >= 1: print(f"edgetpu: opened, efuse rev {self.efuse_rev}, clock {clock}, usb speed {self.usb.speed()}")
++    if DEBUG >= 1: print(f"edgetpu: opened, efuse rev {self.efuse_rev}, clock {clock}, usb speed {spd}")
+ 
+   # *** data movement: single bulk-out endpoint, every transfer is prefixed by an 8 byte header (u32 length, u8 tag) ***
+   def send(self, tag:int, data:bytes|memoryview, chunk:int=1<<20, timeout:int=6000):
+@@ -141,12 +163,36 @@ class EdgeTPU:
+     for i in range(chunk, len(data), chunk): self.usb.bulk_out(EP_OUT, data[i:i+chunk], timeout)
+ 
+   def read_output(self, n:int, timeout:int=6000) -> bytes:
+-    out = b""
+-    while len(out) < n: out += self.usb.bulk_in(EP_DATA_IN, min(n - len(out), 1 << 20), timeout)
+-    return out
++    out = bytearray()
++    while len(out) < n:
++      chunk = self.usb.bulk_in(EP_DATA_IN, min(n - len(out), 1 << 20), timeout)
++      if not chunk: raise RuntimeError(f"read_output: zero-length packet ({len(out)}/{n})")
++      out += chunk
++    return bytes(out)
+ 
+   def read_event(self, timeout:int=6000) -> tuple[int, int, int]:
+     ev = self.usb.bulk_in(EP_EVENT_IN, 16, timeout)
      assert len(ev) == 16, f"short event {ev.hex()}"
      offset, length, tag = struct.unpack_from("<QIB", ev)
      return tag & 0xF, offset, length
@@ -583,6 +746,104 @@ index 9fe7b20..c696dfb 100644
 +  def __del__(self):
 +    try: self.close()
 +    except Exception: pass
+diff --git a/coral/dfu.py b/coral/dfu.py
+index 6221df8..be6a601 100644
+--- a/coral/dfu.py
++++ b/coral/dfu.py
+@@ -21,22 +21,24 @@ def parse_dfu_config(cfg:bytes) -> tuple[int, int]:
+ def dfu_load(fw:bytes|None=None, verify=True):
+   fw = fw if fw is not None else FW_PATH.read_bytes()
+   dev = USBDevice(DFU_VID, DFU_PID)
+-  iface, xfer = parse_dfu_config(dev.ctrl_in(0x80, 6, 0x0200, 0, 512))
+-  dev.claim(iface)
+-  st = time.perf_counter()
+-  for blk, off in enumerate(list(range(0, len(fw), xfer)) + [len(fw)]):
+-    dev.ctrl_out(0x21, DFU_DNLOAD, blk & 0xFFFF, iface, fw[off:off+xfer])
+-    status = dev.ctrl_in(0xA1, DFU_GETSTATUS, 0, iface, 6)
+-    want = DFU_STATE_DNLOAD_IDLE if off < len(fw) else DFU_STATE_IDLE
+-    assert status[0] == 0 and status[4] == want, f"DFU block {blk}: status {status.hex()}"
+-  if verify:
+-    up, blk = b"", 0
+-    while len(chunk:=dev.ctrl_in(0xA1, DFU_UPLOAD, blk, iface, xfer)) == xfer: up, blk = up + chunk, blk + 1
+-    up += chunk
+-    assert up[:len(fw)] == fw, "firmware readback mismatch"
+-  print(f"firmware: {len(fw)} bytes in {blk+1} blocks of {xfer}, {time.perf_counter()-st:.2f}s, resetting")
+-  dev.reset()
+-  dev.close()
++  try:
++    iface, xfer = parse_dfu_config(dev.ctrl_in(0x80, 6, 0x0200, 0, 512))
++    dev.claim(iface)
++    st = time.perf_counter()
++    for blk, off in enumerate(list(range(0, len(fw), xfer)) + [len(fw)]):
++      dev.ctrl_out(0x21, DFU_DNLOAD, blk & 0xFFFF, iface, fw[off:off+xfer])
++      status = dev.ctrl_in(0xA1, DFU_GETSTATUS, 0, iface, 6)
++      want = DFU_STATE_DNLOAD_IDLE if off < len(fw) else DFU_STATE_IDLE
++      assert status[0] == 0 and status[4] == want, f"DFU block {blk}: status {status.hex()}"
++    if verify:
++      up, blk = bytearray(), 0
++      while len(chunk:=dev.ctrl_in(0xA1, DFU_UPLOAD, blk & 0xFFFF, iface, xfer)) == xfer: up += chunk; blk += 1
++      up += chunk
++      assert bytes(up[:len(fw)]) == fw, "firmware readback mismatch"
++    print(f"firmware: {len(fw)} bytes in {blk+1} blocks of {xfer}, {time.perf_counter()-st:.2f}s, resetting")
++    dev.reset()
++  finally:
++    dev.close()
+ 
+ def ensure_firmware():
+   if find(APP_VID, APP_PID): return
+diff --git a/coral/fused.py b/coral/fused.py
+index 0220ffe..67c9719 100644
+--- a/coral/fused.py
++++ b/coral/fused.py
+@@ -17,7 +17,7 @@ def quantize_params(lo:float, hi:float) -> tuple[float, int]:
+ def quant(W:np.ndarray, s:float, z:int) -> np.ndarray: return np.clip(np.round(W / s) + z, 0, 255).astype(np.uint8)
+ def dequant(v:np.ndarray, q:tuple[float, int]) -> np.ndarray: return (v.astype(np.float32) - q[1]) * q[0]
+ def silu_range(lo:float, hi:float) -> tuple[float, float]:
+-  def f(v): return v / (1 + math.exp(-v))
++  def f(v): return 0.0 if v < -700.0 else v / (1.0 + math.exp(-v))
+   vals = [f(lo), f(hi)] + ([f(-1.278464542761074)] if lo < -1.278464542761074 < hi else [])   # silu's minimum
+   return min(vals), max(vals)
+ 
+@@ -34,8 +34,11 @@ class Block:
+   extra: dict = field(default_factory=dict)
+ 
+ REGISTRY: dict[str, Block] = {}
++REGISTRY_GEN: int = 0
+ def register(b:Block) -> Block:
++  global REGISTRY_GEN
+   REGISTRY[b.name] = b
++  REGISTRY_GEN += 1
+   programs.cache_clear()
+   return b
+ 
+@@ -78,7 +81,8 @@ def refine(b:Block, blockmax:np.ndarray, h:np.ndarray, top:int=4) -> np.ndarray:
+   (one GEMM over the union of the candidate blocks: a few thousand of the 32000 logits). With SAMPLE["temperature"] > 0 it
+   samples among those candidates (Gumbel max)"""
+   M, ids = len(h), b.extra["block_ids"]
+-  best = np.argpartition(-blockmax.astype(np.int32), top, axis=1)[:, :top]          # [M, top] block indices
++  k = min(top, blockmax.shape[1])
++  best = np.argpartition(-blockmax.astype(np.int32), k - 1, axis=1)[:, :k]             # [M, k] block indices
+   ub = np.unique(best)
+   logits = (h.astype(np.float32) @ b.extra["Wv"][ids[ub].reshape(-1)].T).reshape(M, len(ub), -1)
+   li = np.searchsorted(ub, best)                                                       # [M, top] -> index into ub
+@@ -107,5 +111,15 @@ def relayout(exe, buf:bytes, H:int, W:int, C:int) -> np.ndarray:
+   """the executable's output tensor [1, H, W, C] (tiled over the chip) -> [H*W, C]"""
+   L, b = exe.outputs[0].output_layout, np.frombuffer(buf, np.uint8)
+   if not L or not L.get("y_tile"): return b[:H * W * C].reshape(H * W, C)
+-  return np.stack([b[s:s+C] for s in (L["tile_byte_offset"][L["y_tile"][y] + L["x_tile"][x]] + L["y_local_y_offset"][y] * L["x_local_row_size"][x] +
+-                                      L["x_local_byte_offset"][x] for y in range(H) for x in range(W))])
++  cache = getattr(exe, "_rt_relayout", None)
++  key = (H, W, C)
++  if cache is None or cache[0] != key:
++    y_t, x_t = np.asarray(L["y_tile"][:H], np.intp)[:, None], np.asarray(L["x_tile"][:W], np.intp)[None, :]
++    t_off = np.asarray(L["tile_byte_offset"], np.intp)[y_t + x_t]
++    y_off = np.asarray(L["y_local_y_offset"][:H], np.intp)[:, None]
++    x_row = np.asarray(L["x_local_row_size"][:W], np.intp)[None, :]
++    x_off = np.asarray(L["x_local_byte_offset"][:W], np.intp)[None, :]
++    idx = (t_off + y_off * x_row + x_off).reshape(H * W, 1) + np.arange(C, dtype=np.intp)
++    exe._rt_relayout = (key, idx)
++  else: idx = cache[1]
++  return b[idx]
 diff --git a/coral/install.py b/coral/install.py
 index 321d9c7..a4d0ae8 100644
 --- a/coral/install.py
@@ -598,11 +859,180 @@ index 321d9c7..a4d0ae8 100644
 +  try: dst.symlink_to(src)
 +  except OSError: shutil.copyfile(src, dst)   # windows: symlinks need a privilege, so copy (re-run after editing ops_coral.py)
    print(f"{dst} -> {src}")
+diff --git a/coral/isa/eltwise.py b/coral/isa/eltwise.py
+index 3f0f737..7975240 100644
+--- a/coral/isa/eltwise.py
++++ b/coral/isa/eltwise.py
+@@ -89,7 +89,8 @@ def add_quant(q1:tuple, q2:tuple, y_q:tuple, act:int=0) -> dict:
+   """operand 1 at in_base, operand 2 at in_base + delta: acc = w1*q1 + w2*q2 + offset (16-bit MXU), y = clamp(acc * mult) + y_zp"""
+   w1, w2 = add_weights(q1[0], q2[0])
+   cmin, cmax = out_clamps(y_q[0], y_q[1], act)
+-  return dict(w1=w1, w2=w2, offset=-(w1 * q1[1] + w2 * q2[1]), out_zp=y_q[1], mult=mul32(f32(f32(float(q1[0])) / w1), recip32(y_q[0])),
++  s, w = (q1[0], w1) if w1 >= w2 else (q2[0], w2)   # larger integer weight is always >= 1 (avoids /0 on extreme scale ratios)
++  return dict(w1=w1, w2=w2, offset=-(w1 * q1[1] + w2 * q2[1]), out_zp=y_q[1], mult=mul32(f32(f32(float(s)) / w), recip32(y_q[0])),
+               clamp_min=cmin, clamp_max=cmax)
+ 
+ def maxpool_quant(scale:float, zp:int) -> dict:
+diff --git a/coral/nn.py b/coral/nn.py
+index 0610fce..555c637 100644
+--- a/coral/nn.py
++++ b/coral/nn.py
+@@ -17,7 +17,7 @@ class QLinear:
+     self.in_scale, self.in_zp = quantize_params(*in_range)
+     self.out_scale, self.out_zp = quantize_params(0.0 if relu else out_range[0], out_range[1])
+     wq = np.clip(np.round(W / self.w_scale) + self.w_zp, 0, 255).astype(np.uint8)
+-    bq = np.round((b if b is not None else np.zeros(N)) / (self.in_scale * self.w_scale)).astype(np.int32)
++    bq = np.clip(np.round((b if b is not None else np.zeros(N)) / (self.in_scale * self.w_scale)), -(1 << 31), (1 << 31) - 1).astype(np.int32)
+     self.wq, self.bq = Tensor(wq, device=device).realize(), Tensor(bq, device=device).realize()
+     self.N, self.K, self.lo = N, K, self.out_zp if relu else 0
+     self.mult = float(np.float32(self.in_scale * self.w_scale / self.out_scale))
+@@ -60,7 +60,7 @@ class FusedArgmax:
+     M = int(np.prod(lead)) if lead else 1
+     si, zi = b.in_q
+     xq = (x / si + zi).round().clip(0, 255).cast(dtypes.uint8).reshape(M, b.K)
+-    ids = _kernel(f"tpu_{b.name}_argmax_{M}", {"block": b.name, "M": M, "K": b.K, "argmax": True},
++    ids = _kernel(f"tpu_{b.name.replace('.', '_')}_argmax_{M}", {"block": b.name, "M": M, "K": b.K, "argmax": True},
+                   Tensor.empty(M, dtype=dtypes.int32, device=x.device),
+                   xq, x.reshape(M, b.K).cast(dtypes.float32))
+     return ids.reshape(*lead)
+diff --git a/coral/programs.py b/coral/programs.py
+index c4b471c..ed41ff5 100644
+--- a/coral/programs.py
++++ b/coral/programs.py
+@@ -9,7 +9,7 @@ from dataclasses import dataclass
+ from coral.executable import Executable, Bitstream, Hint
+ from coral.codegen.fc import gen_fc, FCGeom
+ from coral.codegen.conv import gen_conv1x1, io_sizes, output_layout, GRIDS, ConvGeom, param_limit as conv_param_limit
+-from coral.codegen.fused import conv_blob
++from coral.codegen.fused import conv_blob, blocks_of
+ from coral.codegen.conv2d import gen_conv2d, conv2d_io, conv2d_blob, Conv2DGeom, param_limit, smem_output
+ 
+ WIDE_BYTES = 496640   # parameter bytes per tile that stay below every program's own wide-memory buffers
+@@ -41,6 +41,7 @@ class Matmul:
+   def __init__(self, N:int, K:int): self.N, self.K, self.n = N, K, max(N, 64)
+   def fits(self) -> bool: return self.tile_bytes <= self.limit
+   def params(self, w:np.ndarray, b:np.ndarray, w_zp:int) -> bytes: return conv_blob(w, w_zp, b)
++  @functools.cache
+   def programs(self, shift:int, offset:int, q:Quant) -> tuple[Executable, Executable]:
+     pc, eo = self._gen(shift, offset, q)
+     return (_exe("PARAMETER_CACHING", pc, [Hint("dma", "INFEED", "PARAMETER", None, 0, self.param_bytes)]),
+@@ -67,7 +68,7 @@ class ConvProgram(Matmul):
+     super().__init__(N, K)
+     (self.H, self.W), self.Mp = GRIDS[Mp], Mp
+     self.k = max(K, -(-256 // self.W))                     # an image row must fill a 256-byte ring packet: pad K (with zero points)
+-    self.ntiles, self.param_bytes = 1, len(conv_blob(np.zeros((self.n, self.k), np.uint8), 0))
++    self.ntiles, self.param_bytes = 1, 256 * blocks_of(self.n, self.k)
+     self.tile_bytes = 256 * -(-self.param_bytes // 256)
+     self.in_size, self.out_size = io_sizes(Mp, self.n, self.k)
+     self.layout = output_layout(Mp, self.n)
+@@ -82,13 +83,17 @@ class ConvProgram(Matmul):
+     xp = np.full((self.Mp, self.k), in_zp, np.uint8)                             # K bytes per position, no row padding
+     xp[:len(x), :self.K] = x
+     return xp.tobytes() + bytes([in_zp]) * (self.in_size - xp.size)
++  @functools.cached_property
++  def _gather(self) -> np.ndarray:
++    L = self.layout
++    y_t, x_t = np.asarray(L["y_tile"][:self.H], np.intp)[:, None], np.asarray(L["x_tile"][:self.W], np.intp)[None, :]
++    t_off = np.asarray(L["tile_byte_offset"], np.intp)[y_t + x_t]
++    y_off = np.asarray(L["y_local_y_offset"][:self.H], np.intp)[:, None]
++    x_row = np.asarray(L["x_local_row_size"][:self.W], np.intp)[None, :]
++    x_off = np.asarray(L["x_local_byte_offset"][:self.W], np.intp)[None, :]
++    return (t_off + y_off * x_row + x_off).reshape(self.Mp, 1) + np.arange(self.N, dtype=np.intp)
+   def output_array(self, buf:bytes) -> np.ndarray:
+-    L, b, out = self.layout, np.frombuffer(buf, np.uint8), np.empty((self.Mp, self.N), np.uint8)
+-    for y in range(self.H):
+-      for x in range(self.W):
+-        s = L["tile_byte_offset"][L["y_tile"][y] + L["x_tile"][x]] + L["y_local_y_offset"][y] * L["x_local_row_size"][x] + L["x_local_byte_offset"][x]
+-        out[y * self.W + x] = b[s:s+self.N]
+-    return out
++    return np.frombuffer(buf, np.uint8)[self._gather]
+ 
+ @functools.cache
+ def fc_program(N:int, K:int) -> FCProgram: return FCProgram(N, K)
+@@ -102,7 +107,8 @@ class Conv2dProgram:
+     io, g = conv2d_io(*self.args), Conv2DGeom(*self.args)
+     self.in_size, self.out_size, self.param_bytes, self.layout = io["input_bytes"], io["output_bytes"], io["param_bytes"], io["output_layout"]
+     self.OH, self.OW = len(self.layout["y_tile"]), len(self.layout["x_tile"])
+-    self.tile_bytes, self.smem, self.blocks = 256 * -(-self.param_bytes // 256), smem_output(g), g.blocks
++    # Each block of g.blocks occupies a full 256-byte wide row even when g.cg < 64 (Cout <= 48), where param_bytes < 256 * blocks.
++    self.tile_bytes, self.smem, self.blocks = 256 * g.blocks, smem_output(g), g.blocks
+     # buffers: where this program's own wide buffers start (it writes them on every tile, every call). limit: where its weights
+     # must end; groups of fewer than 64 outputs also stay below 256 KiB (FC programs with such groups read wrong weights above,
+     # see NOTES.md; not tested for convs, so the same rule)
+diff --git a/coral/quantize.py b/coral/quantize.py
+index 6357148..784d0c8 100644
+--- a/coral/quantize.py
++++ b/coral/quantize.py
+@@ -82,8 +82,8 @@ def fold_batchnorms(model, calib:Tensor) -> int:
+   slots, folded = list(_slots(model)), 0
+   log, ref = calibrate(model, calib, slots)
+   for c, k, bn in [s for s in slots if isinstance(s[2], nn.BatchNorm)]:
+-    i = next(j for j, (l, _, _) in enumerate(log) if l is bn)
+-    if (updates:=_fold(log, i)) is None: continue
++    i = next((j for j, (l, _, _) in enumerate(log) if l is bn), None)
++    if i is None or (updates:=_fold(log, i)) is None: continue
+     saved = [(l, l.weight, l.bias) for l, _, _ in updates]
+     for l, w, b in updates: _assign(l, w, b)
+     _set(c, k, _identity)
+@@ -120,12 +120,12 @@ class QLayer:
+       def one(v): return (set(np.atleast_1d(v).tolist()) or {0}).pop() if len(set(np.atleast_1d(v).tolist())) <= 1 else None
+       self.native = one(self.dilation) == 1 and one(self.stride) is not None and one(self.padding) is not None   # else im2col
+     W2 = W.reshape(W.shape[0], -1)                                    # [out, in * kh * kw]: the order the windows are cut in
+-    def f32(q): return (float(np.float32(q[0])), q[1])                  # scales as a TFLite file stores them
++    def f32(q): return (max(float(np.float32(q[0])), 1e-30), q[1])    # scales as a TFLite file stores them, never underflowing to 0
+     (self.ws, self.wz), (self.xs, self.xz), (self.ys, self.yz) = map(f32, (quantize_params(float(W2.min()), float(W2.max())),
+                                                                          quantize_params(*in_range), quantize_params(*out_range)))
+     b = layer.bias.numpy() if layer.bias is not None else np.zeros(W.shape[0], np.float32)
+     self.wq = Tensor(np.clip(np.round(W / self.ws) + self.wz, 0, 255).astype(np.uint8), device=layer.weight.device).realize()   # W's shape
+-    self.bq = Tensor(np.round(b / (self.xs * self.ws)).astype(np.int32), device=layer.weight.device).realize()
++    self.bq = Tensor(np.clip(np.round(b / (self.xs * self.ws)), -(1 << 31), (1 << 31) - 1).astype(np.int32), device=layer.weight.device).realize()
+     self.mult = float(np.float32(self.xs * self.ws / self.ys))
+   def __call__(self, x:Tensor) -> Tensor:
+     xq = (x / self.xs + self.xz).round().clip(0, 255).cast(dtypes.uint8)
+@@ -155,12 +155,24 @@ def quantize(model, calib:Tensor, fold:bool=True, share:bool=True) -> dict:
+   slots = [s for s in _slots(model) if isinstance(s[2], (nn.Linear, nn.Conv2d))]
+   log, _ = calibrate(model, calib, slots)
+   def rng(v): return (float(v.min()), float(v.max()))
+-  ranges, links = {id(l): [rng(x), rng(y)] for l, x, y in log}, [None] * len(log)
++  ranges: dict[int, list[tuple[float, float]]] = {}
++  for l, x, y in log:
++    rx, ry = rng(x), rng(y)
++    if id(l) not in ranges: ranges[id(l)] = [rx, ry]
++    else:
++      ox, oy = ranges[id(l)]
++      ranges[id(l)] = [(min(ox[0], rx[0]), max(ox[1], rx[1])), (min(oy[0], ry[0]), max(oy[1], ry[1]))]
++  links = [None] * len(log)
++  seen_out = {id(l): 0 for l, _, _ in log}
++  for l, _, _ in log: seen_out[id(l)] += 1
+   for i, ((a, _, y), (b, x, _)) in enumerate(zip(log, log[1:])):
+-    if not share or (how:=link(y, x)) is None: continue
++    if not share or seen_out[id(a)] > 1 or seen_out[id(b)] > 1 or (how:=link(y, x)) is None: continue
++    # Avoid clamping a's output to >= 0 if another consumer reads a's pre-ReLU output (residual skip connection).
++    if "relu" in how and any(other_x.shape == y.shape and np.array_equal(other_x, y) for _, other_x, _ in log[i + 2:]): continue
+     ranges[id(a)][1] = ranges[id(b)][0] = (0.0, float(y.max())) if "relu" in how else rng(y)
+     links[i] = how
+-  q = {id(layer): QLayer(layer, *ranges[id(layer)]) for _, _, layer in slots}
++  q = {id(layer): QLayer(layer, *ranges[id(layer)]) for _, _, layer in slots if id(layer) in ranges}
+   for l, x, y in log: q[id(l)].shapes = (x.shape[1:], y.shape[1:])         # per sample: what an exporter needs to know
+-  for c, k, layer in slots: _set(c, k, q[id(layer)])
++  for c, k, layer in slots:
++    if id(layer) in q: _set(c, k, q[id(layer)])
+   return {"folded": folded, "chain": [(q[id(l)], how) for (l, _, _), how in zip(log, links)]}
+diff --git a/coral/recover.py b/coral/recover.py
+index 6424a57..b39e880 100644
+--- a/coral/recover.py
++++ b/coral/recover.py
+@@ -26,4 +26,4 @@ def recover(tpu) -> bool:
+   try:
+     tpu.recover()
+     return canary(tpu)
+-  except RuntimeError: return False
++  except (RuntimeError, TimeoutError): return False
 diff --git a/coral/runtime.py b/coral/runtime.py
-index 181e9c6..2b0bbbc 100644
+index 181e9c6..f6c309f 100644
 --- a/coral/runtime.py
 +++ b/coral/runtime.py
-@@ -8,6 +8,27 @@ from coral.executable import Executable
+@@ -8,48 +8,121 @@ from coral.executable import Executable
  ASYNC = int(os.getenv("CORAL_ASYNC", "1"))     # 0: one blocking transfer at a time, the path of programs with other hints (fences)
  TRAFFIC = {"to_device": 0, "from_device": 0}   # bytes over usb, for the stats
  
@@ -615,49 +1045,317 @@ index 181e9c6..2b0bbbc 100644
 +  return cache[1]
 +
 +def _prewrapped_params(exe:Executable, params:bytes) -> dict[tuple[int, int], bytes]:
-+  cache = getattr(exe, "_rt_params", None)
++  # Only cache immutable bytes for execution executables (small streamed constants); avoid pinning a second copy of 6-8 MB
++  # PARAMETER_CACHING blobs or serving stale data when a mutable bytearray/memoryview is reused by a caller.
++  cacheable = isinstance(params, bytes) and exe.type != "PARAMETER_CACHING"
++  cache = getattr(exe, "_rt_params", None) if cacheable else None
 +  if cache is None or cache[0] is not params:
 +    wrapped = {}
 +    for h in exe.hints:
-+      if h.kind == "dma" and h.direction == "INFEED" and h.desc != "INPUT":
++      if h.kind == "dma" and h.direction == "INFEED" and h.desc == "PARAMETER":
 +        data = params[h.offset:h.offset+h.size]
 +        assert len(data) == h.size, f"{h.desc} has {len(data)} bytes, the program expects {h.size}"
 +        wrapped[(h.offset, h.size)] = struct.pack("<II", h.size, TAG_PARAMETERS) + bytes(data)
-+    exe._rt_params = (params, wrapped)
++    if cacheable: exe._rt_params = (params, wrapped)
 +    return wrapped
 +  return cache[1]
 +
++def _async_plan(exe:Executable):
++  """precomputed async segment plan for `exe`, or False when the hints require the synchronous path"""
++  plan = getattr(exe, "_rt_plan", None)
++  if plan is not None and plan[0] is exe.hints: return plan[1]
++  if not all(h.kind in ("instruction", "dma", "interrupt") and (h.kind != "dma" or h.direction != "INFEED" or h.desc in ("INPUT", "PARAMETER"))
++             for h in exe.hints):
++    exe._rt_plan = (exe.hints, False)
++    return False
++  segs = [([], [], [])]   # (out specs, in ops, expected interrupt tags)
++  for h in exe.hints:
++    if h.kind == "instruction" or (h.kind == "dma" and h.direction == "INFEED"):
++      if segs[-1][1]: segs.append(([], [], []))
++      if h.kind == "instruction": segs[-1][0].append(("inst", h.chunk, 0, None))
++      elif h.desc == "INPUT": segs[-1][0].append(("in", h.offset, h.size, struct.pack("<II", h.size, TAG_INPUT)))
++      else: segs[-1][0].append(("param", h.offset, h.size, None))
++    elif h.kind == "dma":
++      segs[-1][1].append((EP_DATA_IN, h.size))
++      segs[-1][2].append(None)
++    else:
++      segs[-1][1].append((EP_EVENT_IN, 16))
++      segs[-1][2].append(TAG_INT0 + h.interrupt)
++  res = tuple((tuple(o), list(i), tuple(e), sum(n for ep, n in i if ep == EP_DATA_IN)) for o, i, e in segs)
++  exe._rt_plan = (exe.hints, res)
++  return res
++
  def run_executable(tpu:EdgeTPU, exe:Executable, inputs:bytes=b"", parameters:bytes|None=None, bitstreams:list[bytes]|None=None) -> bytes:
    params = exe.parameters if parameters is None else parameters
-   if ASYNC and all(h.kind in ("instruction", "dma", "interrupt") for h in exe.hints):
-@@ -15,16 +36,20 @@ def run_executable(tpu:EdgeTPU, exe:Executable, inputs:bytes=b"", parameters:byt
+-  if ASYNC and all(h.kind in ("instruction", "dma", "interrupt") for h in exe.hints):
++  plan = _async_plan(exe) if ASYNC else False
++  if plan:
+     # the hints in segments: OUTs (instructions, inputs, parameters), then the INs (outputs, events) due before the next OUT.
      # within a segment every bulk IN is queued before the OUTs (fully overlapped usb). A segment's OUTs may only start once all
      # earlier INs completed: in single-endpoint mode a bulk-out can block a pending bulk-in until the device deadlocks
      # (libedgetpu usb_driver.cc enforces the same rule; programs with interleaved input/output DMAs hang without it)
 -    bss = [b.data for b in exe.bitstreams] if bitstreams is None else bitstreams
+-    segs, out = [([], [])], []
+-    for h in exe.hints:
+-      if h.kind == "instruction" or (h.kind == "dma" and h.direction == "INFEED"):
+-        if segs[-1][1]: segs.append(([], []))
+-        if h.kind == "instruction": segs[-1][0].append((EP_OUT, struct.pack("<II", len(bss[h.chunk]), TAG_INSTRUCTIONS) + bss[h.chunk]))
 +    wbss = _prewrapped_bss(exe) if bitstreams is None else None
 +    wparams = _prewrapped_params(exe, params) if params is not None else None
-     segs, out = [([], [])], []
-     for h in exe.hints:
-       if h.kind == "instruction" or (h.kind == "dma" and h.direction == "INFEED"):
-         if segs[-1][1]: segs.append(([], []))
--        if h.kind == "instruction": segs[-1][0].append((EP_OUT, struct.pack("<II", len(bss[h.chunk]), TAG_INSTRUCTIONS) + bss[h.chunk]))
--        else:
++    out = []
++    for out_specs, ins, ev_tags, in_bytes in plan:
++      outs = []
++      out_bytes = 0
++      for kind, a, sz, hdr in out_specs:
++        if kind == "inst":
++          buf = wbss[a] if wbss is not None else struct.pack("<II", len(bitstreams[a]), TAG_INSTRUCTIONS) + bitstreams[a]
++          outs.append((EP_OUT, buf))
++          out_bytes += len(buf)
++        elif kind == "in":
++          data = inputs[a:a+sz]
++          assert len(data) == sz, f"INPUT has {len(data)} bytes, the program expects {sz}"
++          outs.append((EP_OUT, (hdr, data)))
++          out_bytes += 8 + sz
+         else:
 -          data = (inputs if h.desc == "INPUT" else params)[h.offset:h.offset+h.size]
-+        if h.kind == "instruction":
-+          segs[-1][0].append((EP_OUT, wbss[h.chunk] if wbss is not None else struct.pack("<II", len(bitstreams[h.chunk]), TAG_INSTRUCTIONS) + bitstreams[h.chunk]))
-+        elif h.desc == "INPUT":
-+          data = inputs[h.offset:h.offset+h.size]
-           assert len(data) == h.size, f"{h.desc} has {len(data)} bytes, the program expects {h.size}"
+-          assert len(data) == h.size, f"{h.desc} has {len(data)} bytes, the program expects {h.size}"
 -          segs[-1][0].append((EP_OUT, struct.pack("<II", len(data), TAG_INPUT if h.desc == "INPUT" else TAG_PARAMETERS) + bytes(data)))
-+          segs[-1][0].append((EP_OUT, struct.pack("<II", len(data), TAG_INPUT) + bytes(data)))
-+        else:
-+          segs[-1][0].append((EP_OUT, wparams[(h.offset, h.size)]))
-       else: segs[-1][1].append((EP_DATA_IN, h.size) if h.kind == "dma" else (EP_EVENT_IN, 16))
-     for outs, ins in segs:
+-      else: segs[-1][1].append((EP_DATA_IN, h.size) if h.kind == "dma" else (EP_EVENT_IN, 16))
+-    for outs, ins in segs:
++          buf = wparams[(a, sz)]
++          outs.append((EP_OUT, buf))
++          out_bytes += len(buf)
        try: res = tpu.batch.run(ins + outs)
+       except RuntimeError as e:
+         from coral.device import mark_hung
+         mark_hung(f"{exe.type} {exe.name!r}: {e}")
+         raise
+-      out += [r for (ep, _), r in zip(ins, res) if ep == EP_DATA_IN]
+-      TRAFFIC["to_device"] += sum(len(d) for _, d in outs)
+-      TRAFFIC["from_device"] += sum(n for ep, n in ins if ep == EP_DATA_IN)
+-    return b"".join(out)
++      for (ep, _), want_tag, r in zip(ins, ev_tags, res):
++        if ep == EP_DATA_IN: out.append(r)
++        elif len(r) != 16 or (r[12] & 0xF) != want_tag:
++          from coral.device import mark_hung
++          msg = f"{exe.type} {exe.name!r}: expected interrupt tag {want_tag}, got {r.hex()}"
++          mark_hung(msg)
++          raise RuntimeError(msg)
++      TRAFFIC["to_device"] += out_bytes
++      TRAFFIC["from_device"] += in_bytes
++    return out[0] if len(out) == 1 else b"".join(out)
+   bss = [b.data for b in exe.bitstreams] if bitstreams is None else bitstreams
+   out, st = bytearray(), time.perf_counter()
+-  for h in exe.hints:
+-    if h.kind == "instruction": tpu.send(TAG_INSTRUCTIONS, bss[h.chunk])
+-    elif h.kind == "dma" and h.direction == "INFEED":
+-      if h.desc == "INPUT": tpu.send(TAG_INPUT, inputs[h.offset:h.offset+h.size])
+-      elif h.desc == "PARAMETER": tpu.send(TAG_PARAMETERS, params[h.offset:h.offset+h.size])
+-      else: raise NotImplementedError(f"infeed {h}")
+-    elif h.kind == "dma" and h.direction == "OUTFEED": out += tpu.read_output(h.size)
+-    elif h.kind == "interrupt":
+-      tag, _, _ = tpu.read_event()
+-      assert tag == TAG_INT0 + h.interrupt, f"expected interrupt {h.interrupt}, got tag {tag}"
+-    elif h.kind == "fence": pass
+-    else: raise NotImplementedError(f"hint {h}")
++  try:
++    for h in exe.hints:
++      if h.kind == "instruction":
++        tpu.send(TAG_INSTRUCTIONS, bss[h.chunk]); TRAFFIC["to_device"] += 8 + len(bss[h.chunk])
++      elif h.kind == "dma" and h.direction == "INFEED":
++        if h.desc == "INPUT":
++          tpu.send(TAG_INPUT, inputs[h.offset:h.offset+h.size]); TRAFFIC["to_device"] += 8 + h.size
++        elif h.desc == "PARAMETER":
++          tpu.send(TAG_PARAMETERS, params[h.offset:h.offset+h.size]); TRAFFIC["to_device"] += 8 + h.size
++        else: raise NotImplementedError(f"infeed {h}")
++      elif h.kind == "dma" and h.direction == "OUTFEED":
++        out += tpu.read_output(h.size); TRAFFIC["from_device"] += h.size
++      elif h.kind == "interrupt":
++        tag, _, _ = tpu.read_event()
++        assert tag == TAG_INT0 + h.interrupt, f"expected interrupt {h.interrupt}, got tag {tag}"
++      elif h.kind == "fence": pass
++      else: raise NotImplementedError(f"hint {h}")
++  except RuntimeError as e:
++    from coral.device import mark_hung
++    mark_hung(f"{exe.type} {exe.name!r}: {e}")
++    raise
+   if DEBUG >= 2: print(f"ran {exe.type} {exe.name!r} in {(time.perf_counter()-st)*1e3:.2f} ms")
+   return bytes(out)
+ 
+@@ -60,11 +133,10 @@ class Model:
+     self.caching = [e for e in exes if e.type == "PARAMETER_CACHING"]
+     self.infer = [e for e in exes if e.type != "PARAMETER_CACHING"]
+     assert len(self.infer) == 1, f"expected one inference executable, got {[e.type for e in exes]}"
+-    self.cached_token = None
+ 
+   def __call__(self, inputs:bytes) -> bytes:
+     exe = self.infer[0]
+-    if self.caching and self.cached_token != exe.caching_token:
++    if self.caching and getattr(self.tpu, "cached_token", None) != exe.caching_token:
+       for pc in self.caching: run_executable(self.tpu, pc)
+-      self.cached_token = exe.caching_token
++      self.tpu.cached_token = exe.caching_token
+     return run_executable(self.tpu, exe, inputs)
+diff --git a/coral/tpu.py b/coral/tpu.py
+index ab965f9..fccb4d4 100644
+--- a/coral/tpu.py
++++ b/coral/tpu.py
+@@ -1,7 +1,7 @@
+ # runs Edge TPU kernels for tinygrad: quantized matmuls (coral/programs.py) and fused model blocks (coral/fused.py) on the
+ # device, keeping their weights resident in the 16 tiles' wide memory; MOCKCORAL=1 swaps the device for numpy references
+ from __future__ import annotations
+-import json, functools, hashlib, os, numpy as np
++import atexit, json, functools, os, numpy as np
+ from dataclasses import dataclass, asdict, replace
+ from coral.programs import Quant, WIDE_BYTES, bucket, fc_program, conv_program, conv2d_program
+ 
+@@ -44,6 +44,11 @@ class TPURunner:
+     self.owner = None               # "matmul" or the fused set (Mp) that laid out the wide memory last
+     self.floor = WIDE_BYTES         # the lowest wide buffer of any program that ran: nothing is placed above it
+ 
++  def close(self):
++    if getattr(self, "tpu", None) is not None:
++      self.tpu.close()
++      self.tpu = None
++
+   def _own(self, owner):
+     if self.owner != owner: self.owner, self.cached, self.where, self.items, self.floor = owner, set(), {}, {}, WIDE_BYTES
+ 
+@@ -55,6 +60,17 @@ class TPURunner:
+     for k in [k for k, (t0, off) in self.where.items() if off + self.items[k][1] > limit]:
+       del self.where[k]
+       self.cached.discard(k)
++    for k in [k for k, (_, size, _) in self.items.items() if size > limit]:
++      del self.items[k]
++      self.where.pop(k, None)
++      self.cached.discard(k)
++
++  def _blob_cache(self, key, make):
++    blob = self.blobs.get(key)
++    if blob is None:
++      if len(self.blobs) >= 128: self.blobs.pop(next(iter(self.blobs)))
++      blob = self.blobs[key] = make()
++    return blob
+ 
+   # *** matmuls ***
+   def fc(self, spec:FCSpec, x:np.ndarray, w:np.ndarray, b:np.ndarray, wkey) -> np.ndarray:
+@@ -62,16 +78,17 @@ class TPURunner:
+     # a mode coral/codegen/conv.py doesn't model (its programs differ from the compiler's there, and compute wrong results)
+     if x.shape[0] > (R:=rows_max(spec.K)): return np.concatenate([self.fc(spec, x[m:m+R], w, b, wkey) for m in range(0, x.shape[0], R)])
+     prog = fc_program(spec.N, spec.K) if x.shape[0] == 1 else conv_program(bucket(x.shape[0]), spec.N, spec.K)
+-    if not prog.fits():             # more than one tile's worth per tile: independent chunks of outputs, each its own spec
+-      n = max(64, 64 * (spec.N // 64 // 2))
+-      return np.concatenate([self.fc(replace(spec, N=len(w[i:i+n])), x, w[i:i+n], b[i:i+n], (wkey, i)) for i in range(0, spec.N, n)], axis=1)
+-    key = (wkey, x.shape[0] == 1)   # an FC and a conv layout of the same weights are different regions
+     self._own("matmul")
+     self._lower_floor(prog.buffers)
++    if prog.tile_bytes > min(prog.limit, self.floor):  # more than one tile's worth per tile: independent chunks of outputs
++      n = max(64, 64 * (spec.N // 64 // 2))
++      if n >= spec.N: raise NotImplementedError(f"fc N={spec.N}, K={spec.K} ({prog.tile_bytes} B/tile) exceeds limit {min(prog.limit, self.floor)}")
++      return np.concatenate([self.fc(replace(spec, N=len(w[i:i+n])), x, w[i:i+n], b[i:i+n], (wkey, i)) for i in range(0, spec.N, n)], axis=1)
++    key = (wkey, True, spec.w_zp) if x.shape[0] == 1 else (wkey, False, prog.k, spec.w_zp)   # FC vs conv layout + padded k + w_zp
+     if key not in self.where: self._place(key, prog.ntiles, prog.tile_bytes, prog.limit)
+     caching, exe = prog.programs(*self.where[key], spec.quant())
+     if key not in self.cached:
+-      blob = self.blobs.get(key) or self.blobs.setdefault(key, prog.params(w, b, spec.w_zp))
++      blob = self._blob_cache(key, lambda: prog.params(w, b, spec.w_zp))
+       self._upload(caching, blob)
+       self.cached.add(key)
+     self.stats["calls"] += 1
+@@ -82,6 +99,7 @@ class TPURunner:
+     """limit: where the region must end (the program's own wide buffers, or a rule like the small-group one), and never above
+     the lowest buffer of any program that ran (self.floor)"""
+     limit = min(limit, self.floor)
++    assert size <= limit, f"parameter region {size} B exceeds tile limit {limit} B"
+     self.items[key] = (ntiles, size, limit)
+     if (pl:=self._fit([0] * 16 if not self.where else self._fill(), ntiles, size, limit)) is not None:
+       self.where[key] = pl
+@@ -114,8 +132,8 @@ class TPURunner:
+     from coral.runtime import run_executable
+     p, st = spec.padding, spec.stride
+     Hp, Wp = -(-(spec.H + 2 * p) // st) * st, spec.W + 2 * p
+-    G, prog = self._conv2d_group(spec, Hp, Wp)
+-    key = (wkey, "conv2d", prog.args)
++    G, prog = self._conv2d_group(spec, Hp, Wp, bool(SMEM))
++    key = (wkey, "conv2d", prog.args, spec.w_zp)
+     self._own("matmul")
+     self._lower_floor(prog.buffers)
+     lim = min(prog.limit, self.floor)
+@@ -123,9 +141,9 @@ class TPURunner:
+     # weights bigger than a tile: pieces on n consecutive tiles, each filled from offset 0 up to the limit (whole tiles)
+     if key not in self.where: self._place(key, n, prog.tile_bytes if n == 1 else lim, prog.limit)
+     t0, off = self.where[key]
+-    caching, exe = prog.programs(t0, off, spec.quant()) if n == 1 else prog.programs(tuple(range(t0, t0 + n)), off, spec.quant(), lim)
++    caching, exe = prog.programs(t0, off, spec.quant(), lim) if n == 1 else prog.programs(tuple(range(t0, t0 + n)), off, spec.quant(), lim)
+     if key not in self.cached:
+-      blob = self.blobs.get(key) or self.blobs.setdefault(key, prog.params(w.transpose(0, 2, 3, 1), b, spec.w_zp))
++      blob = self._blob_cache(key, lambda: prog.params(w.transpose(0, 2, 3, 1), b, spec.w_zp))
+       self._upload(caching, blob)
+       self.cached.add(key)
+     n = -(-spec.N // G) * G                       # whole calls: pad the batch with images of zero points
+@@ -139,16 +157,17 @@ class TPURunner:
+       out[i * G:(i + 1) * G] = prog.output_array(run_executable(self.tpu, exe, prog.input_bytes(xt[i])))[rows]
+     return out[:spec.N].transpose(0, 3, 1, 2)
+ 
++  @staticmethod
+   @functools.cache
+-  def _conv2d_group(self, spec, Hp:int, Wp:int):
++  def _conv2d_group(spec, Hp:int, Wp:int, smem:bool=True):
+     """the most images per call (up to 32) whose tall image our generator covers (weights on one tile, or split over several)"""
+     for G in sorted({min(spec.N, g) for g in (32, 16, 8, 4, 2, 1)}, reverse=True):
+       prog = conv2d_program(G * Hp, Wp, spec.Cin, spec.Cout, spec.kh, spec.kw, spec.stride, "VALID")
+       # outputs through scalar memory arrive as several DMAs (coral/usbdev.py reads on until the hint's size); CORAL_SMEM=0 skips them
+-      if prog.smem and not SMEM: continue
++      if prog.smem and not smem: continue
+       try:
+         if (n:=prog.ntiles(prog.limit)) > 16: continue
+-        prog.programs(0, 0, spec.quant()) if n == 1 else prog.programs(tuple(range(n)), 0, spec.quant(), prog.limit)
++        prog.programs(0, 0, spec.quant(), prog.limit) if n == 1 else prog.programs(tuple(range(n)), 0, spec.quant(), prog.limit)
+       except NotImplementedError: continue
+       return G, prog
+     raise NotImplementedError("no conv2d program for this shape")
+@@ -180,7 +199,7 @@ class TPURunner:
+     if M > 256: return np.concatenate([self.run_block(name, x[m:m+256], None if h is None else h[m:m+256]) for m in range(0, M, 256)])
+     Mp = 1 if M == 1 else bucket(max(M, 16))       # one row: the FULLY_CONNECTED forms
+     ex = fused.programs(Mp)[name]
+-    self._own(("blocks", Mp))
++    self._own(("blocks", Mp, fused.REGISTRY_GEN))
+     caching, infer = ex["PARAMETER_CACHING"], ex["EXECUTION_ONLY"]
+     self.stats["calls"] += 1
+     if b.kind == "argmax":                         # the token activations are this program's weights: uploaded every call
+@@ -188,19 +207,24 @@ class TPURunner:
+       out = run_executable(self.tpu, infer, b.extra["vocab_bytes"])
+       Hv, Wg = fused.VOCAB_GRID
+       return fused.refine(b, fused.relayout(infer, out, Hv // fused.POOL, Wg // fused.POOL, Mp)[:, :M].T, h)
+-    if (pl:=hashlib.sha1(caching.bitstreams[0].data).digest()) not in self.cached:
++    ck = id(caching)
++    if ck not in self.cached:
+       self._upload(caching, caching.parameters)
+-      self.cached.add(pl)
+-    xp = np.full((Mp, b.K), b.in_q[1], np.uint8)
+-    xp[:M] = x
++      self.cached.add(ck)
+     in_size = sum(hh.size for hh in infer.hints if hh.desc == "INPUT")
+-    out = run_executable(self.tpu, infer, xp.tobytes() + bytes([b.in_q[1]]) * (in_size - xp.size))
++    xp = np.full(in_size, b.in_q[1], np.uint8)
++    xp[:M * b.K].reshape(M, b.K)[:] = x
++    out = run_executable(self.tpu, infer, memoryview(xp).cast("B"))
+     if Mp == 1: return np.frombuffer(out, np.uint8)[:b.N].reshape(1, b.N)
+     from coral.codegen.conv import GRIDS
+     return fused.relayout(infer, out, *GRIDS[Mp], b.N)[:M]
+ 
+ @functools.cache
+-def runner() -> TPURunner|None: return None if os.getenv("MOCKCORAL") else TPURunner()
++def runner() -> TPURunner|None:
++  if int(os.getenv("MOCKCORAL", "0")): return None
++  r = TPURunner()
++  atexit.register(r.close)
++  return r
+ 
+ MOCK_STATS = {"calls": 0}
+ def run_fc(spec:FCSpec, x:np.ndarray, w:np.ndarray, b:np.ndarray, wkey=None) -> np.ndarray:
 diff --git a/coral/usbdev.py b/coral/usbdev.py
-index cf7208d..0b50c54 100644
+index cf7208d..d94f50e 100644
 --- a/coral/usbdev.py
 +++ b/coral/usbdev.py
 @@ -1,6 +1,7 @@
@@ -670,7 +1368,59 @@ index cf7208d..0b50c54 100644
  from tinygrad.runtime.support import c
  from tinygrad.helpers import DEBUG
  
-@@ -78,12 +79,13 @@ class _Transfer(ctypes.Structure):
+@@ -29,7 +30,7 @@ class USBDevice:
+ 
+   def speed(self) -> int: return libusb.libusb_get_device_speed(libusb.libusb_get_device(self.handle))
+   def claim(self, iface:int):
+-    checked(libusb.libusb_claim_interface)(self.handle, iface)
++    _claim(self.handle, iface)
+     self.claimed.add(iface)
+ 
+   def _buf(self, n:int):
+@@ -38,29 +39,33 @@ class USBDevice:
+ 
+   def ctrl_out(self, rtype:int, req:int, val:int, idx:int, data:bytes=b'', timeout:int=1000):
+     buf = self._buf(len(data))
+-    ctypes.memmove(buf, data, len(data))
+-    rc = checked(libusb.libusb_control_transfer)(self.handle, rtype, req, val, idx, buf, len(data), timeout)
++    if data: ctypes.memmove(buf, data, len(data))
++    rc = _ctrl(self.handle, rtype, req, val, idx, buf, len(data), timeout)
+     assert rc == len(data), f"ctrl_out short {rc}/{len(data)}"
+ 
+   def ctrl_in(self, rtype:int, req:int, val:int, idx:int, n:int, timeout:int=1000) -> bytes:
+     buf = self._buf(n)
+-    rc = checked(libusb.libusb_control_transfer)(self.handle, rtype, req, val, idx, buf, n, timeout)
+-    return bytes(buf[:rc])
++    rc = _ctrl(self.handle, rtype, req, val, idx, buf, n, timeout)
++    return ctypes.string_at(buf, rc)
+ 
+   def bulk_out(self, ep:int, data:bytes|memoryview, timeout:int=6000):
+     buf = self._buf(len(data))
+-    ctypes.memmove(buf, bytes(data), len(data))
+-    checked(libusb.libusb_bulk_transfer)(self.handle, ep, buf, len(data), ctypes.byref(self.xfer), timeout)
++    if len(data):
++      if isinstance(data, (bytes, ctypes.Array)): ctypes.memmove(buf, data, len(data))
++      else: memoryview(buf).cast("B")[:len(data)] = data
++    _bulk(self.handle, ep, buf, len(data), ctypes.byref(self.xfer), timeout)
+     assert self.xfer.value == len(data), f"bulk_out short {self.xfer.value}/{len(data)}"
+ 
+   def bulk_in(self, ep:int, n:int, timeout:int=6000) -> bytes:
+     buf = self._buf(n)
+-    checked(libusb.libusb_bulk_transfer)(self.handle, ep, buf, n, ctypes.byref(self.xfer), timeout)
+-    return bytes(buf[:self.xfer.value])
++    _bulk(self.handle, ep, buf, n, ctypes.byref(self.xfer), timeout)
++    return ctypes.string_at(buf, self.xfer.value)
+ 
+   def reset(self): libusb.libusb_reset_device(self.handle)
+   def close(self):
+-    for i in self.claimed: libusb.libusb_release_interface(self.handle, i)
++    if not getattr(self, "handle", None): return
++    for i in list(self.claimed): libusb.libusb_release_interface(self.handle, i)
++    self.claimed.clear()
+     libusb.libusb_close(self.handle)
+     self.handle = None
+ 
+@@ -78,12 +83,17 @@ class _Transfer(ctypes.Structure):
                ("timeout", ctypes.c_uint32), ("status", ctypes.c_int32), ("length", ctypes.c_int32), ("actual_length", ctypes.c_int32),
                ("callback", ctypes.c_void_p), ("user_data", ctypes.c_void_p), ("buffer", ctypes.c_void_p), ("num_iso_packets", ctypes.c_int32)]
  _CB = ctypes.CFUNCTYPE(None, ctypes.POINTER(_Transfer))
@@ -681,27 +1431,178 @@ index cf7208d..0b50c54 100644
 -_lib.libusb_cancel_transfer.argtypes = [ctypes.POINTER(_Transfer)]
 -_lib.libusb_handle_events_completed.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_int)]
 +if not WIN:
++  _claim = checked(libusb.libusb_claim_interface)
++  _ctrl = checked(libusb.libusb_control_transfer)
++  _bulk = checked(libusb.libusb_bulk_transfer)
 +  _lib = ctypes.CDLL(libusb.dll._name)
 +  _lib.libusb_alloc_transfer.restype = ctypes.POINTER(_Transfer)
 +  _lib.libusb_alloc_transfer.argtypes = [ctypes.c_int]
++  _lib.libusb_free_transfer.argtypes = [ctypes.POINTER(_Transfer)]
 +  _lib.libusb_submit_transfer.argtypes = [ctypes.POINTER(_Transfer)]
 +  _lib.libusb_cancel_transfer.argtypes = [ctypes.POINTER(_Transfer)]
 +  _lib.libusb_handle_events_completed.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_int)]
  
  class AsyncBatch:
    """reusable set of transfer structs; run([(ep, data_or_len), ...]) -> list of received bytes (None for OUTs)"""
-@@ -142,3 +144,5 @@ class AsyncBatch:
+@@ -92,53 +102,116 @@ class AsyncBatch:
+     self.xfers = [_lib.libusb_alloc_transfer(0) for _ in range(n)]
+     self.bufs: list = [None] * n
+     self.done_flags = [False] * n
+-    def cb(t):
+-      self.pending.value -= 1
+-      self.done_flags[self.index[ctypes.addressof(t.contents)]] = True
+-    self.cb = _CB(cb)
+     self.ctx = ctypes.cast(usb_ctx(), ctypes.c_void_p)
+     self.index = {ctypes.addressof(x.contents): i for i, x in enumerate(self.xfers)}
++    done_flags, index, pending = self.done_flags, self.index, self.pending
++    def cb(t):
++      pending.value -= 1
++      done_flags[index[ctypes.addressof(t.contents)]] = True
++    self.cb = _CB(cb)
++  def close(self):
++    if getattr(self, "xfers", None):
++      for x in self.xfers: _lib.libusb_free_transfer(x)
++      self.xfers = []
++    self.cb = self.dev = None
++  def __del__(self):
++    try: self.close()
++    except Exception: pass
+   def _finished(self, i:int) -> bool: return self.done_flags[i]
+ 
+   def run(self, ops:list[tuple[int, bytes|int]], timeout:int=6000) -> list[bytes|None]:
+     assert len(ops) <= len(self.xfers)
+-    order = [i for i, (ep, _) in enumerate(ops) if ep & 0x80] + [i for i, (ep, _) in enumerate(ops) if not ep & 0x80]
+-    for i in order:
++    n_ops = len(ops)
++    ins = [i for i, (ep, _) in enumerate(ops) if ep & 0x80]
++    outs = [i for i, (ep, _) in enumerate(ops) if not (ep & 0x80)]
++    got, expected, counted, active = [0] * n_ops, [0] * n_ops, [False] * n_ops, set()
++    keep: list = []
++    batch_deadline = time.perf_counter() + timeout / 1000
++    def prep_and_submit(i:int):
+       ep, d = ops[i]
+-      n = d if isinstance(d, int) else len(d)
+-      if self.bufs[i] is None or len(self.bufs[i]) < n: self.bufs[i] = (ctypes.c_ubyte * max(n, 1024))()
+-      if not isinstance(d, int): ctypes.memmove(self.bufs[i], d, n)
++      if isinstance(d, int):
++        n = d
++        if self.bufs[i] is None or len(self.bufs[i]) < n: self.bufs[i] = (ctypes.c_ubyte * max(n, 1024))()
++        buf_ptr = ctypes.cast(ctypes.byref(self.bufs[i], got[i]), ctypes.c_void_p)
++        length = n - got[i]
++        expected[i] = n
++      elif isinstance(d, bytes):
++        n = len(d)
++        expected[i] = n
++        if n:
++          keep.append(d)
++          buf_ptr, length = ctypes.cast(ctypes.c_char_p(d), ctypes.c_void_p), n
++        else:
++          if self.bufs[i] is None: self.bufs[i] = (ctypes.c_ubyte * 1024)()
++          buf_ptr, length = ctypes.cast(self.bufs[i], ctypes.c_void_p), 0
++      elif isinstance(d, tuple):
++        hdr, payload = d
++        hlen, plen = len(hdr), len(payload)
++        n = hlen + plen
++        expected[i] = n
++        if self.bufs[i] is None or len(self.bufs[i]) < n: self.bufs[i] = (ctypes.c_ubyte * max(n, 1024))()
++        mv = memoryview(self.bufs[i]).cast("B")
++        mv[:hlen] = hdr
++        if plen: mv[hlen:n] = payload
++        buf_ptr, length = ctypes.cast(self.bufs[i], ctypes.c_void_p), n
++      else:
++        n = len(d)
++        expected[i] = n
++        if self.bufs[i] is None or len(self.bufs[i]) < n: self.bufs[i] = (ctypes.c_ubyte * max(n, 1024))()
++        if n:
++          if isinstance(d, ctypes.Array): ctypes.memmove(self.bufs[i], d, n)
++          else: memoryview(self.bufs[i]).cast("B")[:n] = d
++        buf_ptr, length = ctypes.cast(self.bufs[i], ctypes.c_void_p), n
++      rem_ms = max(1, round((batch_deadline - time.perf_counter()) * 1000))
+       t = self.xfers[i].contents
+-      t.dev_handle, t.endpoint, t.type, t.timeout, t.length = ctypes.cast(self.dev.handle, ctypes.c_void_p), ep, 2, timeout, n
++      t.dev_handle, t.endpoint, t.type, t.timeout, t.length = ctypes.cast(self.dev.handle, ctypes.c_void_p), ep, 2, rem_ms, length
+       t.flags, t.status, t.actual_length, t.num_iso_packets = 0, 0, 0, 0
+-      t.buffer, t.callback = ctypes.cast(self.bufs[i], ctypes.c_void_p), ctypes.cast(self.cb, ctypes.c_void_p)
+-    self.pending.value = len(ops)
+-    for i in range(len(ops)): self.done_flags[i] = False
+-    for i in order:
+-      if (rc:=_lib.libusb_submit_transfer(self.xfers[i])) < 0: raise RuntimeError(f"submit failed {rc}")
+-    done, got, counted = ctypes.c_int(0), [0] * len(ops), [False] * len(ops)
+-    while self.pending.value > 0:
+-      _lib.libusb_handle_events_completed(self.ctx, ctypes.byref(done))
+-      # one transfer failed (e.g. timed out): cancel everything still in flight before anybody touches the device again,
+-      # a pending bulk OUT the chip can't drain otherwise blocks the usb firmware (and control transfers) for good
+-      if any(self.xfers[i].contents.status != 0 for i in range(len(ops)) if self._finished(i)):
+-        for i in range(len(ops)): _lib.libusb_cancel_transfer(self.xfers[i])
+-        while self.pending.value > 0: _lib.libusb_handle_events_completed(self.ctx, ctypes.byref(done))
+-        break
+-      # an IN that ended short (a short packet ends every device DMA): the device may send one output in several DMAs, e.g.
+-      # through scalar memory. Keep reading until the requested size, before anything else goes out (else: deadlock)
+-      for i, (ep, d) in enumerate(ops):
+-        if not (ep & 0x80) or not self._finished(i) or counted[i]: continue
+-        t, counted[i] = self.xfers[i].contents, True
+-        got[i] += t.actual_length
+-        if got[i] < d:
+-          t.buffer, t.length, t.status, t.actual_length = ctypes.cast(ctypes.byref(self.bufs[i], got[i]), ctypes.c_void_p), d - got[i], 0, 0
+-          self.done_flags[i], counted[i] = False, False
+-          self.pending.value += 1
+-          if (rc:=_lib.libusb_submit_transfer(self.xfers[i])) < 0: raise RuntimeError(f"resubmit failed {rc}")
++      t.buffer, t.callback = buf_ptr, ctypes.cast(self.cb, ctypes.c_void_p)
++      self.done_flags[i], counted[i] = False, False
++      self.pending.value += 1
++      if (rc:=_lib.libusb_submit_transfer(self.xfers[i])) < 0:
++        self.pending.value -= 1
++        raise RuntimeError(f"submit failed {rc}")
++      active.add(i)
++    done = ctypes.c_int(0)
++    self.pending.value = 0
++    for i in range(n_ops): self.done_flags[i] = False
++    try:
++      for i in ins: prep_and_submit(i)
++      for i in outs: prep_and_submit(i)
++      while self.pending.value > 0:
++        if (rc:=_lib.libusb_handle_events_completed(self.ctx, ctypes.byref(done))) < 0:
++          raise RuntimeError(f"libusb_handle_events_completed failed {rc}")
++        # one transfer failed (e.g. timed out): cancel everything still in flight before anybody touches the device again
++        if any(self.xfers[i].contents.status != 0 for i in active if self._finished(i)):
++          for i in list(active): _lib.libusb_cancel_transfer(self.xfers[i])
++          while self.pending.value > 0: _lib.libusb_handle_events_completed(self.ctx, ctypes.byref(done))
++          break
++        for i in list(active):
++          if not self._finished(i) or counted[i]: continue
++          ep, d = ops[i]
++          t, counted[i] = self.xfers[i].contents, True
++          active.discard(i)
++          if not (ep & 0x80):
++            if t.actual_length != expected[i]: raise RuntimeError(f"transfer on ep {ep:#x} short write {t.actual_length}/{expected[i]}")
++            continue
++          got[i] += t.actual_length
++          if got[i] < d:
++            if t.actual_length == 0: raise RuntimeError(f"transfer on ep {ep:#x} received zero-length packet ({got[i]}/{d})")
++            if any(ops[j][0] == ep for j in active):
++              raise RuntimeError(f"transfer on ep {ep:#x} ended short ({got[i]}/{d}) while another IN on the same pipe is queued")
++            if time.perf_counter() >= batch_deadline: raise RuntimeError(f"transfer on ep {ep:#x} failed: timed out")
++            prep_and_submit(i)
++            continue
++    except BaseException:
++      for i in list(active): _lib.libusb_cancel_transfer(self.xfers[i])
++      while self.pending.value > 0: _lib.libusb_handle_events_completed(self.ctx, ctypes.byref(done))
++      raise
+     out = []
+     for i, (ep, d) in enumerate(ops):
+       t = self.xfers[i].contents
        if t.status != 0: raise RuntimeError(f"transfer on ep {ep:#x} failed with status {t.status}")
-       out.append(bytes(self.bufs[i][:got[i]]) if ep & 0x80 else None)
+-      out.append(bytes(self.bufs[i][:got[i]]) if ep & 0x80 else None)
++      out.append(ctypes.string_at(self.bufs[i], got[i]) if ep & 0x80 else None)
      return out
 +
 +if WIN: from coral.usbwin import find, wait_for, USBDevice, AsyncBatch   # noqa: E402  (same names, same rules)
 diff --git a/coral/usbwin.py b/coral/usbwin.py
 new file mode 100644
-index 0000000..a963e11
+index 0000000..51a2536
 --- /dev/null
 +++ b/coral/usbwin.py
-@@ -0,0 +1,293 @@
+@@ -0,0 +1,355 @@
 +# windows: the same usb driver on WinUSB, the in-box driver: no libusb, no dll to find. Control and bulk transfers are overlapped
 +# i/o; AsyncBatch queues every bulk IN before any OUT starts, as the libusb path does (coral/usbdev.py)
 +import ctypes, os, time, uuid
@@ -726,7 +1627,8 @@ index 0000000..a963e11
 +  _fields_ = [("Internal", ctypes.c_size_t), ("InternalHigh", ctypes.c_size_t), ("Offset", wt.DWORD), ("OffsetHigh", wt.DWORD), ("hEvent", wt.HANDLE)]
 +
 +INVALID = ctypes.c_void_p(-1).value
-+ERROR_IO_PENDING, WAIT_OBJECT_0, WAIT_TIMEOUT, INFINITE = 997, 0, 258, 0xFFFFFFFF
++ERROR_IO_PENDING, STATUS_PENDING, WAIT_OBJECT_0, WAIT_TIMEOUT, WAIT_FAILED, INFINITE = 997, 0x103, 0, 258, 0xFFFFFFFF, 0xFFFFFFFF
++CR_BUFFER_SMALL = 26
 +LIST_PRESENT = 0x100
 +SPIN_US = int(os.getenv("CORAL_SPIN", "200"))   # microseconds to wait for the stick by polling before sleeping on an event; 0: sleep at once
 +DIGCF_PRESENT, DIGCF_DEVICEINTERFACE = 0x02, 0x10
@@ -739,6 +1641,7 @@ index 0000000..a963e11
 +_CloseHandle = bind(k32, "CloseHandle", wt.BOOL, wt.HANDLE)
 +_CreateEventW = bind(k32, "CreateEventW", wt.HANDLE, wt.HANDLE, wt.BOOL, wt.BOOL, wt.LPCWSTR)
 +_ResetEvent = bind(k32, "ResetEvent", wt.BOOL, wt.HANDLE)
++_CancelIoEx = bind(k32, "CancelIoEx", wt.BOOL, wt.HANDLE, ctypes.POINTER(OVERLAPPED))
 +_WaitForSingleObject = bind(k32, "WaitForSingleObject", wt.DWORD, wt.HANDLE, wt.DWORD)
 +_WaitForMultipleObjects = bind(k32, "WaitForMultipleObjects", wt.DWORD, wt.DWORD, ctypes.POINTER(wt.HANDLE), wt.BOOL, wt.DWORD)
 +_GetOverlappedResult = bind(k32, "GetOverlappedResult", wt.BOOL, wt.HANDLE, ctypes.POINTER(OVERLAPPED), ctypes.POINTER(wt.DWORD), wt.BOOL)
@@ -768,10 +1671,15 @@ index 0000000..a963e11
 +
 +def instances(vid:int, pid:int) -> list[str]:
 +  """instance ids (USB\\VID_..&PID_..\\..) of the present devices with this vid and pid"""
-+  size = wt.ULONG(0)
-+  if _IDListSize(ctypes.byref(size), None, LIST_PRESENT) != 0: return []
-+  buf = ctypes.create_unicode_buffer(size.value)
-+  if _IDList(None, buf, size.value, LIST_PRESENT) != 0: return []
++  buf = None
++  for _ in range(3):
++    size = wt.ULONG(0)
++    if _IDListSize(ctypes.byref(size), None, LIST_PRESENT) != 0 or size.value == 0: return []
++    buf = ctypes.create_unicode_buffer(size.value)
++    rc = _IDList(None, buf, size.value, LIST_PRESENT)
++    if rc == 0: break
++    if rc != CR_BUFFER_SMALL: return []
++  else: return []
 +  prefix = f"USB\\VID_{vid:04X}&PID_{pid:04X}"
 +  return sorted(s.upper() for s in ctypes.string_at(ctypes.addressof(buf), ctypes.sizeof(buf)).decode("utf-16-le").split("\x00")
 +                if s.upper().startswith(prefix))
@@ -781,6 +1689,7 @@ index 0000000..a963e11
 +  hdev = _GetClassDevs(ctypes.byref(cls), None, None, DIGCF_PRESENT | DIGCF_DEVICEINTERFACE)
 +  if hdev in (None, INVALID): raise ctypes.WinError(ctypes.get_last_error())
 +  found, index = [], 0
++  detail_cb = 8 if ctypes.sizeof(ctypes.c_void_p) == 8 else 6
 +  try:
 +    while True:
 +      iface = SP_DEVICE_INTERFACE_DATA()
@@ -789,13 +1698,13 @@ index 0000000..a963e11
 +      info, need = SP_DEVINFO_DATA(), wt.ULONG(0)
 +      info.cbSize = ctypes.sizeof(info)
 +      _InterfaceDetail(hdev, ctypes.byref(iface), None, 0, ctypes.byref(need), None)
-+      if need.value < 8: index += 1; continue
++      if need.value < detail_cb: index += 1; continue
 +      buf = ctypes.create_unicode_buffer(need.value // 2 + 1)
-+      ctypes.cast(buf, ctypes.POINTER(wt.DWORD))[0] = 8        # cbSize of SP_DEVICE_INTERFACE_DETAIL_DATA_W
++      ctypes.cast(buf, ctypes.POINTER(wt.DWORD))[0] = detail_cb   # cbSize of SP_DEVICE_INTERFACE_DETAIL_DATA_W
 +      if _InterfaceDetail(hdev, ctypes.byref(iface), buf, need.value, None, ctypes.byref(info)):
 +        instance = ctypes.create_unicode_buffer(1024)
-+        _InstanceId(hdev, ctypes.byref(info), instance, 1024, None)
-+        found.append((instance.value.upper(), ctypes.wstring_at(ctypes.addressof(buf) + 4)))
++        if _InstanceId(hdev, ctypes.byref(info), instance, 1024, None):
++          found.append((instance.value.upper(), ctypes.wstring_at(ctypes.addressof(buf) + 4)))
 +      index += 1
 +  finally: _DestroyList(hdev)
 +  return found
@@ -817,23 +1726,25 @@ index 0000000..a963e11
 +  def __init__(self):
 +    self.ov = OVERLAPPED()
 +    self.ov.hEvent = _CreateEventW(None, True, False, None)   # manual reset: stays set until the next start
++    if not self.ov.hEvent: raise ctypes.WinError(ctypes.get_last_error())
 +    self.moved = wt.ULONG(0)
 +    self.pending, self.error, self.deadline = False, 0, 0.0
-+  def start(self, issue, timeout:int):
++  def start(self, issue, timeout:int, deadline:float|None=None):
 +    """issue(overlapped) -> bool starts the request"""
 +    _ResetEvent(self.ov.hEvent)
++    self.ov.Internal = 0
 +    self.moved.value, self.pending, self.error = 0, True, 0
-+    self.deadline = time.perf_counter() + timeout / 1000
++    self.deadline = (time.perf_counter() + timeout / 1000) if deadline is None else deadline
 +    ctypes.set_last_error(0)
 +    if not issue(ctypes.byref(self.ov)):
 +      self.error = ctypes.get_last_error()
 +      self.pending = self.error == ERROR_IO_PENDING
-+  def done(self) -> bool: return not self.pending or _WaitForSingleObject(self.ov.hEvent, 0) == WAIT_OBJECT_0
++  def done(self) -> bool: return not self.pending or (self.ov.Internal & 0xFFFFFFFF) != STATUS_PENDING
 +  def result(self, file) -> int:
 +    """bytes transferred; OSError naming the windows error when the request failed"""
 +    if self.pending:
 +      self.pending = False
-+      ok = _GetOverlappedResult(file, ctypes.byref(self.ov), ctypes.byref(self.moved), False)
++      ok = _GetOverlappedResult(file, ctypes.byref(self.ov), ctypes.byref(self.moved), True)
 +      self.error = 0 if ok else ctypes.get_last_error()   # start() left ERROR_IO_PENDING here
 +    if self.error: raise ctypes.WinError(self.error)
 +    return self.moved.value
@@ -867,8 +1778,9 @@ index 0000000..a963e11
 +        if self.winusb is not None: break
 +      if self.winusb is not None: break
 +    if self.winusb is None:
-+      raise RuntimeError(f"usb device {vid:04x}:{pid:04x} not found" if not found else
-+                         f"usb device {vid:04x}:{pid:04x} cannot be opened: {message(error.winerror)}")
++      if not found: raise RuntimeError(f"usb device {vid:04x}:{pid:04x} not found")
++      why = message(error.winerror) if error is not None else "no WinUSB interface found"
++      raise RuntimeError(f"usb device {vid:04x}:{pid:04x} cannot be opened: {why}")
 +    self.handle = self.file            # the libusb device handle on the other systems
 +    self.claimed: set[int] = set()
 +    self.ctl, self.one = _Xfer(), AsyncBatch(self, 1)
@@ -879,19 +1791,27 @@ index 0000000..a963e11
 +    return 0
 +  def claim(self, iface:int): self.claimed.add(iface)   # a WinUSB interface is opened, not claimed
 +
++  def _cancel(self, x:_Xfer, pipe:int):
++    """cancel one pending overlapped request without deadlocking on EP0 (WinUsb_AbortPipe rejects pipe 0)"""
++    if not x.pending: return
++    ok = _CancelIoEx(self.file, ctypes.byref(x.ov)) if pipe == 0 else (_Abort(self.winusb, pipe) or _CancelIoEx(self.file, ctypes.byref(x.ov)))
++    _WaitForSingleObject(x.ov.hEvent, INFINITE if ok else 1000)
++    x.pending = False
++
 +  def _finish(self, x:_Xfer, what:str, pipe:int) -> int:
 +    """wait for one request. A timed out or interrupted one is aborted, and the abort is waited for: no buffer is freed under a live request"""
 +    try:
-+      if not x.done() and _WaitForSingleObject(x.ov.hEvent, max(0, round((x.deadline - time.perf_counter()) * 1000))) == WAIT_TIMEOUT:
-+        _Abort(self.winusb, pipe)
-+        _WaitForSingleObject(x.ov.hEvent, INFINITE)
-+        x.pending = False
-+        raise RuntimeError(f"{what}: timed out")
++      if not x.done():
++        rc = _WaitForSingleObject(x.ov.hEvent, max(0, round((x.deadline - time.perf_counter()) * 1000)))
++        if rc == WAIT_TIMEOUT:
++          self._cancel(x, pipe)
++          raise RuntimeError(f"{what}: timed out")
++        if rc == WAIT_FAILED:
++          err = ctypes.get_last_error()
++          self._cancel(x, pipe)
++          raise RuntimeError(f"{what}: {message(err)}")
 +    except BaseException:
-+      if x.pending:
-+        _Abort(self.winusb, pipe)
-+        _WaitForSingleObject(x.ov.hEvent, INFINITE)
-+        x.pending = False
++      self._cancel(x, pipe)
 +      raise
 +    try: return x.result(self.file)
 +    except OSError as e: raise RuntimeError(f"{what}: {message(e.winerror)}") from None
@@ -905,14 +1825,14 @@ index 0000000..a963e11
 +  def ctrl_out(self, rtype:int, req:int, val:int, idx:int, data:bytes=b'', timeout:int=1000):
 +    data = bytes(data)
 +    buf = (ctypes.c_ubyte * max(len(data), 1))()   # a zero length is a request too (dfu's last block): never a one byte buffer
-+    ctypes.memmove(buf, data, len(data))
++    if data: ctypes.memmove(buf, data, len(data))
 +    got = self._control(rtype, req, val, idx, buf, len(data), timeout)
 +    assert got == len(data), f"ctrl_out short {got}/{len(data)}"
 +  def ctrl_in(self, rtype:int, req:int, val:int, idx:int, n:int, timeout:int=1000) -> bytes:
 +    buf = (ctypes.c_ubyte * max(n, 1))()
-+    return bytes(buf[:self._control(rtype, req, val, idx, buf, n, timeout)])
++    return ctypes.string_at(buf, self._control(rtype, req, val, idx, buf, n, timeout))
 +
-+  def bulk_out(self, ep:int, data:bytes|memoryview, timeout:int=6000): self.one.run([(ep, bytes(data))], timeout)
++  def bulk_out(self, ep:int, data:bytes|memoryview, timeout:int=6000): self.one.run([(ep, data)], timeout)
 +  def bulk_in(self, ep:int, n:int, timeout:int=6000) -> bytes: return self.one.run([(ep, n)], timeout)[0]
 +
 +  def reset(self):
@@ -921,24 +1841,27 @@ index 0000000..a963e11
 +    raise RuntimeError(f"the firmware is uploaded but WinUSB cannot reset the usb port to start it: as an administrator run "
 +                       f"`pnputil /restart-device \"{self.instance}\"`, then start again")
 +  def close(self):
-+    if getattr(self, "one", None) is not None: self.one.close()
-+    if getattr(self, "ctl", None) is not None: self.ctl.close()
-+    if getattr(self, "winusb", None) is None: return
-+    for ep in (0x01, 0x81, 0x82): _Abort(self.winusb, ep)
-+    _Free(self.winusb)
-+    _CloseHandle(self.file)
-+    self.file = self.winusb = self.handle = None
++    if getattr(self, "winusb", None) is not None:
++      for ep in (0x01, 0x81, 0x82): _Abort(self.winusb, ep)
++      _Free(self.winusb)
++      _CloseHandle(self.file)
++      self.file = self.winusb = self.handle = None
++    if getattr(self, "one", None) is not None: self.one.close(); self.one = None
++    if getattr(self, "ctl", None) is not None: self.ctl.close(); self.ctl = None
 +  def __del__(self):
 +    try: self.close()
 +    except Exception: pass
 +
-+# *** async transfers: submit all bulk INs first, then the OUTs, and let WinUSB complete them concurrently ***
++# *** async transfers: submit first bulk IN per endpoint before any OUT, and let WinUSB complete them concurrently ***
 +class AsyncBatch:
 +  """reusable set of requests; run([(ep, data_or_len), ...]) -> list of received bytes (None for OUTs)"""
 +  def __init__(self, dev:USBDevice, n:int=8):
 +    self.dev, self.xfers, self.bufs = dev, [_Xfer() for _ in range(n)], [None] * n
++    self._handles = (wt.HANDLE * 63)()
++    self._rot = 0
 +  def close(self):
 +    for x in self.xfers: x.close()
++    self.dev = None
 +  def __del__(self):
 +    try: self.close()
 +    except Exception: pass
@@ -946,38 +1869,73 @@ index 0000000..a963e11
 +    assert len(ops) <= len(self.xfers), f"{len(ops)} transfers for {len(self.xfers)} requests"
 +    n = len(ops)
 +    ins = [i for i, (ep, _) in enumerate(ops) if ep & 0x80]
-+    got, out, inflight = [0] * n, [None] * n, []
++    outs = [i for i, (ep, _) in enumerate(ops) if not (ep & 0x80)]
++    got, out, expected, inflight, keep = [0] * n, [None] * n, [0] * n, [], []
++    batch_deadline = time.perf_counter() + timeout / 1000
 +    def submit(i:int):
 +      ep, d = ops[i]
-+      size = d if isinstance(d, int) else len(d)
-+      if self.bufs[i] is None or len(self.bufs[i]) < size: self.bufs[i] = (ctypes.c_ubyte * max(size, 1024))()
-+      if not isinstance(d, int) and size:
-+        if isinstance(d, (bytes, ctypes.Array)): ctypes.memmove(self.bufs[i], d, size)
-+        else: memoryview(self.bufs[i]).cast("B")[:size] = d
-+      buf, x = self.bufs[i], self.xfers[i]
-+      ptr, length = (ctypes.byref(buf, got[i]), size - got[i]) if isinstance(d, int) else (buf, size)
-+      x.start(lambda ov: (_Read if ep & 0x80 else _Write)(self.dev.winusb, ep, ptr, length, ctypes.byref(x.moved), ov), timeout)
++      x = self.xfers[i]
++      if isinstance(d, int):
++        size = d
++        if self.bufs[i] is None or len(self.bufs[i]) < size: self.bufs[i] = (ctypes.c_ubyte * max(size, 1024))()
++        buf = self.bufs[i]
++        ptr, length = ctypes.byref(buf, got[i]), size - got[i]
++        expected[i] = size
++      elif isinstance(d, bytes):
++        size = len(d)
++        expected[i] = size
++        if size:
++          keep.append(d)
++          ptr, length = ctypes.cast(ctypes.c_char_p(d), ctypes.c_void_p), size
++        else:
++          if self.bufs[i] is None: self.bufs[i] = (ctypes.c_ubyte * 1024)()
++          ptr, length = self.bufs[i], 0
++      elif isinstance(d, tuple):
++        hdr, payload = d
++        hlen, plen = len(hdr), len(payload)
++        size = hlen + plen
++        expected[i] = size
++        if self.bufs[i] is None or len(self.bufs[i]) < size: self.bufs[i] = (ctypes.c_ubyte * max(size, 1024))()
++        mv = memoryview(self.bufs[i]).cast("B")
++        mv[:hlen] = hdr
++        if plen: mv[hlen:size] = payload
++        ptr, length = self.bufs[i], size
++      else:
++        size = len(d)
++        expected[i] = size
++        if self.bufs[i] is None or len(self.bufs[i]) < size: self.bufs[i] = (ctypes.c_ubyte * max(size, 1024))()
++        if size:
++          if isinstance(d, ctypes.Array): ctypes.memmove(self.bufs[i], d, size)
++          else: memoryview(self.bufs[i]).cast("B")[:size] = d
++        ptr, length = self.bufs[i], size
++      x.start(lambda ov: (_Read if ep & 0x80 else _Write)(self.dev.winusb, ep, ptr, length, ctypes.byref(x.moved), ov), timeout, batch_deadline)
 +      inflight.append(i)
 +    try:
-+      for i in ins + [i for i in range(n) if i not in ins]: submit(i)
++      for i in ins: submit(i)
++      for i in outs: submit(i)
 +      while inflight:
 +        for i in list(inflight):
 +          x, (ep, d) = self.xfers[i], ops[i]
 +          if not x.done(): continue
-+          try: x.result(self.dev.file)
-+          except OSError as e: raise RuntimeError(f"transfer on ep {ep:#x} failed: {message(e.winerror)}") from None
 +          inflight.remove(i)
-+          if not ep & 0x80: continue
-+          got[i] += x.moved.value
-+          if got[i] < d: submit(i); continue     # a short packet ended one device dma: the rest of this output is still coming
-+          out[i] = bytes(self.bufs[i][:got[i]])
++          try: moved = x.result(self.dev.file)
++          except OSError as e: raise RuntimeError(f"transfer on ep {ep:#x} failed: {message(e.winerror)}") from None
++          if not ep & 0x80:
++            if moved != expected[i]: raise RuntimeError(f"transfer on ep {ep:#x} short write {moved}/{expected[i]}")
++            continue
++          got[i] += moved
++          if got[i] < d:
++            if moved == 0: raise RuntimeError(f"transfer on ep {ep:#x} received zero-length packet ({got[i]}/{d})")
++            if any(ops[j][0] == ep for j in inflight):
++              raise RuntimeError(f"transfer on ep {ep:#x} ended short ({got[i]}/{d}) while another IN on the same pipe is queued")
++            if time.perf_counter() >= batch_deadline: raise RuntimeError(f"transfer on ep {ep:#x} failed: timed out")
++            submit(i)
++            continue     # a short packet ended one device dma: the rest of this output is still coming
++          out[i] = ctypes.string_at(self.bufs[i], got[i])
 +        if inflight: self._wait(inflight, ops)
 +    except BaseException:
-+      # a transfer failed or was interrupted: cancel everything still in flight before anybody touches the device or frees a ctypes buffer
-+      for i in inflight:
-+        _Abort(self.dev.winusb, ops[i][0])
-+        _WaitForSingleObject(self.xfers[i].ov.hEvent, INFINITE)
-+        self.xfers[i].pending = False
++      # a transfer failed or was interrupted: cancel everything still pending before anybody touches the device or frees a buffer
++      for i in inflight: self.dev._cancel(self.xfers[i], ops[i][0])
 +      raise
 +    return out
 +  def _wait(self, inflight:list[int], ops:list[tuple[int, bytes|int]]):
@@ -991,10 +1949,15 @@ index 0000000..a963e11
 +    first = min(inflight, key=lambda i: self.xfers[i].deadline)
 +    x = self.xfers[first]
 +    ms = max(0, round((x.deadline - time.perf_counter()) * 1000))
-+    handles = (wt.HANDLE * len(inflight))(*(self.xfers[i].ov.hEvent for i in inflight))
-+    n = min(len(handles), 63)            # WaitForMultipleObjects takes 63 handles: beyond that, one slice at a time
-+    if _WaitForMultipleObjects(n, handles, False, ms if n == len(handles) else min(ms, 1)) == WAIT_TIMEOUT and not x.done() \
-+       and time.perf_counter() >= x.deadline: raise RuntimeError(f"transfer on ep {ops[first][0]:#x} failed: timed out")
++    total = len(inflight)
++    n = min(total, 63)            # WaitForMultipleObjects takes 63 handles: beyond that, rotate a 63-handle window
++    start = (self._rot % total) if total > 63 else 0
++    for k in range(n): self._handles[k] = self.xfers[inflight[(start + k) % total]].ov.hEvent
++    if total > 63: self._rot = (start + n) % total
++    rc = _WaitForMultipleObjects(n, self._handles, False, ms if n == total else min(ms, 1))
++    if rc == WAIT_FAILED: raise RuntimeError(f"wait failed: {message(ctypes.get_last_error())}")
++    if rc == WAIT_TIMEOUT and not x.done() and time.perf_counter() >= x.deadline:
++      raise RuntimeError(f"transfer on ep {ops[first][0]:#x} failed: timed out")
 diff --git a/docs/isa/codegen_fused_layer.md b/docs/isa/codegen_fused_layer.md
 new file mode 100644
 index 0000000..0e0480f
@@ -1360,6 +2323,62 @@ index 0000000..0e0480f
 +  single-endpoint rule (no bulk OUT while a bulk IN is pending), and the whole x2 output is read before the second parameter DMA.
 +- **Residence.** All six layers of a plan share the wide memory; a program of another set (another Mp = 1 plan, the matmul runner)
 +  overwrites them. The limit must be the minimum over every program that runs while they are resident.
+diff --git a/examples/stories_chip.py b/examples/stories_chip.py
+index 28dd262..9bd6a57 100644
+--- a/examples/stories_chip.py
++++ b/examples/stories_chip.py
+@@ -7,7 +7,7 @@
+ #   --mock       the bit model (coral.codegen.layer.model_ref, bit-exact with the device) on the host instead of the device
+ #   --float      the float model on the host, for comparison
+ #   --eval N     quality offline: teacher-forced perplexity and top-1 agreement with the float model on N stories it wrote
+-import sys, json, time, hashlib, pathlib, argparse
++import collections, sys, json, time, hashlib, pathlib, argparse
+ import numpy as np
+ ROOT = pathlib.Path(__file__).resolve().parent.parent
+ sys.path.insert(0, str(ROOT))
+@@ -75,7 +75,9 @@ class Chip:
+     self.Ws = LY.quant_weights(w, qm)
+     self.Kh = np.zeros((self.L, 6, 256, 48), np.uint8); self.Vh = np.zeros_like(self.Kh)   # the KV cache, head-major (k' in SIGMA order)
+     self.out_w, self.norm_w = np.ascontiguousarray(w["out"], np.float32), w["norm"].astype(np.float32)
+-    self.times = {"tpu": [], "host": []}
++    self.times = {"tpu": collections.deque(maxlen=4096), "host": collections.deque(maxlen=4096)}
++    self._inbuf = np.empty(3 * 288 + 2 * self.L * 6 * 256 * 48, np.uint8)
++    self._params: bytes|None = None
+     if mock: return
+     from coral.device import EdgeTPU
+     from coral.runtime import run_executable
+@@ -89,8 +91,19 @@ class Chip:
+     """the parameters into the tiles' wide memory (6 x 1.07 MB): once, or again after other programs used that memory"""
+     from coral.runtime import run_executable
+     st = time.perf_counter()
+-    run_executable(self.tpu, self.caching, parameters=LY.model_params(self.Ws, self.qm))
+-    print(f"parameters cached on the chip: {len(LY.model_params(self.Ws, self.qm)) / 1e6:.2f} MB in {time.perf_counter() - st:.2f} s")
++    if self._params is None: self._params = LY.model_params(self.Ws, self.qm)
++    run_executable(self.tpu, self.caching, parameters=self._params)
++    print(f"parameters cached on the chip: {len(self._params) / 1e6:.2f} MB in {time.perf_counter() - st:.2f} s")
++  def _pack_step(self, x:np.ndarray, cos:np.ndarray, sin:np.ndarray, P:int) -> memoryview:
++    b = self._inbuf
++    b[:288] = x; b[288:576] = cos; b[576:864] = sin
++    off = 864
++    if P > 1:
++      blk = 6 * P * 48
++      for l in range(self.L):
++        b[off:off + blk].reshape(6, P, 48)[:] = self.Kh[l, :, :P]; off += blk
++        b[off:off + blk].reshape(6, P, 48)[:] = self.Vh[l, :, :P]; off += blk
++    return memoryview(b)[:off]
+   def quants(self, P:int) -> list[dict]: return self.qb if P == 1 else self.qm
+   def step(self, tok:int, pos:int) -> np.ndarray:
+     t0, P, q = time.perf_counter(), pos + 1, self.quants(pos + 1)
+@@ -101,8 +114,7 @@ class Chip:
+       t1 = time.perf_counter()
+       x_out, kv = LY.model_ref(x, cos, sin, rows(self.Kh), rows(self.Vh), self.Ws, q)
+     else:
+-      buf = x.tobytes() + cos.tobytes() + sin.tobytes()
+-      if P > 1: buf += b"".join(self.Kh[l, :, :P].tobytes() + self.Vh[l, :, :P].tobytes() for l in range(self.L))   # row P-1: zeros
++      buf = self._pack_step(x, cos, sin, P)
+       t1 = time.perf_counter()
+       from coral.runtime import run_executable
+       x_out, kv = LY.model_outputs(run_executable(self.tpu, self.exes[P], buf), self.L)
 diff --git a/test/test_codegen_fused_layer.py b/test/test_codegen_fused_layer.py
 new file mode 100644
 index 0000000..cf98a86

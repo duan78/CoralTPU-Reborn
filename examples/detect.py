@@ -20,21 +20,26 @@ if __name__ == "__main__":
   ap.add_argument("--score", type=float, default=0.5, help="detections below this score are dropped")
   ap.add_argument("--out", default=str(HERE / "detections"), help="where the annotated pictures go ('' for none)")
   a = ap.parse_args()
-  model, labels = MODELS.get(a.model, (pathlib.Path(a.model), None))
-  det = cr.Detector(model, a.clock, score=a.score)
-  if labels is None or len(cr.read_labels(labels)) != det.classes: labels = [f"class {i}" for i in range(det.classes)]
-  else: labels = cr.read_labels(labels)
-  print(f"{model.name}: {det.classes} classes, {det.input.y}x{det.input.x} input, {det.tpu.clock} clock")
-  for picture in a.pictures:
-    st = time.perf_counter()
-    image = cr.load_image(picture, det.shape[:2])
-    found = det.detect(image)
-    ms = (time.perf_counter() - st) * 1e3
-    print(f"{pathlib.Path(picture).name}: {len(found)} object(s) in {ms:.1f} ms")
-    for d in found:
-      print(f"  {labels[d.cls] if d.cls < len(labels) else d.cls:14s} {d.score:.3f}  y {d.box[0]:.3f}..{d.box[2]:.3f}  x {d.box[1]:.3f}..{d.box[3]:.3f}")
-    if a.out and found:
-      out = pathlib.Path(a.out) / (pathlib.Path(picture).stem + ".jpg")
-      out.parent.mkdir(parents=True, exist_ok=True)
-      cr.draw(picture, found, labels).save(out, quality=90)
-      print(f"  drawn in {out}")
+  model, labels_path = MODELS.get(a.model, (pathlib.Path(a.model), None))
+  with cr.Detector(model, a.clock, score=a.score) as det:
+    raw_labels = cr.read_labels(labels_path) if (labels_path is not None and labels_path.is_file()) else None
+    labels = raw_labels if (raw_labels is not None and len(raw_labels) == det.classes) else [f"class {i}" for i in range(det.classes)]
+    print(f"{model.name}: {det.classes} classes, {det.input.y}x{det.input.x} input, {det.tpu.clock} clock")
+    used_names: dict[str, int] = {}
+    for picture in a.pictures:
+      image = cr.load_image(picture, det.shape[:2])
+      st = time.perf_counter()
+      found = det.detect(image)
+      ms = (time.perf_counter() - st) * 1e3
+      print(f"{pathlib.Path(picture).name}: {len(found)} object(s) in {ms:.1f} ms")
+      for d in found:
+        name = str(labels[d.cls] if d.cls < len(labels) else d.cls)
+        print(f"  {name:14s} {d.score:.3f}  y {d.box[0]:.3f}..{d.box[2]:.3f}  x {d.box[1]:.3f}..{d.box[3]:.3f}")
+      if a.out and found:
+        stem = pathlib.Path(picture).stem
+        used_names[stem] = used_names.get(stem, 0) + 1
+        fname = f"{stem}.jpg" if used_names[stem] == 1 else f"{stem}_{used_names[stem]}.jpg"
+        out = pathlib.Path(a.out) / fname
+        out.parent.mkdir(parents=True, exist_ok=True)
+        cr.draw(picture, found, labels).save(out, quality=90)
+        print(f"  drawn in {out}")
