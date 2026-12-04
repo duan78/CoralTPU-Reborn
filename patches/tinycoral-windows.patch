@@ -99,7 +99,7 @@ index 8e5a0ee..f03f1c1 100644
  
  The data-flow check allows two kinds of reads of unwritten bytes: the transposing relay of the position SUM reads whole quads of 4
 diff --git a/docs/isa/codegen_eltops.md b/docs/isa/codegen_eltops.md
-index 872681f..4d77ba1 100644
+index 872681f..ef398f8 100644
 --- a/docs/isa/codegen_eltops.md
 +++ b/docs/isa/codegen_eltops.md
 @@ -63,10 +63,17 @@ view (`coral.isa.WORD`) its slots are:
@@ -115,7 +115,7 @@ index 872681f..4d77ba1 100644
 +operation, a load, a store or the unit's alike; a bundle holds one operation of each slot (ALU, load, store, unit) and they all run, at the
 +price of one — the compiler's own host DMA code pairs an ALU op with a descriptor push; an ALU result is right in the next bundle, a loaded
 +register 2 bundles after its load, the unit's result 3 bundles after its instruction (the compiler's 4 NOPs after each load and its NOP
-+after each exp2 are more than it needs); a word outside a loop, a NOP or a working one, is 42 to 54 ns. exp2 keeps 18 bits (a relative error of 4.8e-6 at most over
++after each exp2 are more than it needs); a word outside a loop, a NOP or a working one, is about 50 ns while the stick is being fed (16 bytes at the bus's 300 MB/s: the stream's rate, not the core's) and nothing measurable once it is on the stick (8,192 NOPs sent ahead of the input: the same call as none). exp2 keeps 18 bits (a relative error of 4.8e-6 at most over
 +4,096 values), recip 16 bits (1.6e-5); i2f, fmul and fmax are exact; f2i rounds half to even.
 +
  `coral.isa.LEN` says 0x03 = 8 words and 0x22 = 29 words. Both values were statistical guesses and both are wrong: 0x03 is the

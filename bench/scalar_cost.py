@@ -2,9 +2,11 @@
 # path (the host's 256 bytes to scalar memory as 64 words at the top of scalar memory), then a scalar loop. Measured on the
 # stick, 4 December 2026 (poc/data/captures/scalar_cost*.log of that day):
 #   a bundle in a loop is 4.0 ns whatever it carries (ALU, special unit, load, store: 3.3 to 5.4 ns, within the noise), and the
-#     0x23 loop adds nothing per iteration; a word outside a loop, a NOP or a working one, is 42 to 54 ns (section straight:
-#     8192 NOPs in a row 52.6 ns each, as many additions 53.8, as many products and sums 41.8; the whole-model program's
-#     19,622 words at about 53: docs/llm.md). The attention's compiler sequence is in 0x23 loops too: 4.1 ns a bundle at
+#     0x23 loop adds nothing per iteration; a word outside a loop, NOP or working, fed while the program runs is about 50 ns
+#     (section straight: 8192 NOPs in a row 52.6 ns each, as many additions 53.8, as many products and sums 41.8; the spread is
+#     the drift of one call, 0.1 ms over 8192 words): 16 bytes at the bus's 300 MB/s, the stream's rate, not the core's. Once
+#     on the stick it costs nothing measurable: 8192 NOPs sent 0.2 ms or more ahead of the input make the same call as none
+#     (4 December, afternoon). The attention's compiler sequence is in 0x23 loops too: 4.1 ns a bundle at
 #     P = 256, 5.3 at P = 16 (scalar_cost3.py time);
 #   an ALU result may be read in the next bundle, a load's 2 bundles after its own (1 NOP), the special unit's 3 after (2 NOPs);
 #   a bundle carries one operation of each slot (ALU, load, store, special unit) and they all run: any two verified, a merged
@@ -160,8 +162,8 @@ def fences(tpu) -> None:
 
 
 def straight(tpu) -> None:
-  """words in a row outside any loop, NOPs and working ones, against the same working words in a 0x23 loop (the median of 10
-  medians): s10 goes to the host, so that every word ran"""
+  """words in a row outside any loop, NOPs and working ones, fed while the program runs (what a word costs on the bus), against
+  the same working words in a 0x23 loop (the median of 10 medians): s10 goes to the host, so that every word ran"""
   print("words in a row outside any loop (k of them), and the same k working words in a 0x23 loop (the median of 10 medians)")
   ks = (0, 2048, 8192)
   add = S.alu(S.ADD, 10, 10, imm=1)                                   # s10 += 1
