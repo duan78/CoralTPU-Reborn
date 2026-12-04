@@ -126,8 +126,9 @@ class Chip:
     writes are written again before anyone reads them). The runtime holds what is begun on the stick (coral.runtime.pending):
     another user of the same stick may have finished it since"""
     from coral.runtime import run_executable, pending
+    run = getattr(self, "_run_exe", run_executable)
     if self._prefetched is not None and self._prefetched != P: self._flush()
-    out = run_executable(self.tpu, self.exes[P], buf, prefetched=pending(self.tpu, self.exes[P]))
+    out = run(self.tpu, self.exes[P], buf, prefetched=pending(self.tpu, self.exes[P]))
     if P + 1 in self.exes: self.prefetch(P + 1)
     return out
   def _flush(self):
