@@ -438,7 +438,7 @@ The attention's softmax runs on the chip's scalar core, one score at a time, in 
 | On the scalar core, at 500 MHz | Measured |
 |---|---|
 | A bundle in a 0x23 loop | 4.0 ns, an ALU operation, a load, a store or the special unit's alike; 2.2 ns for the loop itself |
-| A NOP outside a loop | 45 ns (8,192 in a row: 406 µs more; 16 bytes in 45 ns is 356 MB/s) |
+| A NOP outside a loop | 45 ns (8,192 in a row: 406 µs more; 16 bytes in 45 ns is 356 MB/s). The whole-model program's 19,622 straight-line words go at about 53 ns each ([llm.md](llm.md)); `bench\scalar_cost.py straight` measures working words alone |
 | An ALU result | right in the next bundle |
 | A loaded register | right 2 bundles after its load: 1 NOP |
 | The special unit's result | right 3 bundles after its instruction: 2 NOPs |

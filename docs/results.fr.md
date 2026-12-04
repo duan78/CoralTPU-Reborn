@@ -440,7 +440,7 @@ Le softmax de l'attention tourne sur le cœur scalaire de la puce, un score à l
 | Sur le cœur scalaire, à 500 MHz | Mesuré |
 |---|---|
 | Un paquet dans une boucle 0x23 | 4,0 ns, opération de l'ALU, lecture, écriture ou unité spéciale pareil ; 2,2 ns pour la boucle elle-même |
-| Un NOP hors boucle | 45 ns (8 192 à la suite : 406 µs de plus ; 16 octets en 45 ns font 356 Mo/s) |
+| Un NOP hors boucle | 45 ns (8 192 à la suite : 406 µs de plus ; 16 octets en 45 ns font 356 Mo/s). Les 19 622 mots hors boucle du programme du modèle entier y vont à environ 53 ns chacun ([llm.fr.md](llm.fr.md)) ; `bench\scalar_cost.py straight` mesure les mots utiles seuls |
 | Un résultat de l'ALU | bon dès le paquet suivant |
 | Un registre chargé | bon 2 paquets après sa lecture : 1 NOP |
 | Un résultat de l'unité spéciale | bon 3 paquets après son instruction : 2 NOP |

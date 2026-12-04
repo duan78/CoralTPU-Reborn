@@ -4,7 +4,7 @@
 #   a bundle in a loop is 4.0 ns whatever it carries (ALU, special unit, load, store: 3.3 to 5.4 ns, within the noise), and the
 #     0x23 loop adds nothing per iteration; a NOP outside a loop is 45 ns (8192 in a row: 406 us; 16 bytes in 45 ns is 356 MB/s).
 #     The attention's compiler sequence is in 0x23 loops too: 4.1 ns a bundle at P = 256, 5.3 at P = 16 (scalar_cost3.py
-#     time); a working word outside a loop: section straight;
+#     time); the whole-model program's words outside loops go at about 53 ns each (docs/llm.md); working words alone: section straight;
 #   an ALU result may be read in the next bundle, a load's 2 bundles after its own (1 NOP), the special unit's 3 after (2 NOPs);
 #   a bundle carries one operation of each slot (ALU, load, store, special unit) and they all run: any two verified, a merged
 #     bundle costs one bundle, not two;
