@@ -409,3 +409,24 @@ Speeds, over whole generations with the reading of the prompt included, four beg
 A step at the 150th position: 13.66 ms for 16 rows with three programs a layer, 10.75 with one; 9.25 ms for 4 rows, then 6.72. On one prompt the whole transformer is on the chip: the two checkpoints go at the same speed. With the list of tokens the classifier loses nothing measurable (1.685 against 1.689; 4 targets out of 11,690 were outside the list).
 
 Reading: the French vocabulary makes the words — 1.25 to 1.39 tokens a word in these stories, so 245 tokens/s give 184 words/s. One program a layer, with its 4 million tokens of fine-tune, gives 38 % more words over eight prompts for 0.013 nats. The model has 10.7 million parameters (4.7 million of them in the embedding table) and writes what it is: a teller of TinyStories in French, which repeats itself and whose logic wanders — asked about photosynthesis, it ends with a moral. It is on Hugging Face ([Arnaud7513/TinyStories-FR-11M](https://huggingface.co/Arnaud7513/TinyStories-FR-11M), fetched by `get_models.py --fr`) with the base it comes from, for anybody to start a French model of their own.
+
+## 4 December 2026: every output of the Edge TPU operation against Google's runtime
+
+`bench\official_reference.py` runs pycoral's 14 models that have one Edge TPU operation twice, on the same input bytes (its parrot picture resized to each model's input): here, and with Google's runtime (libedgetpu 2021 in its own Python 3.9, kept on the PC). The outputs compared are the operation's own — each model is copied with them as its graph outputs — so that what the host does afterwards (a postprocess, an arg max) cannot hide a difference. Each model runs as the first program after a reset on both sides; a signed tensor's bytes differ by 0x80, the chip's being unsigned.
+
+| Model | Outputs compared | Bytes | Identical |
+|---|---|---|---|
+| MobileNet v2 224 (iNat plants, iNat birds, ImageNet), EfficientNet-EdgeTPU S and M, MobileNet v1 embedding extractor and L2-norm | 1 each | 7,118 | yes |
+| SSD MobileNet v2 COCO 300, SSD MobileNet v2 faces 320 | box encodings, class scores | 194,319 | yes |
+| MobileDet SSD 320 (int8) | box encodings, class scores | 193,230 | yes |
+| DeepLab v3 MobileNet v2 (PASCAL, 1 of its 2 feature maps), DeepLab Cityscapes | 1 each | 299,475 | yes |
+| EfficientDet-Lite0 320 (int8) | 4 of its 6 | 1,721,250 | yes |
+| The traffic model (an image, two LSTM states) | box encodings, class scores, the two new states | 256,000 | yes |
+| All | | **2,672,392** | **every byte** |
+
+What the first run of the comparison showed:
+
+- The traffic model differed in 24 % of its box encodings, by one step. `Program.run_bytes()` handed one buffer to a program whose three input hints all say offset 0: the chip read the first 20,480 bytes of the picture as each LSTM state. The other inputs of a model are now left at their zero point (`others=` gives them).
+- MobileDet answers one way the first time it runs after a reset and another way from then on — 1,234 of its 8,136 box bytes, by 4 at most; 5,453 of its 185,094 score bytes, by 8 — and a third way after other programs have run: it reads chip memory before writing it. Google's runtime does the same, run for run; here, the same at 250 and 500 MHz.
+
+`bench\postprocess.py` gives host_graph's TFLite_Detection_PostProcess the official kernel's answer (litert runs the operator, reduced to a model of its own) on the same bytes: the traffic model, SSD MobileNet v2 and MobileDet, one picture and 40 random draws each, 8-bit and float inputs alike. Before, the boxes were bounded to the picture before the suppression, and from the 17th detection on a few differed; now every count, class, score and corner is the kernel's — the corners host_graph reports bounded, where the kernel's leave the picture.

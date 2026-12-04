@@ -411,3 +411,24 @@ Débits, sur des générations entières, la lecture du prompt comprise, quatre 
 Un pas à la 150ᵉ position : 13,66 ms pour 16 lignes à trois programmes par couche, 10,75 à un ; 9,25 ms pour 4 lignes, puis 6,72. Sur un prompt seul le transformeur entier est sur la puce : les deux points de contrôle vont à la même vitesse. Avec la liste de jetons, le classifieur ne perd rien de mesurable (1,685 contre 1,689 ; 4 cibles sur 11 690 étaient hors liste).
 
 Lecture : le vocabulaire français fait les mots — 1,25 à 1,39 jeton par mot dans ces histoires, si bien que 245 jetons/s font 184 mots/s. Une couche = un programme, avec ses 4 millions de jetons d'ajustement, donne 38 % de mots en plus sur huit prompts pour 0,013 nat. Le modèle compte 10,7 millions de paramètres (4,7 millions d'entre eux dans la table d'embedding) et écrit ce qu'il est : un conteur de TinyStories en français, qui se répète et dont la logique divague — interrogé sur la photosynthèse, il finit par une morale. Il est sur Hugging Face ([Arnaud7513/TinyStories-FR-11M](https://huggingface.co/Arnaud7513/TinyStories-FR-11M), rapporté par `get_models.py --fr`) avec le socle dont il vient, pour que chacun lance un modèle français à lui.
+
+## 4 décembre 2026 : toutes les sorties de l'opération Edge TPU contre le runtime de Google
+
+`bench\official_reference.py` fait tourner deux fois les 14 modèles de pycoral ayant une opération Edge TPU, sur les mêmes octets d'entrée (son perroquet redimensionné à l'entrée de chaque modèle) : ici, et avec le runtime de Google (libedgetpu 2021 dans son propre Python 3.9, gardé sur le PC). Les sorties comparées sont celles de l'opération — chaque modèle est copié avec elles pour sorties de graphe — pour que ce que l'hôte fait ensuite (un post-traitement, un arg max) ne puisse pas masquer une différence. Chaque modèle tourne en premier programme après un reset des deux côtés ; les octets d'un tenseur signé diffèrent de 0x80, ceux de la puce étant non signés.
+
+| Modèle | Sorties comparées | Octets | Identiques |
+|---|---|---|---|
+| MobileNet v2 224 (iNat plantes, iNat oiseaux, ImageNet), EfficientNet-EdgeTPU S et M, MobileNet v1 extracteur d'empreinte et L2-norm | 1 chacun | 7 118 | oui |
+| SSD MobileNet v2 COCO 300, SSD MobileNet v2 visages 320 | encodages de boîtes, scores de classes | 194 319 | oui |
+| MobileDet SSD 320 (int8) | encodages de boîtes, scores de classes | 193 230 | oui |
+| DeepLab v3 MobileNet v2 (PASCAL, 1 de ses 2 cartes), DeepLab Cityscapes | 1 chacun | 299 475 | oui |
+| EfficientDet-Lite0 320 (int8) | 4 de ses 6 | 1 721 250 | oui |
+| Le modèle de circulation (une image, deux états LSTM) | encodages de boîtes, scores de classes, les deux nouveaux états | 256 000 | oui |
+| Tous | | **2 672 392** | **chaque octet** |
+
+Ce qu'a montré la première passe de la comparaison :
+
+- Le modèle de circulation différait sur 24 % de ses encodages de boîtes, d'un cran. `Program.run_bytes()` ne donnait qu'un tampon à un programme dont les trois indications d'entrée sont toutes à l'offset 0 : la puce lisait les 20 480 premiers octets de l'image comme chaque état LSTM. Les autres entrées d'un modèle restent maintenant à leur point zéro (`others=` les donne).
+- MobileDet répond d'une façon la première fois qu'il tourne après un reset, d'une autre ensuite — 1 234 de ses 8 136 octets de boîtes, de 4 au plus ; 5 453 de ses 185 094 octets de scores, de 8 — et d'une troisième après que d'autres programmes ont tourné : il lit de la mémoire de puce avant de l'écrire. Le runtime de Google fait pareil, exécution pour exécution ; ici, pareil à 250 comme à 500 MHz.
+
+`bench\postprocess.py` donne au TFLite_Detection_PostProcess de host_graph la réponse du noyau officiel (litert exécute l'opérateur, réduit à un modèle à lui tout seul) sur les mêmes octets : modèle de circulation, SSD MobileNet v2 et MobileDet, une image et 40 tirages aléatoires chacun, entrées 8 bits comme flottantes. Avant, les boîtes étaient bornées à l'image avant la suppression, et à partir de la 17ᵉ détection quelques-unes différaient ; maintenant chaque nombre, classe, score et coin est celui du noyau — les coins que host_graph rapporte étant bornés, là où ceux du noyau sortent de l'image.

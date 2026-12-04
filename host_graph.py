@@ -313,12 +313,15 @@ class Host:
     o = self.g.options(r)
     if o.get("use_regular_nms"): raise NotImplementedError(f"{self.path.name}: the regular (per class) NMS")
     n = int(o["num_classes"])
-    boxes, scores, anchors = ins[0].data[0], ins[1].data[0], ins[2].data
+    # the kernel dequantizes 8-bit inputs with their own tensor's scale and zero point first (uint8 box encodings of the traffic model:
+    # zero point 117, scale 0.0323), then works in float
+    boxes, scores, anchors = ins[0].real()[0], ins[1].real()[0], ins[2].real()
     if scores.shape[1] == n + 1: scores = scores[:, 1:]
     cls = np.argmax(scores, axis=1)
     best = scores[np.arange(len(scores)), cls]
-    corners = cr.decode_corners(boxes.astype(np.float64), anchors.astype(np.float64), [o[k] for k in ("y_scale", "x_scale", "h_scale", "w_scale")])
-    found = cr.suppress(corners.astype(np.float32), cls, best.astype(np.float32), o["nms_iou_threshold"], o["nms_score_threshold"], int(o["max_detections"]))
+    # the kernel suppresses the boxes that leave the picture as they are; only what it returns is bounded here
+    corners = cr.decode_corners(boxes, anchors, [o[k] for k in ("y_scale", "x_scale", "h_scale", "w_scale")], clip=False)
+    found = cr.suppress(corners, cls, best, o["nms_iou_threshold"], o["nms_score_threshold"], int(o["max_detections"]), clip=True)
     k = int(o["max_detections"])
     b, c, s = np.zeros((k, 4), np.float32), np.zeros(k, np.float32), np.zeros(k, np.float32)
     for i, d in enumerate(found): b[i], c[i], s[i] = d.box, d.cls, d.score
