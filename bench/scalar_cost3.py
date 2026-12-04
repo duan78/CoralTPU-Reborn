@@ -138,6 +138,9 @@ def model(N:int, S:int, only:str|None=None) -> None:
 def compare(N:int) -> None:
   """the files of TMP: the compiler's sequence -> ours"""
   import numpy as np
+  for n, _ in VARIANTS:
+    for f in (TMP / f"raw_{n}_{N}.npz", TMP / f"story_{n}.json"):
+      if not f.exists(): sys.exit(f"{f} is missing: run  python bench/scalar_cost3.py model {N} 256 \"{n}\"")
   a, b = (np.load(TMP / f"raw_{n}_{N}.npz") for n, _ in VARIANTS)
   dx, dk = int((a['X'] != b['X']).sum()), int((a['KV'] != b['KV']).sum())
   print(f"x_out differing bytes: {dx}, k'|v differing bytes: {dk} on {N} positions")
