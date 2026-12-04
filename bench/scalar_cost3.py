@@ -161,6 +161,9 @@ def child(name:str, what:str, N:int, S:int) -> None:
   else:
     K.story("keep", S, "tinystories15m")
     shutil.copy(K.TMP / "story_keep.json", TMP / f"story_{name}.json")
+    from coral.runtime import flush
+    from coral.tpu import runner
+    print(f"[{name}] the story left a program begun on the stick: {flush(runner().tpu)}", flush=True)     # what stopped the stick on 4 December, if so
 
 
 if __name__ == "__main__":
