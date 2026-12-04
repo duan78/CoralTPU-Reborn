@@ -33,6 +33,71 @@ index 6ab3a2c..8b3bbef 100644
  ALIVE = [PY, "-c", "from coral.device import EdgeTPU; t = EdgeTPU(); print('alive', hex(t.read32('scu_ctrl_0')))"]
  LLM = ["1", "8", "32", "128", "256"]
  STEPS = {
+diff --git a/docs/isa/codegen_attention.md b/docs/isa/codegen_attention.md
+index 0b19060..96089d6 100644
+--- a/docs/isa/codegen_attention.md
++++ b/docs/isa/codegen_attention.md
+@@ -50,7 +50,8 @@ Offline (`python test/test_codegen_attention.py`):
+ | SOFTMAX [1,6,P] with beta = 1/sqrt(48) (`eltops.gen_softmax`, after the fix in section 3.3) | 12/12 |
+ | the scalar memory -> tile 0 path (`smem_to_tiles`) vs the compiler's SOFTMAX -> RELU, 11 P from 2 to 256 (P = 1 is not mapped) | 11/11 |
+ | `gen_attention(P)`, P = 1..256: every instruction decodes and re-encodes; sequence numbers; DMA descriptors = host contract; every narrow address an instruction touches (from its TTUs) inside one buffer of the plan; producer = consumer size of every scalar-memory transfer and of p's broadcast | 256/256 |
+-| its scalar-core softmax run by `scalar_core.run` on random score words (random upper bytes), load latency 0..4 bundles | 6/6 P, bit-exact with `eltops.softmax_ref` |
++| its scalar-core softmax run by `scalar_core.run` on random score words, at the stick's latencies (a load read 2 bundles after, the special unit's result 3 after) and at instantaneous units | 6/6 P, bit-exact with `eltops.softmax_ref` |
++| `softmax_words` (two scores in flight) and `softmax_words_seq` (one at a time, the compiler's waits) run by `scalar_core.run` on the same random score words, 71 sizes, a zero point or not | the same p |
+ | `scores_ref` / `pv_ref` within their rounding bound of float math | 8/8 |
+ 
+ The composed program's gather, position SUM and output are `gen_pv`'s builders (byte-identical to the compiler for every P), at
+@@ -148,7 +149,7 @@ scores MUL           a = q through the in TTU [(1, 48), (0, positions), (48, hea
+ channel SUM          -> one word per score
+ scores -> scalar mem per tile narrowToWide, ringProducer (ordinal k), 2-D scalar-memory outfeed into words [6][P]
+                      (eltops' multi-row softmax input path, one block per tile); RING_OUTFEED reset, PRODUCER_A wait
+-softmax              scalar core (softmax_words): reads score words, writes p as words with 4 copies of the byte
++softmax              scalar core (softmax_words): reads score words, writes p in the low byte of its word
+ p -> tile 0          wideToNarrow, ringConsumer, scalar-memory infeed (the compiler's SOFTMAX -> X return, bit 13)
+ p -> other tiles     fc.broadcast: tile 0's narrowToWide + ringProducer multicast, the receivers' ringConsumer + wideToNarrow
+ p.V MUL              a = p through the in TTU [(0, 48), (4, positions), (4P, heads)] from Pn + 4 (P h0 + p0): the word of p
+@@ -156,17 +157,22 @@ p.V MUL              a = p through the in TTU [(0, 48), (4, positions), (4P, hea
+ gather, SUM, output  as gen_pv (P = 1: the requantize op)
+ ```
+ 
+-- **The softmax on words** (`softmax_words`): eltops' program with word layouts. It keeps eltops' float32 operations in order
+-  (so `softmax_ref` is its bit model) and first uses a loaded register 5 bundles after the load, as the compiler's softmax does.
+-  The device's load latency is unknown. `scalar_core.run(load_latency=L)` now models one; the program is exact for L = 0..4.
+-- **p as 4-copy words:** the MUL step 1 reads operand a one byte per step. With a stride-0 innermost level the byte lane could be
+-  taken from the address or from the step count; with 4 equal bytes both readings give p.
++- **The softmax on words** (`softmax_words`): eltops' float32 operations in order (so `softmax_ref` is its bit model), on two
++  scores at a time: a load beside an arithmetic operation, a store beside the sum it follows. Measured on the stick
++  (4 December 2026, `bench\scalar_cost.py` in CoralTPU-Reborn): a bundle holds one operation of each slot and they all run, an
++  ALU result is right in the next bundle, a loaded register 2 bundles after its load and the special unit's result 3 after its
++  instruction. 15 bundles a score: 3 for the largest (over the raw bytes, exact: i2f keeps their order), 8 for the exponential
++  (stored over its score, summed in order), 4 for the probability (made from the stored exponential). `softmax_words_seq` is
++  the same arithmetic one score at a time with the compiler's 4 NOPs after every load, 51 bundles a score: the reference.
++- **p in the low byte of its word:** the MUL step 1 reads operand a one byte per step through a stride-0 innermost level. With
++  p as 4 equal bytes both ways of choosing the lane gave p; with p alone in the low byte the product is the same on the stick
++  (`bench\scalar_cost3.py whole`: o identical at 16, 64 and 256 positions).
+ - Memory (`attention_alloc`): nothing that is live at the same time shares memory (inputs share staging and input FIFO, the two
+   MULs their FIFO). Narrow per tile, in order: staging, identity row, q, relays, K, V, scores intermediate / products / words,
+   p (6 x P words on every tile), p.V intermediate, gathered products, sums: 124 KB at P = 256. Wide from 8320 down: identity,
+   output FIFO, input FIFOs, MUL FIFO, SUM FIFO, scalar-memory FIFO, p's two FIFOs, relay block (down to 7344 units at P = 256).
+   Scalar memory: scores [6][P] words, then p [6][P] words at the top (12 KB at P = 256).
+-- Size: 1009 words (P = 1), 1971 (P = 7), **1725 words = 27 KB for every P % 4 == 0** (the compiler's scores alone: 9874 words at
++- Size: 980 words (P = 1), 1977 (P = 7), **1722 words = 27 KB for every P % 4 == 0** (the compiler's scores alone: 9874 words at
+   P = 256, because it broadcasts q by copying it into every position).
+ 
+ ## 5. Host contract (`attention_io`, `attention_executable`, `attention_inputs`)
+diff --git a/docs/isa/codegen_attention_block.md b/docs/isa/codegen_attention_block.md
+index 8e5a0ee..f03f1c1 100644
+--- a/docs/isa/codegen_attention_block.md
++++ b/docs/isa/codegen_attention_block.md
+@@ -46,7 +46,7 @@ Offline (`python test/test_codegen_attention_block.py`):
+ | the same MUL, MUL, ADD on four inputs | 3/3 byte-identical |
+ | parameter blob = conv_blob of the six matrices; the caching program's ringConsumers / infeeds at `param_offsets` (offsets 0 and 25 600) | 3/3 |
+ | `gen_attention_block(P)`, P = 1..256: every instruction decodes and re-encodes; sequence numbers; DMA descriptors = host contract; every narrow range inside one buffer of `block_alloc`; FC ops and bias loads inside their matmul's region, every other wide address above the parameters; scalar-memory transfer sizes; the four ring broadcasts (x, q'\|k'\|v, p, o: tiles and sizes); **data flow**: on every tile every byte an instruction reads was written earlier in program order (two allowed exceptions, below); the slot copies are the last writers of exactly row P-1 of K and V | 256/256 |
+-| the block's scalar-core softmax run by `scalar_core.run` on random score words, load latency 0, 2, 4 | 5/5 P, bit-exact with `eltops.softmax_ref` |
++| the block's scalar-core softmax run by `scalar_core.run` on random score words, at the stick's latencies (a load 2 bundles after, the special unit 3) and at instantaneous units | 5/5 P, bit-exact with `eltops.softmax_ref` |
+ | bit models on a calibrated layer (layer 3, greedy 256-token story): uint8 RoPE within 2.5 LSB of the float rotation (positions 0, 1, 17, 255); the block near float math | 8/8 |
+ 
+ The data-flow check allows two kinds of reads of unwritten bytes: the transposing relay of the position SUM reads whole quads of 4
 diff --git a/docs/isa/codegen_eltops.md b/docs/isa/codegen_eltops.md
 index 872681f..77f758b 100644
 --- a/docs/isa/codegen_eltops.md
@@ -421,6 +486,19 @@ index 0000000..0e0480f
 +  single-endpoint rule (no bulk OUT while a bulk IN is pending), and the whole x2 output is read before the second parameter DMA.
 +- **Residence.** All six layers of a plan share the wide memory; a program of another set (another Mp = 1 plan, the matmul runner)
 +  overwrites them. The limit must be the minimum over every program that runs while they are resident.
+diff --git a/docs/isa/codegen_layer.md b/docs/isa/codegen_layer.md
+index f8be8c0..2d06c88 100644
+--- a/docs/isa/codegen_layer.md
++++ b/docs/isa/codegen_layer.md
+@@ -175,7 +175,7 @@ device; the USB firmware kept answering and the chip came back without a replug.
+ **7.4 The softmax's exp2 / reciprocal are not exactly float32.** In generation 6 of 205 calls differed from the bit model. Replaying
+ the first one (P = 5) through prefix programs: layers 0..2 and layer 3's q', k', v exact, layer 3's attention output 1 of 288 bytes
+ off by one, in the head whose softmax value is 36.49991 (9e-5 below a 1/256 rounding tie; the model rounds it to 36, the device to
+-37). The scalar core's EXP2 / RECIP differ from correctly rounded float32 by a few ulp; `softmax_ref` assumes exact. Every other
++37). The scalar core's EXP2 / RECIP differ from correctly rounded float32 by a few ulp (measured on the stick, 4 December 2026: 18 bits kept for exp2, 16 for recip); `softmax_ref` assumes exact. Every other
+ operation matched bit for bit. (`eltops.gen_scalar_probe` at 2048 words returned zeros on the device: the 16-tile path; not pursued.)
+ 
+ **7.5** Grouped instructions (one op for several tiles) and FIFOs of the earlier allocation were not the cause of any fault; my first
 diff --git a/examples/stories_chip.py b/examples/stories_chip.py
 index 28dd262..eade463 100644
 --- a/examples/stories_chip.py
