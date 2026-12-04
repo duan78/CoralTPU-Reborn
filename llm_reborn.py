@@ -607,15 +607,24 @@ def _generator_digest() -> str:
     files += sorted(pathlib.Path(importlib.import_module(pkg).__file__).parent.glob("*.py"))
   return _sources_digest(files)
 
+def _programs_key(Ps:list[int], qm:list, qb:list, local:bool) -> str:
+  """what the kept programs depend on: the quantizations, the number of positions, the kept cache, the generator's sources and
+  the softmax the attention is given (a benchmark may swap coral.codegen.attention.softmax_words for another function of the
+  same file: other programs — on 4 December 2026 two softmaxes were compared through one cache)"""
+  import inspect
+  from coral.codegen import attention as A
+  try: which = f"{A.softmax_words.__name__}\n{inspect.getsource(A.softmax_words)}"
+  except (TypeError, OSError): which = repr(A.softmax_words)
+  return hashlib.sha1(json.dumps([qm, qb, Ps, local, A.FIXED, _generator_digest(), which]).encode()).hexdigest()[:12]
+
 def chip_programs(Ps:list[int], qm:list, qb:list, pl:list, workers:int=8, local:bool=False) -> dict:
   """{P: (caching, bitstreams, io)} for every P in Ps: the whole-model generator's programs, one per number of positions.
-  They are the same at every run of a checkpoint, so they are kept in a file. tinycoral's Chip builds them in a pool of
-  processes, which Windows only allows from a script guarded by __main__: here they are made in this process, once.
-  The signature is the one Chip calls (stories_chip.programs)"""
+  They are the same at every run of a checkpoint, so they are kept in a file (under _programs_key). tinycoral's Chip builds
+  them in a pool of processes, which Windows only allows from a script guarded by __main__: here they are made in this
+  process, once. The signature is the one Chip calls (stories_chip.programs)"""
   import pickle
   from coral.codegen import layer as LY
-  from coral.codegen import attention as A
-  key = hashlib.sha1(json.dumps([qm, qb, Ps, local, A.FIXED, _generator_digest()]).encode()).hexdigest()[:12]      # the kept-cache programs differ; and the generator's
+  key = _programs_key(Ps, qm, qb, local)
   cache = MODELS / f"chip_programs_{key}.pickle"
   if cache.exists():
     with cache.open("rb") as f: return pickle.load(f)

@@ -145,6 +145,12 @@ if __name__ == "__main__":
     g.write_bytes(b"a = 1\n"); avant = lr._sources_digest([g]); g.write_bytes(b"a = 2\n")
     check("the cache of the chip programs follows the generator's sources: a file's digest changes with its bytes, the generator's is stable",
           avant != lr._sources_digest([g]) and len(avant) == 12 and lr._generator_digest() == lr._generator_digest())
+    from coral.codegen import attention as _A
+    cle, reel = lr._programs_key([1, 2], [{}], [{}], False), _A.softmax_words
+    try: _A.softmax_words = _A.softmax_words_seq; cle_seq = lr._programs_key([1, 2], [{}], [{}], False)
+    finally: _A.softmax_words = reel
+    check("... and the softmax the attention is given: another softmax function, another key, the same one again the same key",
+          cle != cle_seq and lr._programs_key([1, 2], [{}], [{}], False) == cle and len(cle) == 12)
     tjs = HERE / "tinycoral" / "models" / "llama2-tokenizer.json"
     if tjs.exists():
       from tokenizers import Tokenizer
