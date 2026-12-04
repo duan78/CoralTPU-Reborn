@@ -8,6 +8,10 @@
 # one prompt, and a batch pays the crossing once for all its rows. One TinyLM per process: the stick is one device, and tinycoral's
 # fused blocks live in a global registry.
 import os, sys, json, re, time, hashlib, heapq, pathlib, struct, threading
+# the classifier is a matrix-vector product of 37 MB (32,000 x 288 float32): OpenBLAS with every core loses more time waking
+# them than they bring (4 December 2026, 32 logical cores: 0.67 ms a call every 3 ms, 0.49 with 8). Set before numpy is
+# loaded: the one who imported numpy first decides, and OPENBLAS_NUM_THREADS in the environment wins
+os.environ.setdefault("OPENBLAS_NUM_THREADS", str(min(8, os.cpu_count() or 8)))
 import numpy as np
 
 from coral import paths, model_files
@@ -669,8 +673,7 @@ def chip_object(lw:dict, qm:list, qb:list, max_context:int, token_ids:np.ndarray
       self._run_exe = run_executable
     def step_compact(self, tok:int, pos:int, logits:bool=True) -> np.ndarray|None:
       t0, P, q = time.perf_counter(), pos + 1, self.quants(pos + 1)
-      x = np.clip(np.rint(self.w["emb"][tok] / q[0]["res"][0]) + q[0]["res"][1], 0, 255).astype(np.uint8)
-      cos, sin = LY.rope_inputs(pos, q[0])
+      x, cos, sin = self.inputs(tok, pos)
       if self.mock:
         rows = lambda C: [C[l, :, :pos].transpose(1, 0, 2).reshape(pos, 288) if pos else None for l in range(self.L)]
         t1 = time.perf_counter()
