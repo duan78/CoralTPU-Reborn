@@ -438,7 +438,7 @@ The attention's softmax runs on the chip's scalar core, one score at a time, in 
 | On the scalar core, at 500 MHz | Measured |
 |---|---|
 | A bundle in a 0x23 loop | 4.0 ns, an ALU operation, a load, a store or the special unit's alike; 2.2 ns for the loop itself |
-| A NOP outside a loop | 45 ns (8,192 in a row: 406 µs more; 16 bytes in 45 ns is 356 MB/s). The whole-model program's 19,622 straight-line words go at about 53 ns each ([llm.md](llm.md)); `bench\scalar_cost.py straight` measures working words alone |
+| A word outside a loop, a NOP or a working one | 42 to 54 ns (`bench\scalar_cost.py straight`: 8,192 NOPs in a row 52.6 ns each, as many additions 53.8, as many products and sums 41.8; the whole-model program's 19,622 go at about 53 ns, [llm.md](llm.md)) |
 | An ALU result | right in the next bundle |
 | A loaded register | right 2 bundles after its load: 1 NOP |
 | The special unit's result | right 3 bundles after its instruction: 2 NOPs |
@@ -466,4 +466,20 @@ What the measurements corrected:
 - The special unit reads `s[unk_3]` and writes `s[vs_reg_w]`: 4,096 values through each layout give the answer of `unk_3`. The compiler writes the same register in both.
 - The 4 NOPs after each load and the NOP after each exponential are more than the core needs: 1 and 2.
 
-Not measured yet: the whole model with this softmax, its outputs and its speed in tokens and words a second.
+On the whole model (TinyStories-15M, the chip path with the conversation's memory kept; `bench\scalar_cost3.py model`), the outputs are the same position by position on 256 positions (x_out and every k'|v: not a byte differs) and a 172-token story is the same text.
+
+| | The compiler's sequence | `softmax_words` |
+|---|---|---|
+| A call, no chunk sent ahead: average over 256 positions | 4.29 ms | 3.67 ms |
+| the same, over the first 8 positions | 2.08 ms | 2.01 ms |
+| the same, over the last 32 positions | 5.58 ms | 4.36 ms |
+| The call as the story path makes it (its first instruction chunk sent ahead): average over a 172-token story | 2.64 ms | 2.35 ms |
+| the same, over the last 32 tokens | 3.09 ms | 2.59 ms |
+| The story | 273 tokens/s | 284 tokens/s |
+| | 198 words/s | 206 words/s |
+
+The story's speeds are the medians of 5 runs each, alternating, a process a run (265 to 286 against 275 to 304 tokens/s). From one session to the next the whole machine drifts by 7 %, so runs of one session only compare. A token of that story, with `softmax_words`: 2.35 ms on the stick and 0.85 to 0.9 ms on the host, 0.06 ms outside the step; the garbage collector takes nothing there (4 collections in a story, the same speed with it frozen or off). The page's model, TinyStories-FR-11M, on a 122-token story from a French prompt: 310 -> 334 tokens/s and 236 -> 249 words/s (medians of 2 runs each). A call gains less than the softmax alone does (1.15 of 1.35 ms on the 256th position without a chunk sent ahead, 0.5 of 0.9 around the 172nd with one): where the rest goes is the next measurement. A call still has 1.7 ms that do not depend on the length, and its scores and p.V grow with the length as the softmax used to (0.14 and 0.13 ms a layer at 256 positions).
+
+The session that was to measure this left the stick without an answer (3:33): a story ends with the next program's first instruction chunk already on the stick, and the benchmark that followed, in the same process, put its own words behind it. `coral.runtime.flush` now finishes a program begun before any other word reaches the stick. The same script, unchanged, then ran from end to end, and after every story of these sessions the stick had a program begun.
+
+A cache met on the way. The page keeps its programs in a file under a key that did not depend on the code: the key now takes the generator's sources and the softmax it is given (two softmaxes compared through one cache ran the same programs).

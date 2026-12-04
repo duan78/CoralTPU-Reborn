@@ -13,7 +13,8 @@
 #                 edgetpu_compiler's own host DMA code pairs an ALU op with a descriptor push).
 #   latencies     an ALU result may be read in the next bundle, a load's 2 bundles after its own, the special unit's 3 after
 #                 (bench/scalar_cost.py on the stick, 4 December 2026). A bundle in a 0x23 loop is 4 ns;
-#                 a NOP outside a loop 45 ns (edgetpu_compiler's softmax sequence is in loops too: 4.1 ns a bundle at 256 positions).
+#                 a word outside a loop, a NOP or a working one, 42 to 54 ns (edgetpu_compiler's softmax sequence is in loops
+#                 too: 4.1 ns a bundle at 256 positions).
 #   0x23 loop     repeat the next `body` words `count` times: count at bits 12-27, body at bit 28 (1 word)
 #   0x22 branch   1 word: relative word offset (15 bits signed) at bit 17, taken when p0 is set (the only form seen; bits 12-16 = 0x11, bit 33)
 # coral.isa.LEN has 8 / 29 words for opcodes 0x03 / 0x22 (statistical guesses); split() here uses the decoded lengths (0x03 = the 17-word op

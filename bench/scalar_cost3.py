@@ -4,6 +4,9 @@
 # P = 256: 323.5 -> 98.5 us (51 -> 15 bundles a score, about 4.2 ns a bundle), at P = 64: 86.2 -> 29.7, at P = 16: 26.5 -> 11.2; the
 # whole attention program with o to the host: 1286 -> 1065 us at P = 256 (its 147 KB of inputs are most of it), 472 -> 440 at 64,
 # 344 -> 299 at 16, o the same. The p.V MUL reads p from the low byte of its word as well as from 4 copies.
+# On the whole model (section model, each in a process of its own): the same outputs on 256 positions and the same 172-token
+# text; a call 4.29 -> 3.67 ms on average, 5.58 -> 4.36 over the last 32 positions; the story 273 -> 284 tokens/s and 198 -> 206
+# words/s (medians of 5 alternating runs); a token of it: the call 2.64 -> 2.35 ms, the host 0.85 ms, the rest 0.06.
 #   python bench\scalar_cost3.py words          the p words of both (the program up to its softmax), at many P: the same ?
 #   python bench\scalar_cost3.py time           one softmax at P = 16, 64, 256: the slope of 40 in a row in the program
 #   python bench\scalar_cost3.py whole          the whole attention program at P = 16, 64, 256: o the same, and the time

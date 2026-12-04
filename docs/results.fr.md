@@ -440,7 +440,7 @@ Le softmax de l'attention tourne sur le cœur scalaire de la puce, un score à l
 | Sur le cœur scalaire, à 500 MHz | Mesuré |
 |---|---|
 | Un paquet dans une boucle 0x23 | 4,0 ns, opération de l'ALU, lecture, écriture ou unité spéciale pareil ; 2,2 ns pour la boucle elle-même |
-| Un NOP hors boucle | 45 ns (8 192 à la suite : 406 µs de plus ; 16 octets en 45 ns font 356 Mo/s). Les 19 622 mots hors boucle du programme du modèle entier y vont à environ 53 ns chacun ([llm.fr.md](llm.fr.md)) ; `bench\scalar_cost.py straight` mesure les mots utiles seuls |
+| Un mot hors boucle, NOP ou utile | de 42 à 54 ns (`bench\scalar_cost.py straight` : 8 192 NOP à la suite à 52,6 ns chacun, autant d'additions à 53,8, autant de produits et de sommes à 41,8 ; les 19 622 mots du programme du modèle entier à environ 53 ns, [llm.fr.md](llm.fr.md)) |
 | Un résultat de l'ALU | bon dès le paquet suivant |
 | Un registre chargé | bon 2 paquets après sa lecture : 1 NOP |
 | Un résultat de l'unité spéciale | bon 3 paquets après son instruction : 2 NOP |
@@ -468,4 +468,20 @@ Ce que les mesures ont corrigé :
 - L'unité spéciale lit `s[unk_3]` et écrit `s[vs_reg_w]` : 4 096 valeurs passées par chaque disposition donnent la réponse de `unk_3`. Le compilateur écrit le même registre dans les deux champs.
 - Les 4 NOP après chaque lecture et le NOP après chaque exponentielle sont plus qu'il n'en faut au cœur : 1 et 2.
 
-Pas encore mesuré : le modèle entier avec ce softmax, ses sorties et sa vitesse en jetons et en mots à la seconde.
+Sur le modèle entier (TinyStories-15M, le chemin de la clé avec la mémoire de la conversation gardée ; `bench\scalar_cost3.py model`), les sorties sont les mêmes position par position sur 256 positions (x_out et chaque k'|v : pas un octet ne diffère) et une histoire de 172 jetons est le même texte.
+
+| | La séquence du compilateur | `softmax_words` |
+|---|---|---|
+| Un appel, sans bloc envoyé en avance : moyenne sur 256 positions | 4,29 ms | 3,67 ms |
+| le même, sur les 8 premières positions | 2,08 ms | 2,01 ms |
+| le même, sur les 32 dernières positions | 5,58 ms | 4,36 ms |
+| L'appel tel que le fait le chemin d'une histoire (son premier bloc d'instructions envoyé en avance) : moyenne sur une histoire de 172 jetons | 2,64 ms | 2,35 ms |
+| le même, sur les 32 derniers jetons | 3,09 ms | 2,59 ms |
+| L'histoire | 273 jetons/s | 284 jetons/s |
+| | 198 mots/s | 206 mots/s |
+
+Les vitesses de l'histoire sont les médianes de 5 passages chacun, en alternance, un processus par passage (de 265 à 286 contre de 275 à 304 jetons/s). D'une séance à l'autre la machine entière dérive de 7 % : seuls les passages d'une même séance se comparent. Un jeton de cette histoire, avec `softmax_words` : 2,35 ms sur la clé et de 0,85 à 0,9 ms sur l'hôte, 0,06 ms hors du pas ; le ramasse-miettes n'y prend rien (4 collections dans une histoire, la même vitesse avec lui gelé ou coupé). Le modèle de la page, TinyStories-FR-11M, sur une histoire de 122 jetons à partir d'une invite en français : 310 -> 334 jetons/s et 236 -> 249 mots/s (médianes de 2 passages chacun). Un appel gagne moins que le softmax seul (1,15 de 1,35 ms à la 256ᵉ position sans bloc envoyé en avance, 0,5 de 0,9 vers la 172ᵉ avec un) : où va le reste est la prochaine mesure. Un appel garde 1,7 ms qui ne dépendent pas de la longueur, et ses scores et p.V grandissent avec la longueur comme le softmax avant (0,14 et 0,13 ms par couche à 256 positions).
+
+La séance qui devait mesurer cela a laissé la clé sans réponse (3 h 33) : une histoire se termine avec le premier bloc d'instructions du programme suivant déjà sur la clé, et le benchmark qui a suivi, dans le même processus, a mis ses propres mots derrière lui. `coral.runtime.flush` termine maintenant un programme commencé avant tout autre mot sur la clé. Le même script, inchangé, a alors tourné d'un bout à l'autre, et après chaque histoire de ces séances la clé avait un programme commencé.
+
+Un cache sur le chemin. La page garde ses programmes dans un fichier sous une clé qui ne dépendait pas du code : la clé prend maintenant les sources du générateur et le softmax qu'on lui donne (deux softmax comparés à travers un seul cache ont tourné les mêmes programmes).
