@@ -207,6 +207,7 @@ Le portage Windows et les correctifs, dans `coral\` :
 - **Un seul processus à la fois.** Un fichier `.coral.lock` dans `coral\` dit à qui elle appartient.
 - **Ne réinitialisez jamais le port USB** pendant que la clé répond : une clé bloquée disparaît alors jusqu'au rebranchement.
 - Après un programme bloqué, le pilote réinitialise la puce et la vérifie avec un programme témoin ; si `.coral.hung` reste, débranchez et rebranchez.
+- **Un programme commencé est terminé.** Le programme suivant du modèle de langage part avant son entrée (son premier bloc d'instructions est envoyé pendant que l'hôte tire) ; la clé lirait tout autre mot comme la fin de ce programme et cesserait de répondre. `coral.runtime.flush` le termine, et `run_executable` comme `prefetch` l'appellent (4 décembre 2026 : une histoire, puis un autre benchmark, dans un seul processus, a laissé une clé à rebrancher).
 - Les poids restent sur la puce entre deux appels. Un modèle tient entièrement si ses poids pèsent moins d'environ 8 Mo ; au-delà, ils sont renvoyés à chaque appel.
 
 ## Suite

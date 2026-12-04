@@ -207,6 +207,7 @@ The Windows port and the fixes, in `coral\`:
 - **One process at a time.** A `.coral.lock` file in `coral\` tells who owns it.
 - **Never reset the USB port** while the stick answers: a hung stick then disappears until it is replugged.
 - After a hung program, the driver resets the chip and checks it with a witness program; if `.coral.hung` stays, unplug and replug.
+- **A program begun is finished.** The language model's next program starts before its input (its first instruction chunk goes ahead while the host samples); the stick would read any other word as the end of that program and stop answering. `coral.runtime.flush` finishes it, and `run_executable` and `prefetch` call it (4 December 2026: a story, then another benchmark, in one process, left a stick to replug).
 - The weights stay on the chip between two calls. A model fits entirely when its weights weigh less than about 8 MB; beyond that they are sent again at every call.
 
 ## Roadmap
