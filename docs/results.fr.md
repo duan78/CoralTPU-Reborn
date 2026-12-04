@@ -432,3 +432,40 @@ Ce qu'a montré la première passe de la comparaison :
 - MobileDet répond d'une façon la première fois qu'il tourne après un reset, d'une autre ensuite — 1 234 de ses 8 136 octets de boîtes, de 4 au plus ; 5 453 de ses 185 094 octets de scores, de 8 — et d'une troisième après que d'autres programmes ont tourné : il lit de la mémoire de puce avant de l'écrire. Le runtime de Google fait pareil, exécution pour exécution ; ici, pareil à 250 comme à 500 MHz.
 
 `bench\postprocess.py` donne au TFLite_Detection_PostProcess de host_graph la réponse du noyau officiel (litert exécute l'opérateur, réduit à un modèle à lui tout seul) sur les mêmes octets : modèle de circulation, SSD MobileNet v2 et MobileDet, une image et 40 tirages aléatoires chacun, entrées 8 bits comme flottantes. Avant, les boîtes étaient bornées à l'image avant la suppression, et à partir de la 17ᵉ détection quelques-unes différaient ; maintenant chaque nombre, classe, score et coin est celui du noyau — les coins que host_graph rapporte étant bornés, là où ceux du noyau sortent de l'image.
+
+## 4 décembre 2026 : ce que coûte le cœur scalaire, et le softmax de l'attention jusqu'à 3,3 fois plus court
+
+Le softmax de l'attention tourne sur le cœur scalaire de la puce, un score à la fois, dans la séquence qu'edgetpu_compiler émet pour lui (`softmax_words_seq`) : 51 paquets d'instruction par score, en trois passes sur chaque rangée. `bench\scalar_cost.py` mesure ce que coûte ce cœur, avec de petits programmes à nous (les 256 octets de l'hôte amenés en mémoire scalaire, puis des boucles scalaires), pour qu'une séquence plus courte s'écrive à partir de faits :
+
+| Sur le cœur scalaire, à 500 MHz | Mesuré |
+|---|---|
+| Un paquet dans une boucle 0x23 | 4,0 ns, opération de l'ALU, lecture, écriture ou unité spéciale pareil ; 2,2 ns pour la boucle elle-même |
+| Un NOP hors boucle | 45 ns (8 192 à la suite : 406 µs de plus ; 16 octets en 45 ns font 356 Mo/s) |
+| Un résultat de l'ALU | bon dès le paquet suivant |
+| Un registre chargé | bon 2 paquets après sa lecture : 1 NOP |
+| Un résultat de l'unité spéciale | bon 3 paquets après son instruction : 2 NOP |
+| Un paquet portant une opération de l'ALU et une lecture, une écriture ou celle de l'unité | les deux s'exécutent, au prix d'une |
+| Une barrière sans rien à vider | reset17 13 ns de plus qu'un NOP, un vidage 6 ns, un scsync 50 ns, une barrière de signal 484 ns |
+| exp2, 4 096 valeurs | 51 identiques au bit près au float32 de numpy, les autres à 57 ulp au plus : une erreur relative de 4,8e-6 au plus (18 bits gardés), 1,35e-6 en moyenne |
+| recip, 4 096 valeurs | 20 identiques, à 186 ulp au plus : 1,6e-5 au plus (16 bits), 5,2e-6 en moyenne |
+| i2f, fmul, fmax | exacts, 4 096 sur 4 096 |
+| f2i | arrondit au plus proche, les milieux au pair |
+
+`softmax_words` (`coral\codegen\attention.py`) garde les opérations float32 du compilateur et leur ordre — `eltops.softmax_ref` reste son modèle bit à bit — et fait le même travail en 15 paquets par score : deux scores à la fois, une lecture montée avec une opération arithmétique, une écriture avec la somme qui la suit. Le plus grand est pris sur les octets bruts (i2f est exact et garde leur ordre) et déquantifié une fois : 3 paquets. Chaque exponentielle est écrite sur son score et sommée dans l'ordre : 8. La probabilité est faite à partir de l'exponentielle écrite, au lieu d'une seconde exponentielle : 4.
+
+| 6 rangées | 16 positions | 64 positions | 256 positions |
+|---|---|---|---|
+| Un softmax, la séquence du compilateur | 26,5 µs | 86,2 µs | 323,5 µs |
+| Un softmax, `softmax_words` | 11,2 µs | 29,7 µs | 98,5 µs |
+| Le programme d'attention entier, o vers l'hôte, la séquence du compilateur | 344 µs | 472 µs | 1286 µs |
+| Le programme d'attention entier, `softmax_words` | 299 µs | 440 µs | 1065 µs |
+
+Les mots de p sont ceux de la séquence du compilateur à tout nombre de positions de 1 à 256 (`bench\scalar_cost3.py words` : 24 tailles, des octets gaussiens et d'autres uniformes), et o est le même. `coral.isa.scalar_core.run`, l'interpréteur, prend les latences mesurées ; les tests y font passer les deux séquences aux latences de la clé et trouvent les mêmes p à 71 tailles.
+
+Ce que les mesures ont corrigé :
+
+- p était en quatre copies de son octet, pour que la multiplication p·V le trouve sur chaque voie de son mot ; avec p dans l'octet de poids faible seul, le produit est le même (o identique à 16, 64 et 256 positions).
+- L'unité spéciale lit `s[unk_3]` et écrit `s[vs_reg_w]` : 4 096 valeurs passées par chaque disposition donnent la réponse de `unk_3`. Le compilateur écrit le même registre dans les deux champs.
+- Les 4 NOP après chaque lecture et le NOP après chaque exponentielle sont plus qu'il n'en faut au cœur : 1 et 2.
+
+Pas encore mesuré : le modèle entier avec ce softmax, ses sorties et sa vitesse en jetons et en mots à la seconde.

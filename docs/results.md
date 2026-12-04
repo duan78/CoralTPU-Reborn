@@ -430,3 +430,40 @@ What the first run of the comparison showed:
 - MobileDet answers one way the first time it runs after a reset and another way from then on — 1,234 of its 8,136 box bytes, by 4 at most; 5,453 of its 185,094 score bytes, by 8 — and a third way after other programs have run: it reads chip memory before writing it. Google's runtime does the same, run for run; here, the same at 250 and 500 MHz.
 
 `bench\postprocess.py` gives host_graph's TFLite_Detection_PostProcess the official kernel's answer (litert runs the operator, reduced to a model of its own) on the same bytes: the traffic model, SSD MobileNet v2 and MobileDet, one picture and 40 random draws each, 8-bit and float inputs alike. Before, the boxes were bounded to the picture before the suppression, and from the 17th detection on a few differed; now every count, class, score and corner is the kernel's — the corners host_graph reports bounded, where the kernel's leave the picture.
+
+## 4 December 2026: what the scalar core costs, and the attention's softmax up to 3.3 times shorter
+
+The attention's softmax runs on the chip's scalar core, one score at a time, in the sequence edgetpu_compiler emits for it (`softmax_words_seq`): 51 bundles a score, in three passes over each row. `bench\scalar_cost.py` measures what that core costs, with small programs of ours (the host's 256 bytes brought to scalar memory, then scalar loops), so that a shorter sequence could be written from facts:
+
+| On the scalar core, at 500 MHz | Measured |
+|---|---|
+| A bundle in a 0x23 loop | 4.0 ns, an ALU operation, a load, a store or the special unit's alike; 2.2 ns for the loop itself |
+| A NOP outside a loop | 45 ns (8,192 in a row: 406 µs more; 16 bytes in 45 ns is 356 MB/s) |
+| An ALU result | right in the next bundle |
+| A loaded register | right 2 bundles after its load: 1 NOP |
+| The special unit's result | right 3 bundles after its instruction: 2 NOPs |
+| A bundle holding an ALU operation and a load, a store or the unit's | both run, at the price of one |
+| A fence with nothing to drain | reset17 13 ns beyond a NOP, a drain 6 ns, a scsync 50 ns, a signal fence 484 ns |
+| exp2, 4,096 values | 51 bit-identical to numpy's float32, the others at most 57 ulp off: a relative error of 4.8e-6 at most (18 bits kept), 1.35e-6 on average |
+| recip, 4,096 values | 20 bit-identical, at most 186 ulp off: 1.6e-5 at most (16 bits), 5.2e-6 on average |
+| i2f, fmul, fmax | exact, 4,096 of 4,096 |
+| f2i | rounds half to even |
+
+`softmax_words` (`coral\codegen\attention.py`) keeps the compiler's float32 operations and their order, so `eltops.softmax_ref` stays its bit model, and does the same work in 15 bundles a score: two scores at a time, a load riding with an arithmetic operation, a store with the sum that follows it. The largest is taken over the raw bytes (i2f is exact and keeps their order) and dequantized once: 3 bundles. Each exponential is stored over its score and summed in order: 8. The probability is made from the stored exponential instead of a second exponential: 4.
+
+| 6 rows | 16 positions | 64 positions | 256 positions |
+|---|---|---|---|
+| One softmax, the compiler's sequence | 26.5 µs | 86.2 µs | 323.5 µs |
+| One softmax, `softmax_words` | 11.2 µs | 29.7 µs | 98.5 µs |
+| The whole attention program, o to the host, the compiler's sequence | 344 µs | 472 µs | 1286 µs |
+| The whole attention program, `softmax_words` | 299 µs | 440 µs | 1065 µs |
+
+The p words are the compiler's sequence's at every count of positions from 1 to 256 (`bench\scalar_cost3.py words`: 24 sizes, Gaussian bytes and uniform ones), and o is the same. `coral.isa.scalar_core.run`, the interpreter, takes the latencies as measured; the tests run both sequences through it at the stick's latencies and find the same p at 71 sizes.
+
+What the measurements corrected:
+
+- p was four copies of its byte, so that the p·V multiplication found it on every lane of its word; with p in the low byte alone the product is the same (o identical at 16, 64 and 256 positions).
+- The special unit reads `s[unk_3]` and writes `s[vs_reg_w]`: 4,096 values through each layout give the answer of `unk_3`. The compiler writes the same register in both.
+- The 4 NOPs after each load and the NOP after each exponential are more than the core needs: 1 and 2.
+
+Not measured yet: the whole model with this softmax, its outputs and its speed in tokens and words a second.
