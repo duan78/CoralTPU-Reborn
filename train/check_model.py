@@ -59,6 +59,49 @@ if __name__ == "__main__":
           f"{memes} of {len(textes)} texts give the same tokens, {sum(len(tok.encode(t)) for t in textes)} tokens")
     check("decoded again, the same texts", recoures == len(textes), f"{recoures} of {len(textes)}")
   else: print("INFO  no llama2-tokenizer.json: the tokenizer not compared (get_models.py brings it)")
+  # coral.runtime: a program whose first chunk went ahead (prefetch) is finished before any other word reaches the stick
+  import struct, types
+  from coral import runtime as RT
+  from coral.device import TAG_INSTRUCTIONS, TAG_PARAMETERS, TAG_INPUT, TAG_INT0, EP_OUT, EP_DATA_IN, EP_EVENT_IN
+  from coral.codegen import attention as A
+  class FakeChip:
+    """what the chip sees: a program begun by its first chunk and not completed (its interrupt not read) hangs on any other chunk"""
+    def __init__(self): self.log, self.begun = [], None
+    def takes(self, op) -> None:
+      ep, data = op
+      if ep != EP_OUT: return
+      if isinstance(data, tuple): kind, n = "input", len(data[1])
+      else:
+        n, tag = struct.unpack_from("<II", data); kind = {TAG_INSTRUCTIONS: "inst", TAG_PARAMETERS: "param"}.get(tag, "other")
+      if kind == "inst":
+        if self.begun is not None: raise RuntimeError(f"the chip would hang: a chunk behind the program of {self.begun} bytes, begun")
+        self.begun = n
+      self.log.append((kind, n))
+  class FakeBatch:
+    def __init__(self, chip, n=0): self.chip = chip
+    def run(self, ops):
+      for op in ops:
+        if op[0] == EP_OUT: self.chip.takes(op)
+      out = []
+      for ep, n in ops:
+        if ep == EP_DATA_IN: out.append(bytes(n))
+        elif ep == EP_EVENT_IN: out.append(bytes(12) + bytes([TAG_INT0 & 0xF]) + bytes(3)); self.chip.begun = None       # completed
+      return out
+  def program(P:int):
+    prog, io = A.gen_attention(P)
+    return A.attention_executable(prog, P, io), A.attention_inputs(np.zeros(288, np.uint8), np.zeros((P, 288), np.uint8), np.zeros((P, 288), np.uint8))
+  ea, da, eb, db = program(1) + program(2)
+  in_a, in_b = [("input", 288)] * 3, [("input", 288), ("input", 576), ("input", 576)]
+  chip, tpu = FakeChip(), type("Tpu", (), {})()         # a plain object: the runtime keeps a weak reference to the stick
+  tpu.usb, tpu.batch = chip, FakeBatch(chip)
+  RT.prefetch(tpu, ea); RT.prefetch(tpu, eb)                  # B asked for while A is begun: A is finished first
+  ok_a = chip.log[1:4] == in_a and chip.log[4][0] == "inst" and RT.pending(tpu, eb) and not RT.pending(tpu, ea)
+  ok_b = len(RT.run_executable(tpu, eb, db, prefetched=True)) == 288 and chip.log[5:8] == in_b and not RT.pending(tpu)  # B, its chunk on the stick
+  RT.prefetch(tpu, ea)
+  ok_c = len(RT.run_executable(tpu, eb, db)) == 288 and chip.log[9:12] == in_a and chip.log[12][0] == "inst" and chip.log[13:16] == in_b \
+         and not RT.pending(tpu) and not RT.flush(tpu)
+  check("a program sent ahead is finished before any other word reaches the stick (coral.runtime.flush): 3 ways, on a chip that hangs otherwise",
+        ok_a and ok_b and ok_c, f"{chip.log}")
   with tempfile.TemporaryDirectory() as d:
     out = pathlib.Path(d) / "export.bin"
     tm.ecrire_bin(out, modele)

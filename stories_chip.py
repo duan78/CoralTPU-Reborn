@@ -123,21 +123,18 @@ class Chip:
   def _run(self, P:int, buf) -> bytes:
     """the program for P positions on its input buffer, then the next position's first chunk sent ahead. A program sent ahead
     that is not this one is finished first, on zeros: a program begun has to be completed (its outputs are dropped; the rows it
-    writes are written again before anyone reads them)"""
-    from coral.runtime import run_executable
-    run = getattr(self, "_run_exe", run_executable)
-    ahead = self._prefetched
-    if ahead is not None and ahead != P: self._flush()
-    out = run(self.tpu, self.exes[P], buf, prefetched=ahead == P)
+    writes are written again before anyone reads them). The runtime holds what is begun on the stick (coral.runtime.pending):
+    another user of the same stick may have finished it since"""
+    from coral.runtime import run_executable, pending
+    if self._prefetched is not None and self._prefetched != P: self._flush()
+    out = run_executable(self.tpu, self.exes[P], buf, prefetched=pending(self.tpu, self.exes[P]))
     if P + 1 in self.exes: self.prefetch(P + 1)
     return out
   def _flush(self):
     """the program sent ahead, if any, is finished on zeros (nothing of it is kept)"""
-    from coral.runtime import run_executable
-    ahead, self._prefetched = self._prefetched, None
-    if ahead is None: return
-    need = sum(h.size for h in self.exes[ahead].hints if h.kind == "dma" and h.direction == "INFEED" and h.desc == "INPUT")
-    getattr(self, "_run_exe", run_executable)(self.tpu, self.exes[ahead], bytes(need), prefetched=True)
+    from coral.runtime import flush
+    self._prefetched = None
+    flush(self.tpu)
   def quants(self, P:int) -> list[dict]: return self.qb if P == 1 else self.qm
   def step(self, tok:int, pos:int) -> np.ndarray:
     t0, P, q = time.perf_counter(), pos + 1, self.quants(pos + 1)

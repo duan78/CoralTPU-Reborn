@@ -1,6 +1,6 @@
 # run DarwiNN executables on the Edge TPU by following the compiler's DMA hints
 from __future__ import annotations
-import os, struct, threading, time
+import os, struct, threading, time, weakref
 from tinygrad.helpers import DEBUG
 from coral.device import EdgeTPU, TAG_INSTRUCTIONS, TAG_INPUT, TAG_PARAMETERS, TAG_INT0, EP_OUT, EP_DATA_IN, EP_EVENT_IN
 from coral.executable import Executable
@@ -72,8 +72,7 @@ def prefetch(tpu:EdgeTPU, exe:Executable) -> int:
   if not plan or not plan[0][0] or plan[0][0][0][0] != "inst":
     raise ValueError(f"{exe.name!r}: its first transfer is not an instruction chunk, nothing to send ahead")
   buf = _prewrapped_bss(exe)[plan[0][0][0][1]]
-  ahead = _AHEAD.get(id(tpu))
-  if ahead is not None: ahead[0].wait()                    # one at a time on a stick
+  if _AHEAD.get(id(tpu)) is not None: flush(tpu)          # a program begun is finished before another's first chunk
   try: batch = type(tpu.batch)(tpu.usb, 1)                # its own request: the main batch stays the caller's
   except TypeError: batch = type(tpu.batch)(tpu.usb)
   box, done = {}, threading.Event()
@@ -81,17 +80,50 @@ def prefetch(tpu:EdgeTPU, exe:Executable) -> int:
     try: batch.run([(EP_OUT, buf)])
     except BaseException as e: box["error"] = e           # told to the call that joins
     done.set()
-  _AHEAD[id(tpu)] = (done, box, batch)
+  _AHEAD[id(tpu)] = (done, box, batch, exe, weakref.ref(tpu))
   threading.Thread(target=go, name="coral-prefetch", daemon=True).start()
   TRAFFIC["to_device"] += len(buf)
   return len(buf)
 
-_AHEAD: dict[int, tuple] = {}     # id(tpu) -> (event set when the chunk is sent, its errors, its request)
+_AHEAD: dict[int, tuple] = {}     # id(tpu) -> (event set when the chunk is sent, its errors, its request, the executable begun, the stick)
+
+def _take(tpu:EdgeTPU):
+  """what was kept of the program sent ahead on this stick, its chunk sent by now (None: nothing was); an entry left by another
+  device object, since freed, at the same id is dropped: a new EdgeTPU() resets the chip"""
+  ahead = _AHEAD.pop(id(tpu), None)
+  if ahead is None or ahead[4]() is not tpu: return None
+  ahead[0].wait()
+  if "error" in ahead[1]: raise ahead[1]["error"]
+  return ahead
+
+def pending(tpu:EdgeTPU, exe:Executable|None=None) -> bool:
+  """is a program begun on this stick, its first chunk sent ahead ? exe given: is it that one ?"""
+  ahead = _AHEAD.get(id(tpu))
+  return ahead is not None and ahead[4]() is tpu and (exe is None or ahead[3] is exe)
+
+def _zeros(exe:Executable) -> bytes: return bytes(sum(h.size for h in exe.hints if h.kind == "dma" and h.direction == "INFEED" and h.desc == "INPUT"))
+
+def flush(tpu:EdgeTPU) -> bool:
+  """the program whose first chunk was sent ahead (prefetch) is finished, on zero inputs, if there is one: a program begun has
+  to be completed before any other word reaches the stick, or the chip reads the next program's words as the end of that one
+  and stops answering (4 December 2026: a story, then another benchmark, in one process; the model finishes its own,
+  stories_chip.Chip._flush). run_executable calls it. -> whether there was one"""
+  ahead = _take(tpu)
+  if ahead is None: return False
+  run_executable(tpu, ahead[3], _zeros(ahead[3]), prefetched=True)
+  return True
 
 def run_executable(tpu:EdgeTPU, exe:Executable, inputs:bytes=b"", parameters:bytes|None=None, bitstreams:list[bytes]|None=None,
                    prefetched:bool=False) -> bytes:
-  """prefetched: the first instruction chunk was already sent (prefetch()) and is not sent again"""
+  """prefetched: the first instruction chunk was already sent (prefetch()) and is not sent again. A program sent ahead that is
+  not this one is finished first (flush)"""
   params = exe.parameters if parameters is None else parameters
+  if prefetched:
+    ahead = _take(tpu)
+    if ahead is not None and ahead[3] is not exe:       # another program was begun: finished first, and this one's chunk sent
+      run_executable(tpu, ahead[3], _zeros(ahead[3]), prefetched=True)
+      prefetched = False
+  elif _AHEAD.get(id(tpu)) is not None: flush(tpu)
   plan = _async_plan(exe) if ASYNC else False
   if plan:
     # the hints in segments: OUTs (instructions, inputs, parameters), then the INs (outputs, events) due before the next OUT.
@@ -109,10 +141,6 @@ def run_executable(tpu:EdgeTPU, exe:Executable, inputs:bytes=b"", parameters:byt
         if kind == "inst":
           if prefetched:
             prefetched = False                                # the chunk sent ahead: not sent again
-            ahead = _AHEAD.pop(id(tpu), None)
-            if ahead is not None:
-              ahead[0].wait()
-              if "error" in ahead[1]: raise ahead[1]["error"]
           else:
             buf = wbss[a] if wbss is not None else struct.pack("<II", len(bitstreams[a]), TAG_INSTRUCTIONS) + bitstreams[a]
             outs.append((EP_OUT, buf))
