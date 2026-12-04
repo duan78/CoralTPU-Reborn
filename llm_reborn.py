@@ -591,6 +591,22 @@ class FusedLayers(FusedNumpy):
     return (hn @ self.out_r.T)[:, None, :]              # compact: the logits of the checkpoint's tokens, in the order of token_ids
 
 
+def _sources_digest(paths) -> str:
+  """the bytes of the files, in order, hashed"""
+  h = hashlib.sha1()
+  for p in paths:
+    p = pathlib.Path(p); h.update(p.name.encode()); h.update(p.read_bytes())
+  return h.hexdigest()[:12]
+
+def _generator_digest() -> str:
+  """the sources of the program generator (coral/codegen, coral/isa): programs kept in a file must not outlive the code that
+  made them. The attention's softmax changed on 4 December 2026 with the same weights: same key, other programs"""
+  import importlib
+  files = []
+  for pkg in ("coral.codegen", "coral.isa"):
+    files += sorted(pathlib.Path(importlib.import_module(pkg).__file__).parent.glob("*.py"))
+  return _sources_digest(files)
+
 def chip_programs(Ps:list[int], qm:list, qb:list, pl:list, workers:int=8, local:bool=False) -> dict:
   """{P: (caching, bitstreams, io)} for every P in Ps: the whole-model generator's programs, one per number of positions.
   They are the same at every run of a checkpoint, so they are kept in a file. tinycoral's Chip builds them in a pool of
@@ -599,7 +615,7 @@ def chip_programs(Ps:list[int], qm:list, qb:list, pl:list, workers:int=8, local:
   import pickle
   from coral.codegen import layer as LY
   from coral.codegen import attention as A
-  key = hashlib.sha1(json.dumps([qm, qb, Ps, local, A.FIXED]).encode()).hexdigest()[:12]      # the kept-cache programs differ
+  key = hashlib.sha1(json.dumps([qm, qb, Ps, local, A.FIXED, _generator_digest()]).encode()).hexdigest()[:12]      # the kept-cache programs differ; and the generator's
   cache = MODELS / f"chip_programs_{key}.pickle"
   if cache.exists():
     with cache.open("rb") as f: return pickle.load(f)
