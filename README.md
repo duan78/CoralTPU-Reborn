@@ -65,8 +65,9 @@ Measured on 28 November 2026, on one stick and one PC (Windows 11, Ryzen AI, USB
 | Booting the stick: firmware sent by the new driver, read back, port restarted | 10,783 bytes in 44 blocks, 0.03 s, identical read-back, application mode in 0.8 s |
 | 16 models compiled with Google's compiler in August, taken as they are, in Python 3.12 | all run; at 500 MHz 1.6 to 2.2 times faster than with Google's stack, 40 times on DeepLab v3 |
 | The 8 of them that are only a chip program | outputs identical to the byte with Google's stack |
+| 14 of pycoral's models that have one Edge TPU operation, every output of the operation against Google's runtime (4 December 2026) | 2,672,392 bytes identical (`bench\official_reference.py`); the comparison found a model with several inputs fed wrongly since 3 December (fixed), and that MobileDet answers one way the first time it runs after a reset and another way from then on — in Google's runtime too |
 | Object detection and image classification in Python 3.12, with Google's compiled models | SSD COCO: 12 to 14 ms per picture at 500 MHz, decoding included; MobileNet v2: 2.4 ms |
-| The SSD's detections against the official operation of the current TFLite runtime | equal scores, boxes within 0.018 of the picture's size |
+| host_graph's detections against the official operation of the current TFLite runtime, on the same bytes | the traffic model, SSD MobileNet v2 and MobileDet: one picture and 40 random draws each, the same count, classes, scores and corners (`bench\postprocess.py`); until 4 December 2026 the boxes were bounded before the suppression, and a few of the last detections differed |
 | Whole matrices written by tinycoral, 25 shapes (up to 1024 × 4096) | bit-identical, 0.3 s |
 | TinyStories-15M with every matrix on the chip | coherent text; 770 to 885 words/s added up over 128 stories in parallel |
 | TinyStories-15M: **the whole transformer on the chip**, one call per token | **300 words/s** (186 over a 200-word story) |
@@ -177,7 +178,7 @@ In French, start from `fr-base-16k` and its vocabulary (`get_models.py --fr`): L
 | `tools\` | two scheduled tasks that boot the stick by themselves, at sign-in and when it is plugged (`install_boot_task.cmd`) |
 | `docs\` | the language model and the detailed results, in English and in French |
 | `coral\` | the `coral` package itself (driver, runtime, instruction set, generator, USB firmware), from tinycoral's commit 6079494 with everything this project added to it since; `coral\LICENSE` is tinycoral's |
-| `bench\` | `anatomy.py` (what a compiled model asks of the stick, without touching it), `catalog.py` (time a folder of models), `streamed.py` (a model bigger than the chip, on the stick), `multi.py` (several input tensors), `narrow_keep.py` (does a tile's memory survive between programs: yes), `kv_keep.py` (the conversation's memory on the chip), `compare.py`, `endurance.py`, `samesign.py`, `ssd_check.py`, `ssd_reference.py`, `native_py39.py` (the old stack), `llm_check.py`, `llm_vs_upstream.py`, `llm_endurance.py`, `server_check.py` |
+| `bench\` | `anatomy.py` (what a compiled model asks of the stick, without touching it), `catalog.py` (time a folder of models), `streamed.py` (a model bigger than the chip, on the stick), `multi.py` (several input tensors), `narrow_keep.py` (does a tile's memory survive between programs: yes), `kv_keep.py` (the conversation's memory on the chip), `compare.py`, `endurance.py`, `samesign.py`, `ssd_check.py`, `ssd_reference.py`, `native_py39.py` (the old stack), `official_reference.py` (every output of the Edge TPU operation against Google's runtime, byte for byte), `postprocess.py` (the detection postprocess against the kernel itself), `llm_check.py`, `llm_vs_upstream.py`, `llm_endurance.py`, `server_check.py` |
 | `results\` | the measurements of 28 November 2026 |
 | `.github\` | what needs no stick, checked at every push; the issue forms (a bug, a run on another machine) |
 

@@ -172,6 +172,44 @@ if __name__ == "__main__":
         ss = L["tile_byte_offset"][L["y_tile"][rr] + L["x_tile"][cc]] + L["y_local_y_offset"][rr] * L["x_local_row_size"][cc] + L["x_local_byte_offset"][cc]
         ref_t[rr, cc] = np.frombuffer(raw_buf, np.uint8)[ss:ss + 4]
     check("coral_reborn.tensor vectorized gather matches tiled layout", np.array_equal(cr.tensor(lay_fake, raw_buf), ref_t))
+    # the detection postprocess, as the tflite kernel (bench/postprocess.py compares with the kernel itself): the overlaps
+    # are measured on the boxes as decoded, the ones leaving the picture unbounded; equal scores keep their order; what is
+    # reported is bounded
+    boxes = np.array([[0.8, 0.8, 1.0, 1.0], [0, 0, 1, 2], [0, 0.5, 1, 2]], np.float32)
+    scores = np.array([0.9, 0.9, 0.8], np.float32)
+    found = cr.suppress(boxes, np.zeros(3, np.int64), scores, 0.5, 0.0, 10, clip=True)
+    bounded_first = [round(d.score, 1) for d in cr.suppress(np.clip(boxes, 0, 1), np.zeros(3, np.int64), scores, 0.5, 0.0, 10)]
+    unbounded = cr.suppress(boxes, np.zeros(3, np.int64), scores, 0.5, 0.0, 10, clip=False)
+    check("coral_reborn.suppress measures the overlaps on unbounded boxes, keeps equal scores in order, bounds what it reports",
+          [round(d.score, 1) for d in found] == [0.9, 0.9] and np.array_equal(found[0].box, np.array([0.8, 0.8, 1, 1], np.float32)) and np.array_equal(found[1].box, np.array([0, 0, 1, 1], np.float32))
+          and bounded_first == [0.9, 0.9, 0.8] and np.array_equal(unbounded[1].box, np.array([0, 0, 1, 2], np.float32)),
+          f"kept {[round(d.score, 1) for d in found]}, bounded first {bounded_first}")
+    rng = np.random.default_rng(3)                                   # the kernel: centres and half sizes in double, corners in float32
+    enc, anchors = rng.uniform(-2, 2, (2000, 4)).astype(np.float32), rng.uniform(0.05, 1.0, (2000, 4)).astype(np.float32)
+    sc = (10.0, 10.0, 5.0, 5.0)
+    corners = cr.decode_corners(enc, anchors, sc, clip=False)
+    y, x = enc[:, 0].astype(np.float64) / sc[0] * anchors[:, 2].astype(np.float64) + anchors[:, 0].astype(np.float64), enc[:, 1].astype(np.float64) / sc[1] * anchors[:, 3].astype(np.float64) + anchors[:, 1].astype(np.float64)
+    hh, hw = 0.5 * np.exp(enc[:, 2].astype(np.float64) / sc[2]) * anchors[:, 2].astype(np.float64), 0.5 * np.exp(enc[:, 3].astype(np.float64) / sc[3]) * anchors[:, 3].astype(np.float64)
+    ref_c = np.stack([y.astype(np.float32) - hh.astype(np.float32), x.astype(np.float32) - hw.astype(np.float32), y.astype(np.float32) + hh.astype(np.float32), x.astype(np.float32) + hw.astype(np.float32)], 1)
+    y32, x32 = enc[:, 0] / np.float32(sc[0]) * anchors[:, 2] + anchors[:, 0], enc[:, 1] / np.float32(sc[1]) * anchors[:, 3] + anchors[:, 1]
+    h32, w32 = np.float32(0.5) * np.exp(enc[:, 2] / np.float32(sc[2])) * anchors[:, 2], np.float32(0.5) * np.exp(enc[:, 3] / np.float32(sc[3])) * anchors[:, 3]
+    c32 = np.stack([y32 - h32, x32 - w32, y32 + h32, x32 + w32], 1)         # float32 all along: what the kernel does not do
+    check("coral_reborn.decode_corners rounds as the tflite kernel does (double, then float32 corners), and bounds them only when asked",
+          np.array_equal(corners, ref_c) and not np.array_equal(corners, c32) and np.array_equal(cr.decode_corners(enc, anchors, sc), np.clip(ref_c, 0, 1)),
+          f"{int((corners != c32).sum())} of {corners.size} corners differ from float32 all along")
+    # a model with several inputs: one buffer per input hint, the ones not given at their zero point (4 December 2026: the
+    # first bytes of the picture used to be read as the traffic model's LSTM states)
+    prog = cr.Program.__new__(cr.Program)
+    prog.input_bytes, prog.input = 12, types.SimpleNamespace(zero_point=128)
+    prog.others = [(types.SimpleNamespace(size=4), types.SimpleNamespace(zero_point=0)), (types.SimpleNamespace(size=4), types.SimpleNamespace(zero_point=3))]
+    full = prog.payload(bytes(range(12)))
+    try:
+      prog.payload(bytes(12), [b"wxyz"]); wrong_count = False
+    except ValueError:
+      wrong_count = True
+    check("coral_reborn.Program.payload gives a model's other inputs their zero point unless they are given",
+          isinstance(full, list) and full == [bytes(range(12)), bytes(4), bytes([3]) * 4] and prog.payload(b"ab", [b"wxyz", None]) == [b"ab" + bytes([128]) * 10, b"wxyz", bytes([3]) * 4]
+          and wrong_count)
   # _batch_stream regressions: exact per-row step budget on heterogeneous prompts, and post-guide top_k truncation
   class _StubFwd:
     numpy = True
