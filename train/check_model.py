@@ -79,6 +79,9 @@ if __name__ == "__main__":
       self.log.append((kind, n))
   class FakeBatch:
     def __init__(self, chip, n=0): self.chip = chip
+    def begin(self, ops): self.run(ops); return ops          # submitted here: the fake chip takes it at once
+    def end(self, ops): return [None] * len(ops)
+    def close(self): pass
     def run(self, ops):
       for op in ops:
         if op[0] == EP_OUT: self.chip.takes(op)
@@ -96,13 +99,27 @@ if __name__ == "__main__":
   la, lb = [inst(ea)] + in_a, [inst(eb)] + in_b
   chip, tpu = FakeChip(), type("Tpu", (), {})()         # a plain object: the runtime keeps a weak reference to the stick
   tpu.usb, tpu.batch = chip, FakeBatch(chip)
-  RT.prefetch(tpu, ea); RT.prefetch(tpu, eb); RT._AHEAD[id(tpu)][0].wait()    # B asked for while A is begun: A is finished first
+  RT.prefetch(tpu, ea); RT.prefetch(tpu, eb)    # B asked for while A is begun: A is finished first
   ok_a = chip.log == la + [inst(eb)] and RT.pending(tpu, eb) and not RT.pending(tpu, ea)
   ok_b = len(RT.run_executable(tpu, eb, db, prefetched=True)) == 288 and chip.log == la + lb and not RT.pending(tpu)  # B, its chunk on the stick
-  RT.prefetch(tpu, ea); RT._AHEAD[id(tpu)][0].wait()
+  RT.prefetch(tpu, ea)
   ok_c = len(RT.run_executable(tpu, eb, db)) == 288 and chip.log == la + lb + la + lb and not RT.pending(tpu) and not RT.flush(tpu)
   check("a program sent ahead is finished before any other word reaches the stick (coral.runtime.flush): 3 ways, on a chip that hangs otherwise",
         ok_a and ok_b and ok_c, f"{chip.log}")
+  # the request submitted by prefetch() is waited for by the call that follows: its failure is said once, to the stick that began it;
+  # an entry left by a stick since freed, at the same id, is dropped (a new EdgeTPU() resets the chip)
+  class FailedBatch(FakeBatch):
+    def end(self, ops): raise RuntimeError("transfer on ep 0x1 failed: said in testing")
+  chip7 = FakeChip(); tpu7 = type("Tpu", (), {})(); tpu7.usb, tpu7.batch = chip7, FailedBatch(chip7)
+  RT.prefetch(tpu7, eb); said = False
+  try: RT.run_executable(tpu7, eb, db, prefetched=True)
+  except RuntimeError as e: said = "said in testing" in str(e)
+  import weakref
+  dead = type("Stick", (), {})(); ref = weakref.ref(dead); del dead
+  tpu8 = type("Tpu", (), {})(); tpu8.usb, tpu8.batch = FakeChip(), FakeBatch
+  RT._AHEAD[id(tpu8)] = (FailedBatch(tpu8.usb, 1), None, None, eb, ref)
+  check("a request sent ahead that failed is said once, to the call that waited for it (coral.runtime._take); the entry of a stick since freed is dropped",
+        said and id(tpu7) not in RT._AHEAD and not RT.flush(tpu8) and not RT._AHEAD, f"{said} {RT._AHEAD}")
   # inputs go in ONE packet only when their hints follow each other and their offsets are contiguous (coral.runtime._async_plan; the
   # chip's input path is a byte ring, a packet costs 40 to 50 us): a hole in the host buffer, an instruction or an output between two,
   # or two input tensors (their hints all say offset 0: a list on the host) keep them apart
@@ -122,16 +139,17 @@ if __name__ == "__main__":
         pa == [[("in", 0, 1440)]] and ha == [struct.pack("<II", 1440, TAG_INPUT).hex()]
         and pb == [[("in", 0, 864), ("in", 1000, 288)]] and pc == [[("in", 0, 288), ("inst", 1, 0), ("in", 288, 288)]]
         and pd == [[("in", 0, 288), ("in", 0, 576)]] and pe == [[("in", 0, 288)], [("in", 288, 288)]], f"{pa} {ha} {pb} {pc} {pd} {pe}")
-  # the chunks sent ahead are written by one thread a stick, started at the first (a thread started at every send: 0.2 to 0.5 ms of the host's time)
+  # the chunks sent ahead are submitted by the caller and go on by themselves: no thread is started, however many (one woken to write
+  # it began 0.19 ms after the call, 5 December 2026 on the stick)
   import threading
   chip6, tpu6 = FakeChip(), type("Tpu", (), {})()
   tpu6.usb, tpu6.batch = chip6, FakeBatch(chip6)
-  n0 = len([t for t in threading.enumerate() if t.name == "coral-prefetch"])
+  t0 = {t.ident for t in threading.enumerate()}
   for _ in range(6):
-    RT.prefetch(tpu6, eb); RT._AHEAD[id(tpu6)][0].wait(); RT.flush(tpu6)
-  n1 = len([t for t in threading.enumerate() if t.name == "coral-prefetch"])
-  check("one thread a stick writes the chunks sent ahead, however many (coral.runtime._worker)", n1 - n0 == 1 and not RT.pending(tpu6)
-        and chip6.log == ([inst(eb)] + in_b) * 6 and sum(1 for e in RT._AHEAD.values() if e[2] is not None) == 0, f"{n1 - n0} thread(s) more, {chip6.log[:2]}")
+    RT.prefetch(tpu6, eb); RT.flush(tpu6)
+  born = [t.name for t in threading.enumerate() if t.ident not in t0]
+  check("the chunks sent ahead are submitted by the caller, no thread is started however many (coral.runtime.prefetch)",
+        not born and not RT.pending(tpu6) and chip6.log == ([inst(eb)] + in_b) * 6 and not RT._AHEAD, f"{born} {chip6.log[:2]}")
   # the host's tables (stories_chip.Chip.inputs): the formulas' bytes, at every position, for either quantization
   try:
     import stories_chip

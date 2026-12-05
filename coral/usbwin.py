@@ -248,8 +248,24 @@ class USBDevice:
     except Exception: pass
 
 # *** async transfers: submit first bulk IN per endpoint before any OUT, and let WinUSB complete them concurrently ***
+class _Pending:
+  """a batch begun with AsyncBatch.begin(): its requests are submitted and go on by themselves; end() waits for them.
+  The INs of one pipe drink from a single stream of bytes: the device may cut an output with a short packet and go on behind the
+  INs already queued (3 December 2026: EfficientDet-Lite0 on a usb 3 bus, 16288 of 20704 bytes; cancelling the others then wedged
+  the stick until a replug). libedgetpu queues one bulk-in at a time and buffers what comes; here every piece is kept in completion
+  order, and the stream is cut again by the sizes asked when a short one shifted"""
+  __slots__ = ("ops", "timeout", "got", "out", "expected", "inflight", "keep", "recv", "want", "seq", "pipes", "deadline")
+  def __init__(self, ops:list[tuple[int, bytes|int]], timeout:int):
+    n = len(ops)
+    self.ops, self.timeout = ops, timeout
+    self.got, self.out, self.expected, self.inflight, self.keep = [0] * n, [None] * n, [0] * n, [], []
+    self.recv, self.want, self.seq, self.pipes = {}, {}, {}, {}
+    self.deadline = 0.0
+
 class AsyncBatch:
-  """reusable set of requests; run([(ep, data_or_len), ...]) -> list of received bytes (None for OUTs)"""
+  """reusable set of requests; run([(ep, data_or_len), ...]) -> list of received bytes (None for OUTs). begin() submits a batch and
+  returns at once: its requests go on by themselves, with no thread, until end() waits for them (the chunk a language model sends
+  ahead of its input: the thread once woken to write it lost 0.19 ms a token on the stick, 5 December 2026)"""
   def __init__(self, dev:USBDevice, n:int=8):
     self.dev, self.xfers, self.bufs = dev, [_Xfer() for _ in range(n)], [None] * n
     self._handles = (wt.HANDLE * 63)()
@@ -261,91 +277,96 @@ class AsyncBatch:
     try: self.close()
     except Exception: pass
   def run(self, ops:list[tuple[int, bytes|int]], timeout:int=6000) -> list[bytes|None]:
+    return self.end(self.begin(ops, timeout))
+  def begin(self, ops:list[tuple[int, bytes|int]], timeout:int=6000) -> _Pending:
+    """submits a batch (its INs first, then its OUTs) and returns at once: the requests go on by themselves until end()"""
     assert len(ops) <= len(self.xfers), f"{len(ops)} transfers for {len(self.xfers)} requests"
-    n = len(ops)
-    ins = [i for i, (ep, _) in enumerate(ops) if ep & 0x80]
-    outs = [i for i, (ep, _) in enumerate(ops) if not (ep & 0x80)]
-    got, out, expected, inflight, keep = [0] * n, [None] * n, [0] * n, [], []
-    # the INs of one pipe drink from a single stream of bytes: the device may cut an output with a short packet and go on
-    # behind the INs already queued (3 December 2026: EfficientDet-Lite0 on a usb 3 bus, 16288 of 20704 bytes; cancelling
-    # the others then wedged the stick until a replug). libedgetpu queues one bulk-in at a time and buffers what comes;
-    # here every piece is kept in completion order, and the stream is cut again by the sizes asked when a short one shifted
-    recv, want, seq, pipes = {}, {}, {}, {}
+    p = _Pending(ops, timeout)
     for i, (ep, d) in enumerate(ops):
-      if ep & 0x80: want[ep] = want.get(ep, 0) + d; pipes.setdefault(ep, []).append(i)
-    batch_deadline = time.perf_counter() + timeout / 1000
-    def submit(i:int):
-      ep, d = ops[i]
-      x = self.xfers[i]
-      if isinstance(d, int):
-        size = d
-        if self.bufs[i] is None or len(self.bufs[i]) < size: self.bufs[i] = (ctypes.c_ubyte * max(size, 1024))()
-        buf = self.bufs[i]
-        ptr, length = ctypes.byref(buf, got[i]), size - got[i]
-        expected[i] = size
-      elif isinstance(d, bytes):
-        size = len(d)
-        expected[i] = size
-        if size:
-          keep.append(d)
-          ptr, length = ctypes.cast(ctypes.c_char_p(d), ctypes.c_void_p), size
-        else:
-          if self.bufs[i] is None: self.bufs[i] = (ctypes.c_ubyte * 1024)()
-          ptr, length = self.bufs[i], 0
-      elif isinstance(d, tuple):
-        hdr, payload = d
-        hlen, plen = len(hdr), len(payload)
-        size = hlen + plen
-        expected[i] = size
-        if self.bufs[i] is None or len(self.bufs[i]) < size: self.bufs[i] = (ctypes.c_ubyte * max(size, 1024))()
-        mv = memoryview(self.bufs[i]).cast("B")
-        mv[:hlen] = hdr
-        if plen: mv[hlen:size] = payload
-        ptr, length = self.bufs[i], size
-      else:
-        size = len(d)
-        expected[i] = size
-        if self.bufs[i] is None or len(self.bufs[i]) < size: self.bufs[i] = (ctypes.c_ubyte * max(size, 1024))()
-        if size:
-          if isinstance(d, ctypes.Array): ctypes.memmove(self.bufs[i], d, size)
-          else: memoryview(self.bufs[i]).cast("B")[:size] = d
-        ptr, length = self.bufs[i], size
-      x.start(lambda ov: (_Read if ep & 0x80 else _Write)(self.dev.winusb, ep, ptr, length, ctypes.byref(x.moved), ov), timeout, batch_deadline)
-      inflight.append(i)
+      if ep & 0x80: p.want[ep] = p.want.get(ep, 0) + d; p.pipes.setdefault(ep, []).append(i)
+    p.deadline = time.perf_counter() + timeout / 1000
     try:
-      for i in ins: submit(i)
-      for i in outs: submit(i)
-      while inflight:
-        for i in list(inflight):
+      for i in (i for i, (ep, _) in enumerate(ops) if ep & 0x80): self._submit(p, i)
+      for i in (i for i, (ep, _) in enumerate(ops) if not ep & 0x80): self._submit(p, i)
+    except BaseException:
+      # a transfer failed or was interrupted: cancel everything still pending before anybody touches the device or frees a buffer
+      for i in p.inflight: self.dev._cancel(self.xfers[i], ops[i][0])
+      raise
+    return p
+  def _submit(self, p:_Pending, i:int):
+    ep, d = p.ops[i]
+    x = self.xfers[i]
+    if isinstance(d, int):
+      size = d
+      if self.bufs[i] is None or len(self.bufs[i]) < size: self.bufs[i] = (ctypes.c_ubyte * max(size, 1024))()
+      buf = self.bufs[i]
+      ptr, length = ctypes.byref(buf, p.got[i]), size - p.got[i]
+      p.expected[i] = size
+    elif isinstance(d, bytes):
+      size = len(d)
+      p.expected[i] = size
+      if size:
+        p.keep.append(d)
+        ptr, length = ctypes.cast(ctypes.c_char_p(d), ctypes.c_void_p), size
+      else:
+        if self.bufs[i] is None: self.bufs[i] = (ctypes.c_ubyte * 1024)()
+        ptr, length = self.bufs[i], 0
+    elif isinstance(d, tuple):
+      hdr, payload = d
+      hlen, plen = len(hdr), len(payload)
+      size = hlen + plen
+      p.expected[i] = size
+      if self.bufs[i] is None or len(self.bufs[i]) < size: self.bufs[i] = (ctypes.c_ubyte * max(size, 1024))()
+      mv = memoryview(self.bufs[i]).cast("B")
+      mv[:hlen] = hdr
+      if plen: mv[hlen:size] = payload
+      ptr, length = self.bufs[i], size
+    else:
+      size = len(d)
+      p.expected[i] = size
+      if self.bufs[i] is None or len(self.bufs[i]) < size: self.bufs[i] = (ctypes.c_ubyte * max(size, 1024))()
+      if size:
+        if isinstance(d, ctypes.Array): ctypes.memmove(self.bufs[i], d, size)
+        else: memoryview(self.bufs[i]).cast("B")[:size] = d
+      ptr, length = self.bufs[i], size
+    x.start(lambda ov: (_Read if ep & 0x80 else _Write)(self.dev.winusb, ep, ptr, length, ctypes.byref(x.moved), ov), p.timeout, p.deadline)
+    p.inflight.append(i)
+  def end(self, p:_Pending) -> list[bytes|None]:
+    """waits for a batch begun with begin(): what run() returns; the one who began it calls this once"""
+    ops = p.ops
+    try:
+      while p.inflight:
+        for i in list(p.inflight):
           x, (ep, d) = self.xfers[i], ops[i]
           if not x.done(): continue
-          inflight.remove(i)
+          p.inflight.remove(i)
           try: moved = x.result(self.dev.file)
           except OSError as e: raise RuntimeError(f"transfer on ep {ep:#x} failed: {message(e.winerror)}") from None
           if not ep & 0x80:
-            if moved != expected[i]: raise RuntimeError(f"transfer on ep {ep:#x} short write {moved}/{expected[i]}")
+            if moved != p.expected[i]: raise RuntimeError(f"transfer on ep {ep:#x} short write {moved}/{p.expected[i]}")
             continue
-          recv[ep] = recv.get(ep, 0) + moved
-          if moved: seq.setdefault(ep, []).append(ctypes.string_at(ctypes.addressof(self.bufs[i]) + got[i], moved))
-          got[i] += moved
-          if got[i] < d:
-            if moved == 0: raise RuntimeError(f"transfer on ep {ep:#x} received zero-length packet ({got[i]}/{d})")
-            if recv[ep] >= want[ep]: raise RuntimeError(f"transfer on ep {ep:#x}: {recv[ep]} bytes came, {want[ep]} expected")
-            if time.perf_counter() >= batch_deadline: raise RuntimeError(f"transfer on ep {ep:#x} failed: timed out")
-            submit(i)    # a short packet ended one device dma: the rest is still coming, behind what is queued on this pipe
-        if inflight: self._wait(inflight, ops)
+          p.recv[ep] = p.recv.get(ep, 0) + moved
+          if moved: p.seq.setdefault(ep, []).append(ctypes.string_at(ctypes.addressof(self.bufs[i]) + p.got[i], moved))
+          p.got[i] += moved
+          if p.got[i] < d:
+            if moved == 0: raise RuntimeError(f"transfer on ep {ep:#x} received zero-length packet ({p.got[i]}/{d})")
+            if p.recv[ep] >= p.want[ep]: raise RuntimeError(f"transfer on ep {ep:#x}: {p.recv[ep]} bytes came, {p.want[ep]} expected")
+            if time.perf_counter() >= p.deadline: raise RuntimeError(f"transfer on ep {ep:#x} failed: timed out")
+            self._submit(p, i)    # a short packet ended one device dma: the rest is still coming, behind what is queued on this pipe
+        if p.inflight: self._wait(p.inflight, ops)
     except BaseException:
       # a transfer failed or was interrupted: cancel everything still pending before anybody touches the device or frees a buffer
-      for i in inflight: self.dev._cancel(self.xfers[i], ops[i][0])
+      for i in p.inflight: self.dev._cancel(self.xfers[i], ops[i][0])
       raise
-    for ep, idx in pipes.items():
-      pieces = seq.get(ep, [])
-      if len(pieces) == len(idx) and all(got[i] == ops[i][1] for i in idx):
-        for i, piece in zip(idx, pieces): out[i] = piece       # nothing shifted: one piece per IN, in order
+    for ep, idx in p.pipes.items():
+      pieces = p.seq.get(ep, [])
+      if len(pieces) == len(idx) and all(p.got[i] == ops[i][1] for i in idx):
+        for i, piece in zip(idx, pieces): p.out[i] = piece       # nothing shifted: one piece per IN, in order
       else:
         stream, pos = b"".join(pieces), 0
-        for i in idx: out[i], pos = stream[pos:pos + ops[i][1]], pos + ops[i][1]
-    return out
+        for i in idx: p.out[i], pos = stream[pos:pos + ops[i][1]], pos + ops[i][1]
+    p.keep.clear()
+    return p.out
   def _wait(self, inflight:list[int], ops:list[tuple[int, bytes|int]]):
     """wait for any of the in-flight requests; the first one past its deadline raises. Up to SPIN_US, by polling: a fused block
     of the language model answers in 175 us, and a thread that sleeps meanwhile loses time to its wake-ups and to the core it

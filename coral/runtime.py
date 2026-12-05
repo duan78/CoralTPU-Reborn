@@ -1,6 +1,6 @@
 # run DarwiNN executables on the Edge TPU by following the compiler's DMA hints
 from __future__ import annotations
-import os, queue, struct, threading, time, weakref
+import os, struct, time, weakref
 from coral.debug import DEBUG
 from coral.device import EdgeTPU, TAG_INSTRUCTIONS, TAG_INPUT, TAG_PARAMETERS, TAG_INT0, EP_OUT, EP_DATA_IN, EP_EVENT_IN
 from coral.executable import Executable
@@ -72,55 +72,37 @@ def _async_plan(exe:Executable):
   exe._rt_plan = (exe.hints, res)
   return res
 
-_WORKERS: dict[int, tuple] = {}    # id(usb) -> (the usb device, its queue): one thread a stick, writing what was sent ahead
-
-def _worker(tpu:EdgeTPU):
-  """the stick's thread that writes the chunks sent ahead, started at the first one and waiting for the others since: a thread
-  started at every send cost 0.2 to 0.5 ms of the host's time between two calls (4 December 2026, a story's 1.5 ms)"""
-  usb, cls = tpu.usb, type(tpu.batch)
-  w = _WORKERS.get(id(usb))
-  if w is not None and w[0] is usb: return w[1]
-  q: queue.Queue = queue.Queue()
-  def work():
-    batch = None
-    while True:
-      buf, box, done = q.get()
-      try:
-        if batch is None:                                 # its own request: the main batch stays the caller's
-          try: batch = cls(usb, 1)
-          except TypeError: batch = cls(usb)
-        batch.run([(EP_OUT, buf)])
-      except BaseException as e: box["error"] = e           # told to the call that joins
-      done.set()
-  threading.Thread(target=work, name="coral-prefetch", daemon=True).start()
-  _WORKERS[id(usb)] = (usb, q)
-  return q
-
 def prefetch(tpu:EdgeTPU, exe:Executable) -> int:
   """sends a program's first instruction chunk ahead of its input: the chunk does not depend on the input, and the stick is idle
-  while the host works the previous outputs out (a language model's classifier and sampling). The call that follows MUST be
+  while the host works the previous outputs out (a language model's classifier and sampling). The request is submitted here and
+  goes on by itself, with no thread (5 December 2026, on the stick: a thread woken to write it began 0.19 ms after the call, and
+  the next call waited for its end 0.2 ms a token). The call that follows MUST be
   run_executable(tpu, exe, ..., prefetched=True): a program begun has to be finished. -> the bytes sent"""
   plan = _async_plan(exe)
   if not plan or not plan[0][0] or plan[0][0][0][0] != "inst":
     raise ValueError(f"{exe.name!r}: its first transfer is not an instruction chunk, nothing to send ahead")
   buf = _prewrapped_bss(exe)[plan[0][0][0][1]]
   if _AHEAD.get(id(tpu)) is not None: flush(tpu)          # a program begun is finished before another's first chunk
-  box, done = {}, threading.Event()
-  _AHEAD[id(tpu)] = (done, box, None, exe, weakref.ref(tpu))
-  _worker(tpu).put((buf, box, done))
+  cls = type(tpu.batch)
+  try: batch = cls(tpu.usb, 1)                            # its own request: the main batch stays the caller's
+  except TypeError: batch = cls(tpu.usb)
+  _AHEAD[id(tpu)] = (batch, batch.begin([(EP_OUT, buf)]), None, exe, weakref.ref(tpu))
   TRAFFIC["to_device"] += len(buf)
   return len(buf)
 
-_AHEAD: dict[int, tuple] = {}     # id(tpu) -> (event set when the chunk is sent, its errors, nothing, the executable begun, the stick)
+_AHEAD: dict[int, tuple] = {}     # id(tpu) -> (the batch of the request, what end() waits for, nothing, the executable begun, the stick)
 
 def _take(tpu:EdgeTPU):
-  """what was kept of the program sent ahead on this stick, its chunk sent by now (None: nothing was); an entry left by another
+  """what was kept of the program sent ahead on this stick, its chunk written by now (None: nothing was); an entry left by another
   device object, since freed, at the same id is dropped: a new EdgeTPU() resets the chip"""
   ahead = _AHEAD.pop(id(tpu), None)
-  if ahead is None or ahead[4]() is not tpu: return None
-  ahead[0].wait()
-  if "error" in ahead[1]: raise ahead[1]["error"]
-  return ahead
+  if ahead is None: return None
+  batch, pending = ahead[0], ahead[1]
+  try: batch.end(pending)                                # the request submitted by prefetch(): waited for here, once
+  except RuntimeError:
+    if ahead[4]() is tpu: raise                          # this stick's own write failed: said to the caller
+  finally: batch.close()
+  return ahead if ahead[4]() is tpu else None
 
 def pending(tpu:EdgeTPU, exe:Executable|None=None) -> bool:
   """is a program begun on this stick, its first chunk sent ahead ? exe given: is it that one ?"""
