@@ -69,7 +69,7 @@ Measured on 28 November 2026, on one stick and one PC (Windows 11, Ryzen AI, USB
 | Object detection and image classification in Python 3.12, with Google's compiled models | SSD COCO: 12 to 14 ms per picture at 500 MHz, decoding included; MobileNet v2: 2.4 ms |
 | host_graph's detections against the official operation of the current TFLite runtime, on the same bytes | the traffic model, SSD MobileNet v2 and MobileDet: one picture and 40 random draws each, the same count, classes, scores and corners (`bench\postprocess.py`); until 4 December 2026 the boxes were bounded before the suppression, and a few of the last detections differed |
 | Whole matrices written by tinycoral, 25 shapes (up to 1024 × 4096) | bit-identical, 0.3 s |
-| TinyStories-15M with every matrix on the chip | coherent text; 770 to 885 words/s added up over 128 stories in parallel |
+| TinyStories-15M with every matrix on the chip | coherent text; 1,427 to 1,479 words/s (1,910 to 1,980 tokens/s) added up over 128 stories in parallel |
 | TinyStories-15M: **the whole transformer on the chip**, one call per token | **300 words/s** (186 over a 200-word story) |
 | A usable language model: library, terminal chat, OpenAI-compatible API server | verified with OpenAI's official client; 260K to 42M parameters; 150 s in a row without slowing down |
 | In continuous use | 20 s at 250 MHz and 30 s at 500 MHz without drift, identical outputs from the first call to the last |
@@ -82,7 +82,7 @@ Measured on 28 November 2026, on one stick and one PC (Windows 11, Ryzen AI, USB
 | Waiting for the stick by polling (30 November) | on Windows the thread that talks to the stick no longer sleeps between the calls of a batch step (`CORAL_SPIN`, 200 us): **16 % more tokens over 4 rows with a decoding guide** on the private model (363 → 420 tokens/s), 14 % over 16 rows without a guide, 3 % on the whole-model path; the texts are the same; `CORAL_SPIN=0` sleeps as before |
 | One program per layer (30 November) | a whole layer (matmuls, additions, norms, activation, the next layer's q, k, v) as ONE Edge TPU program, built by tinycoral's own generator (`coral/codegen/fused_layer.py`): **byte-identical to Google's compiler, checked on the stick with all six layers resident**; in the batch path a step goes from 18 calls to 6: **+26 % over 16 rows, +34 % over 4** on the private model of the evening; a checkpoint fine-tuned under its quantizations (`train\qat.py --paths layers`) keeps what the page writes (900 texts of 150 subjects: retention and language as with three programs) and carries a `<stem>.layers` file that makes every server take this path; for any other checkpoint `--layers` stays an option, off by default (docs\results.md) |
 | A checkpoint fine-tuned under the stick's 8 bits (`train\qat.py`) | on the stick the gap to the float model goes from +0.061 to +0.033 nats for one prompt, +0.068 to +0.035 in batches; the float model gives 0.010 |
-| **A French model, ready to run (3 December 2026)** | **TinyStories-FR-11M**: the six layers of TinyStories-15M around a French vocabulary of 16,384 pieces — 1.44 tokens a word, against 1.85 in Llama-2's — trained from random weights on 800 million tokens of FineWeb-2, then on 50 million of French TinyStories: 25 minutes of one rented A100, from the shard to the two checkpoints, open data only. On the stick, **306 words/s alone (402 tokens/s), the whole transformer on the chip**, 493 over 8 stories in parallel (638 tokens/s), no decoding guide. It comes with the base it was fine-tuned from, to start a French model of your own (docs\results.md) |
+| **A French model, ready to run (3 December 2026)** | **TinyStories-FR-11M**: the six layers of TinyStories-15M around a French vocabulary of 16,384 pieces — 1.44 tokens a word, against 1.85 in Llama-2's — trained from random weights on 800 million tokens of FineWeb-2, then on 50 million of French TinyStories: 25 minutes of one rented A100, from the shard to the two checkpoints, open data only. On the stick, **306 words/s alone (402 tokens/s), the whole transformer on the chip**, 1,015 over 8 stories in parallel (1,311 tokens/s), no decoding guide. It comes with the base it was fine-tuned from, to start a French model of your own (docs\results.md) |
 
 | What is still blocked, or not verified | Why |
 |---|---|
@@ -104,12 +104,14 @@ Measured on 28 November 2026, on one stick and one PC (Windows 11, Ryzen AI, USB
 | SSD COCO, end to end | 12 to 16 ms |
 | DeepLab v3, on the chip | 20 ms (796 ms with Google's stack) |
 | TinyStories-15M, one prompt, whole model on the chip | 387 tokens/s (281 words/s) |
-| TinyStories-15M, 128 prompts in parallel | 770 to 885 tokens/s |
-| TinyStories-42M (25 MB of layers, streamed over USB at every step) | 8.5 tokens/s alone, 135 for 32 in parallel |
+| TinyStories-15M, 128 prompts in parallel | 1,910 to 1,980 tokens/s (1,427 to 1,479 words/s) |
+| TinyStories-42M (25 MB of layers, streamed over USB at every step) | 10 tokens/s (8 words/s) alone, 114 to 125 tokens/s (85 to 93 words/s) for 32 in parallel |
 | TinyStories-FR-11M, one prompt, whole model on the chip | 402 tokens/s (306 words/s) |
-| TinyStories-FR-11M, 8 prompts in parallel | 638 tokens/s (493 words/s) |
+| TinyStories-FR-11M, 8 prompts in parallel | 1,311 tokens/s (1,015 words/s) with one program a layer and the list of its tokens; 785 tokens/s (607 words/s) with three programs a layer |
 
 Since 5 December 2026 the host takes 0.74 ms between two calls instead of 1.08 (one thread a stick for the chunks sent ahead, tables for the call's inputs, 8 threads for the classifier): the same stories, the old and the new code alternating in one session, went from 350 to 387 tokens/s and from 253 to 281 words/s for the 15M, from 371 to 402 tokens/s and from 282 to 306 words/s for the French model ([docs\results.md](docs/results.md)). From one session to the next the same code measures differently (284 tokens/s for the 15M on 4 December): runs of one session compare.
+
+The rows in parallel are whole runs of the 5 December 2026 too (200 tokens at most, the reading of the prompt included). The 15M's 128 prompts went from 770 to 885 words/s on 28 November to 1,427 to 1,479; until the 5th those two figures of the 28th stood under "tokens/s" in this table, and they were words/s. The 42M's 32 prompts are slower than on the 28th (85 to 93 words/s against 135): its steps are tinygrad's, and why was not sought. OpenBLAS at 8 or at 32 threads changes nothing in parallel (2 % at most on 128 prompts).
 
 On a single sequence the stick does not beat a recent processor in float when every matrix has its own program: that is tinycoral's author's finding too. Its interest is in parallel processing, and on a small host.
 

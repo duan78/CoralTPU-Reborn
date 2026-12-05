@@ -25,6 +25,8 @@ Mesuré le 28 novembre 2026 sur cette clé et ce PC, à 500 MHz. Mots par second
 - **Contre le processeur** : le 15M en flottant sur un cœur de ce PC fait 62 mots/s seul et 620 pour 256 textes. La clé ne le bat qu'à partir de 8 textes en parallèle, sauf avec le transformeur entier sur la puce (300 mots/s seul, soit 5 fois le processeur).
 - **La chaleur ne ralentit rien** : 150 s d'histoires en continu à 500 MHz, de 192 à 196 mots/s par tranche de 20 s, du premier au dernier mot.
 
+Depuis cette table, le 5 décembre 2026 sur la même clé et le même PC, dans les deux unités : le 15M avec le transformeur entier sur la puce, un prompt seul, 387 jetons/s et 281 mots/s sur une histoire de 172 jetons (4,5 fois le processeur seul) ; ses 128 prompts en parallèle de 1 910 à 1 980 jetons/s et de 1 427 à 1 479 mots/s (le processeur : 620 mots/s pour 256 textes) ; le 42M 10 jetons/s et 8 mots/s seul, de 114 à 125 et de 85 à 93 pour 32 prompts. Le modèle français, TinyStories-FR-11M : 402 jetons/s et 306 mots/s sur la puce ; 8 prompts en parallèle 1 311 et 1 015 avec un programme par couche et la liste de ses jetons ([docs\results.fr.md](results.fr.md)). Les 300 mots/s seuls de la table ci-dessus, c'était sur une histoire de 80 mots, dont les positions sont petites.
+
 ## Mise en route
 
 ```
