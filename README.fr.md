@@ -8,7 +8,7 @@
 [![bâti sur tinycoral et tinygrad](https://img.shields.io/badge/b%C3%A2ti%20sur-tinycoral%20%2B%20tinygrad-8A2BE2)](#crédits-et-licences)
 [![Licence : MIT](https://img.shields.io/badge/Licence-MIT-yellow.svg)](LICENSE)
 
-**Donner une seconde vie à une clé Google Coral USB Accelerator.** Faire tourner un modèle de langage de 15 millions de paramètres à 407 jetons/s (295 mots/s), le servir par une API au format OpenAI, entraîner votre propre mini modèle sur un processeur, et relancer les modèles compilés il y a des années — depuis Python 3.12 sous Windows, sur une chaîne entièrement ouverte, sans libusb ni pilote de 2021.
+**Donner une seconde vie à une clé Google Coral USB Accelerator.** Faire tourner un modèle de langage de 15 millions de paramètres à 433 jetons/s (314 mots/s), le servir par une API au format OpenAI, entraîner votre propre mini modèle sur un processeur, et relancer les modèles compilés il y a des années — depuis Python 3.12 sous Windows, sur une chaîne entièrement ouverte, sans libusb ni pilote de 2021.
 
 ![Le chat sur la clé, et le serveur au format OpenAI interrogé par le client officiel openai](docs/images/demo.png)
 
@@ -103,13 +103,13 @@ Mesuré le 28 novembre 2026, sur une clé et un PC (Windows 11, Ryzen AI, USB 3)
 | MobileNet v1 224, compilé par Google | 2,14 ms à 500 MHz (3,66 ms avec la pile de Google à 250 MHz) |
 | SSD COCO, de bout en bout | 12 à 16 ms |
 | DeepLab v3, sur la puce | 20 ms (796 ms avec la pile de Google) |
-| TinyStories-15M, un prompt seul, le modèle entier sur la puce | 407 jetons/s (295 mots/s) |
+| TinyStories-15M, un prompt seul, le modèle entier sur la puce | 433 jetons/s (314 mots/s) |
 | TinyStories-15M, 128 prompts en parallèle | de 1 910 à 1 980 jetons/s (de 1 427 à 1 479 mots/s) |
 | TinyStories-42M (25 Mo de couches, une matrice par programme, ses poids gardés sur la puce) | 10 jetons/s (8 mots/s) seul, de 114 à 125 jetons/s (de 85 à 93 mots/s) pour 32 en parallèle |
-| TinyStories-FR-11M, un prompt seul, le modèle entier sur la puce | 437 jetons/s (332 mots/s) |
+| TinyStories-FR-11M, un prompt seul, le modèle entier sur la puce | 454 jetons/s (345 mots/s) |
 | TinyStories-FR-11M, 8 prompts en parallèle | 1 311 jetons/s (1 015 mots/s) avec un programme par couche et la liste de ses jetons ; 785 jetons/s (607 mots/s) avec trois programmes par couche |
 
-Depuis le 5 décembre 2026, l'hôte prend 0,74 ms entre deux appels au lieu de 1,08 (un fil par clé pour les blocs envoyés en avance, des tables pour les entrées de l'appel, 8 fils pour le classifieur) : les mêmes histoires, l'ancien et le nouveau code en alternance dans une même séance, passent de 350 à 387 jetons/s et de 253 à 281 mots/s pour le 15M, de 371 à 402 jetons/s et de 282 à 306 mots/s pour le modèle français ([docs\results.fr.md](docs/results.fr.md)). Depuis le soir, le programme répond par un seul transfert de sortie au lieu de sept : les mêmes histoires de nouveau en alternance, de 380 à 407 jetons/s et de 275 à 295 mots/s pour le 15M (quatre passages chacun en deux séances), de 397 à 437 jetons/s et de 301 à 332 mots/s pour le modèle français (trois passages chacun). D'une séance à l'autre le même code ne mesure pas pareil (284 jetons/s pour le 15M le 4 décembre) : seuls les passages d'une même séance se comparent.
+Depuis le 5 décembre 2026, l'hôte prend 0,74 ms entre deux appels au lieu de 1,08 (un fil par clé pour les blocs envoyés en avance, des tables pour les entrées de l'appel, 8 fils pour le classifieur) : les mêmes histoires, l'ancien et le nouveau code en alternance dans une même séance, passent de 350 à 387 jetons/s et de 253 à 281 mots/s pour le 15M, de 371 à 402 jetons/s et de 282 à 306 mots/s pour le modèle français ([docs\results.fr.md](docs/results.fr.md)). Depuis le soir, le programme répond par un seul transfert de sortie au lieu de sept : les mêmes histoires de nouveau en alternance, de 380 à 407 jetons/s et de 275 à 295 mots/s pour le 15M (quatre passages chacun en deux séances), de 397 à 437 jetons/s et de 301 à 332 mots/s pour le modèle français (trois passages chacun). Et les entrées de l'appel partent en un seul paquet au lieu de trois : de 408 à 433 jetons/s et de 295 à 314 mots/s pour le 15M (deux passages chacun), de 444 à 454 jetons/s et de 338 à 345 mots/s pour le modèle français (trois passages chacun). D'une séance à l'autre le même code ne mesure pas pareil (284 jetons/s pour le 15M le 4 décembre) : seuls les passages d'une même séance se comparent.
 
 Les lignes en parallèle sont des passages entiers du 5 décembre 2026 eux aussi (200 jetons au plus, la lecture de l'invite comprise). Le benchmark du 28 novembre (`bench\llm_check.py`), rejoué tel quel le 5, donne 443 jetons/s contre 303 pour un prompt seul du 15M sur 80 jetons, 2 351 contre 831 jetons/s pour ses 128 prompts (54 contre 154 ms un pas), 10,2 contre 8,5 pour un prompt seul du 42M et 152 contre 135 pour ses 32. OpenBLAS à 8 ou à 32 fils ne change rien en parallèle (2 % au plus sur 128 prompts).
 

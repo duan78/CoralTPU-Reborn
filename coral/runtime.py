@@ -40,7 +40,11 @@ def _input_data(inputs, k:int, offset:int, size:int) -> bytes:
   return data
 
 def _async_plan(exe:Executable):
-  """precomputed async segment plan for `exe`, or False when the hints require the synchronous path"""
+  """precomputed async segment plan for `exe`, or False when the hints require the synchronous path.
+  Inputs whose hints follow each other and whose offsets are contiguous (one host buffer) go in ONE packet: the chip's input path is a
+  byte ring (libedgetpu's usb_driver.cc counts credits in bytes for each of the three streams), and a packet costs 40 to 50 us
+  whatever its size (5 December 2026, on the stick: the model's three inputs accepted 0.22 -> 0.15 ms into the call, the same
+  bytes out over 96 positions)"""
   plan = getattr(exe, "_rt_plan", None)
   if plan is not None and plan[0] is exe.hints: return plan[1]
   if not all(h.kind in ("instruction", "dma", "interrupt") and (h.kind != "dma" or h.direction != "INFEED" or h.desc in ("INPUT", "PARAMETER"))
@@ -52,7 +56,11 @@ def _async_plan(exe:Executable):
     if h.kind == "instruction" or (h.kind == "dma" and h.direction == "INFEED"):
       if segs[-1][1]: segs.append(([], [], []))
       if h.kind == "instruction": segs[-1][0].append(("inst", h.chunk, 0, None))
-      elif h.desc == "INPUT": segs[-1][0].append(("in", h.offset, h.size, struct.pack("<II", h.size, TAG_INPUT)))
+      elif h.desc == "INPUT":
+        outs = segs[-1][0]; p = outs[-1] if outs else None
+        if p is not None and p[0] == "in" and p[1] + p[2] == h.offset:     # the input sent just before ends where this one begins
+          outs[-1] = ("in", p[1], p[2] + h.size, struct.pack("<II", p[2] + h.size, TAG_INPUT))
+        else: segs[-1][0].append(("in", h.offset, h.size, struct.pack("<II", h.size, TAG_INPUT)))
       else: segs[-1][0].append(("param", h.offset, h.size, None))
     elif h.kind == "dma":
       segs[-1][1].append((EP_DATA_IN, h.size))

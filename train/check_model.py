@@ -91,17 +91,37 @@ if __name__ == "__main__":
     prog, io = A.gen_attention(P)
     return A.attention_executable(prog, P, io), A.attention_inputs(np.zeros(288, np.uint8), np.zeros((P, 288), np.uint8), np.zeros((P, 288), np.uint8))
   ea, da, eb, db = program(1) + program(2)
-  in_a, in_b = [("input", 288)] * 3, [("input", 288), ("input", 576), ("input", 576)]
+  in_a, in_b = [("input", 864)], [("input", 1440)]       # q | K | V: hints that follow each other at contiguous offsets, ONE packet
+  inst = lambda e: ("inst", len(e.bitstreams[0].data))
+  la, lb = [inst(ea)] + in_a, [inst(eb)] + in_b
   chip, tpu = FakeChip(), type("Tpu", (), {})()         # a plain object: the runtime keeps a weak reference to the stick
   tpu.usb, tpu.batch = chip, FakeBatch(chip)
   RT.prefetch(tpu, ea); RT.prefetch(tpu, eb); RT._AHEAD[id(tpu)][0].wait()    # B asked for while A is begun: A is finished first
-  ok_a = chip.log[1:4] == in_a and chip.log[4][0] == "inst" and RT.pending(tpu, eb) and not RT.pending(tpu, ea)
-  ok_b = len(RT.run_executable(tpu, eb, db, prefetched=True)) == 288 and chip.log[5:8] == in_b and not RT.pending(tpu)  # B, its chunk on the stick
+  ok_a = chip.log == la + [inst(eb)] and RT.pending(tpu, eb) and not RT.pending(tpu, ea)
+  ok_b = len(RT.run_executable(tpu, eb, db, prefetched=True)) == 288 and chip.log == la + lb and not RT.pending(tpu)  # B, its chunk on the stick
   RT.prefetch(tpu, ea); RT._AHEAD[id(tpu)][0].wait()
-  ok_c = len(RT.run_executable(tpu, eb, db)) == 288 and chip.log[9:12] == in_a and chip.log[12][0] == "inst" and chip.log[13:16] == in_b \
-         and not RT.pending(tpu) and not RT.flush(tpu)
+  ok_c = len(RT.run_executable(tpu, eb, db)) == 288 and chip.log == la + lb + la + lb and not RT.pending(tpu) and not RT.flush(tpu)
   check("a program sent ahead is finished before any other word reaches the stick (coral.runtime.flush): 3 ways, on a chip that hangs otherwise",
         ok_a and ok_b and ok_c, f"{chip.log}")
+  # inputs go in ONE packet only when their hints follow each other and their offsets are contiguous (coral.runtime._async_plan; the
+  # chip's input path is a byte ring, a packet costs 40 to 50 us): a hole in the host buffer, an instruction or an output between two,
+  # or two input tensors (their hints all say offset 0: a list on the host) keep them apart
+  import copy
+  from coral.executable import Hint
+  I = lambda off, n: Hint("dma", "INFEED", "INPUT", "x", off, n)
+  def plan(*hs):
+    e = copy.copy(ea); e.hints = list(hs)
+    p = RT._async_plan(e)
+    return [[(k, a, sz) for k, a, sz, _ in seg[0]] for seg in p], [hdr.hex() for seg in p for k, a, sz, hdr in seg[0] if k == "in"]
+  pa, ha = plan(I(0, 288), I(288, 288), I(576, 288), I(864, 576))
+  pb, _ = plan(I(0, 288), I(288, 576), I(1000, 288))
+  pc, _ = plan(I(0, 288), Hint("instruction", "INFEED", chunk=1), I(288, 288))
+  pd, _ = plan(I(0, 288), I(0, 576))
+  pe, _ = plan(I(0, 288), Hint("dma", "OUTFEED", "OUTPUT", "y", 0, 288), I(288, 288))
+  check("inputs in one packet when their hints follow each other at contiguous offsets, apart otherwise (coral.runtime._async_plan)",
+        pa == [[("in", 0, 1440)]] and ha == [struct.pack("<II", 1440, TAG_INPUT).hex()]
+        and pb == [[("in", 0, 864), ("in", 1000, 288)]] and pc == [[("in", 0, 288), ("inst", 1, 0), ("in", 288, 288)]]
+        and pd == [[("in", 0, 288), ("in", 0, 576)]] and pe == [[("in", 0, 288)], [("in", 288, 288)]], f"{pa} {ha} {pb} {pc} {pd} {pe}")
   # the chunks sent ahead are written by one thread a stick, started at the first (a thread started at every send: 0.2 to 0.5 ms of the host's time)
   import threading
   chip6, tpu6 = FakeChip(), type("Tpu", (), {})()
@@ -111,7 +131,7 @@ if __name__ == "__main__":
     RT.prefetch(tpu6, eb); RT._AHEAD[id(tpu6)][0].wait(); RT.flush(tpu6)
   n1 = len([t for t in threading.enumerate() if t.name == "coral-prefetch"])
   check("one thread a stick writes the chunks sent ahead, however many (coral.runtime._worker)", n1 - n0 == 1 and not RT.pending(tpu6)
-        and chip6.log == ([("inst", 20320)] + in_b) * 6 and sum(1 for e in RT._AHEAD.values() if e[2] is not None) == 0, f"{n1 - n0} thread(s) more, {chip6.log[:2]}")
+        and chip6.log == ([inst(eb)] + in_b) * 6 and sum(1 for e in RT._AHEAD.values() if e[2] is not None) == 0, f"{n1 - n0} thread(s) more, {chip6.log[:2]}")
   # the host's tables (stories_chip.Chip.inputs): the formulas' bytes, at every position, for either quantization
   try:
     import stories_chip
