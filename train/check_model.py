@@ -425,14 +425,19 @@ if __name__ == "__main__":
   # looked for its files in folders that exist only in a checkout of the repository)
   import contextlib, hashlib, io
   from coral import paths, model_files as MF
-  r = subprocess.run([sys.executable, "-c", "import sys; sys.modules['tinygrad'] = None; import coral.device, coral.runtime, coral.usbwin, coral.usbdev, "
-                      "coral_reborn, llm_reborn, stories_chip, get_models; print('alone')"], capture_output=True, text=True, encoding="utf-8", errors="replace", cwd=str(HERE))
-  check("the driver, the runtime and the modules import without tinygrad (what `pip install .` alone installs)", r.returncode == 0 and "alone" in r.stdout,
-        (r.stderr.strip().splitlines() or [""])[-1][:160])
+  code = ("import sys; sys.modules['tinygrad'] = None; " if os.name == "nt" else "import sys; ") + \
+         "import coral.device, coral.runtime, coral.usbdev, coral_reborn, llm_reborn, stories_chip, get_models; print('alone')"
+  r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, encoding="utf-8", errors="replace", cwd=str(HERE))
+  check("the driver, the runtime and the modules import without tinygrad (what `pip install .` alone installs; elsewhere the libusb bindings still come through tinygrad)",
+        r.returncode == 0 and "alone" in r.stdout, (r.stderr.strip().splitlines() or [""])[-1][:160])
   basenames = {k.lower(): v for k, v in MF.FILES.items()}
   lu = [(n, HERE / "tinycoral" / "models" / n) for n in ("stories15M.bin", "tokenizer.bin")]
   mauvais = [n for n, p in lu if not (basenames[n.lower()][1] == p.stat().st_size and basenames[n.lower()][2] == hashlib.sha256(p.read_bytes()).hexdigest())]
   check("the manifest knows the checkpoint and the vocabulary these checks read: size and SHA-256", not mauvais, f"{mauvais} differ")
+  from coral.dfu import FW_PATH
+  fw = FW_PATH.read_bytes() if FW_PATH.is_file() else b""
+  check("the USB firmware travels with the package (a clone or a wheel boots the stick after a replug): 10,783 bytes, libedgetpu's SHA-256",
+        len(fw) == 10783 and hashlib.sha256(fw).hexdigest() == "3b07311b174b81fd14fd2c887f40d646c0ebf2f140cc5ee5cf8befa0f3e3dc7f", f"{FW_PATH}: {len(fw)} bytes")
   env_models = os.environ.get("CORALTPU_MODELS")
   root, pkg, state, user_dir = paths.ROOT, paths.PACKAGE, paths._state, paths.user_dir
   try:
@@ -442,11 +447,11 @@ if __name__ == "__main__":
       os.environ["CORALTPU_MODELS"] = str(tmp / "elsewhere")
       a = paths.models_dir(); os.environ.pop("CORALTPU_MODELS")
       paths.ROOT = tmp / "checkout"
-      b = paths.models_dir()                                   # no models folder next to the package: the user's
-      (tmp / "checkout" / "tinycoral" / "models").mkdir(parents=True)
-      c = paths.models_dir()
-      check("where the models are looked for: CORALTPU_MODELS, else a checkout's tinycoral\\models, else a folder of the user's (made when needed)",
-            a == tmp / "elsewhere" and b == tmp / "user" / "models" and not b.exists() and c == tmp / "checkout" / "tinycoral" / "models", f"{a} ; {b} ; {c}")
+      b = paths.models_dir()                                   # no repository next to the package: the user's
+      (tmp / "checkout").mkdir(); (tmp / "checkout" / "pyproject.toml").touch(); (tmp / "checkout" / "coral_reborn.py").touch()
+      c = paths.models_dir()                                   # a checkout: its own folder, made or not yet
+      check("where the models are looked for: CORALTPU_MODELS, else a checkout's tinycoral\\models (its folder there or not yet), else a folder of the user's (made when needed)",
+            a == tmp / "elsewhere" and b == tmp / "user" / "models" and not b.exists() and c == tmp / "checkout" / "tinycoral" / "models" and not c.exists(), f"{a} ; {b} ; {c}")
       paths._state = None; paths.PACKAGE = tmp / "state"
       check("the lock and the hung marker: the package's folder when it can be written", paths.state_dir() == tmp / "state" and paths.state_dir().is_dir(), str(paths.state_dir()))
       (tmp / "state" / "blocker").write_text("a file where the package's folder should be"); paths._state = None; paths.PACKAGE = tmp / "state" / "blocker" / "coral"
@@ -471,9 +476,39 @@ if __name__ == "__main__":
         check("a file that differs from what the manifest knows is fetched again", again and MF._sha256(empty / "tok512.bin") == MF.FILES["tok512.bin"][2])
       r = subprocess.run([sys.executable, str(HERE / "get_models.py"), "tinystories260k"], capture_output=True, text=True, encoding="utf-8", errors="replace", cwd=str(HERE))
       check("get_models.py is the same from a console (what is there is left alone)", r.returncode == 0 and "done" in r.stdout and len(list(empty.iterdir())) == 2, (r.stdout.strip().splitlines() or [""])[-1][:120])
+      # Google's vision files, the examples' defaults: without the clone (ROOT points elsewhere here), fetched the first time they
+      # are asked for, into test_data under the models folder
+      kept = empty / "test_data" / "imagenet_labels.txt"
+      out4 = io.StringIO()
+      with contextlib.redirect_stdout(out4):
+        try: got = MF.vision_path("imagenet_labels.txt")
+        except FileNotFoundError: got = None
+      whole = got == kept and MF._sha256(kept) == MF.VISION["imagenet_labels.txt"][1]
+      if not whole and "failed:" in out4.getvalue() and not os.environ.get("CI"):
+        print(f"INFO  a vision file could not be fetched here (no network?): {out4.getvalue().strip().splitlines()[-1][:150]}")
+      else:
+        check("a vision file the package knows is fetched the first time it is asked for, without a clone (test_data under the models folder)",
+              whole, f"{got} ; {out4.getvalue().strip()[:200]}")
+      kept.write_bytes(b"corrupt")
+      out5 = io.StringIO()
+      with contextlib.redirect_stdout(out5):
+        try: again = MF.vision_path("imagenet_labels.txt") == kept and MF._sha256(kept) == MF.VISION["imagenet_labels.txt"][1]
+        except FileNotFoundError: again = False
+      if "failed:" not in out5.getvalue() or os.environ.get("CI"): check("... a vision file that differs is refused and fetched again", again)
   finally:
     paths.ROOT, paths.PACKAGE, paths._state, paths.user_dir = root, pkg, state, user_dir
     os.environ.pop("CORALTPU_MODELS", None)
     if env_models is not None: os.environ["CORALTPU_MODELS"] = env_models
+  # ... and in a checkout they are those of tinycoral's clone: nothing is fetched. Known by the bytes GitHub serves: a clone made
+  # on Windows has the labels with CRLF line endings
+  td = HERE / "tinycoral" / "ref" / "edgetpu" / "test_data"
+  for name, (size, sha) in MF.VISION.items():
+    if not (td / name).is_file(): continue                 # no clone here (the CI has none): the wheel's job fetches the classifier
+    data = (td / name).read_bytes()
+    if name.endswith(".txt"): data = data.replace(b"\r\n", b"\n")
+    check(f"the manifest knows {name} (the clone's file): size and SHA-256", len(data) == size and hashlib.sha256(data).hexdigest() == sha, f"{len(data)} bytes")
+  if (td / "mobilenet_v2_1.0_224_quant_edgetpu.tflite").is_file():
+    check("in a checkout, the examples' vision models are those of the clone: nothing is fetched",
+          MF.vision_path("mobilenet_v2_1.0_224_quant_edgetpu.tflite") == td / "mobilenet_v2_1.0_224_quant_edgetpu.tflite", str(MF.vision_path("mobilenet_v2_1.0_224_quant_edgetpu.tflite")))
   print("ALL PASS" if ok else "FAILURES", flush=True)
   sys.exit(0 if ok else 1)

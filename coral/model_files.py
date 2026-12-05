@@ -2,6 +2,7 @@
 # French models from Hugging Face. Known by size and SHA-256: a file that differs is refused and fetched again.
 #   coral.model_files.ensure_model("tinystories15m")     the model's files are in the models folder when this answers True
 #   python get_models.py tinystories15m --fr --all      the same from a console
+#   coral.model_files.vision_path("mobilenet_v2_1.0_224_quant_edgetpu.tflite")    Google's vision models, the examples' defaults
 # Where the models folder is: coral.paths.models_dir().
 from __future__ import annotations
 import hashlib, pathlib, urllib.request
@@ -55,6 +56,16 @@ WANT.update({"tinystories-fr-11m": ("tinystories-fr-11m.bin", "tinystories-fr-11
                                            "tinystories-fr-11m-layers.ranges.json", "tinystories-fr-11m-layers.tokens.txt",
                                            "tinystories-fr-11m-layers.tokenizer.bin"),
              "fr-base-16k": ("fr-base-16k.bin", "fr-base-16k.calib.txt", "fr-base-16k.tokenizer.bin", "tokenizer-fr-16k.json")})
+# Google's compiled vision models, the examples' defaults (examples\classify.py, examples\detect.py), with the classifier's labels:
+# in a checkout they are in tinycoral's clone of its test data; installed by pip, they are fetched the first time they are asked
+# for, into test_data under the models folder (vision_path). The labels are known by the bytes GitHub serves: a clone made on
+# Windows has them with CRLF line endings
+VISION_URL = "https://raw.githubusercontent.com/google-coral/edgetpu/master/test_data/"
+VISION = {"mobilenet_v2_1.0_224_quant_edgetpu.tflite": (4067888, "a20b5112542b2e14e46a30c365ba03f25deb1c81b9ea42ec7b7dc2a59620f267"),
+          "imagenet_labels.txt": (27691, "50f42753c6c6a76d4257b5f72cb506e6b8f7266cf8819edf7d3812cf549c4d41"),
+          "ssd_mobilenet_v2_coco_quant_postprocess_edgetpu.tflite": (6927320, "232775917b5e0162b25c07bb1502ec3bbdeb5d0f1a835aba3097d5a2f4fc11e1"),
+          "ssd_mobilenet_v2_face_quant_postprocess_edgetpu.tflite": (6677928, "cce17f7c3c5bb8cbb885db916edbeb273240a7e58348aa0f9c07dbebdbd31fd9")}
+FILES.update({name: (VISION_URL + name, size, sha) for name, (size, sha) in VISION.items()})
 MARQUE_LAYERS = "tinystories-fr-11m-layers.layers"   # the empty file that makes every TinyLM take the batch path with one program a layer
 _BY_LOWER = {k.lower(): k for k in FILES}
 
@@ -77,7 +88,7 @@ def fetch(name:str, folder:pathlib.Path|None=None) -> bool:
   if dst.is_file() and dst.stat().st_size == size and _sha256(dst) == want_sha: return True
   folder.mkdir(parents=True, exist_ok=True)
   tmp = dst.with_suffix(dst.suffix + ".part")
-  print(f"fetching {name} ({size / 1e6:.1f} MB) from {url.split('/')[2]} ...", flush=True)
+  print(f"fetching {name} ({size / 1e6:.1f} MB) from {url.split('/')[2]} ..." if size >= 1e6 else f"fetching {name} ({size / 1e3:.0f} KB) from {url.split('/')[2]} ...", flush=True)
   h, written = hashlib.sha256(), 0
   try:
     with urllib.request.urlopen(url, timeout=60) as r, tmp.open("wb") as f:
@@ -118,6 +129,16 @@ def ensure_model(model:str) -> bool:
   missing = [f for f in files if not (folder / f).is_file()]
   if missing: print(f"{model}: {len(missing)} of its {len(files)} files to fetch into {folder}", flush=True)
   return all([fetch(f, folder) for f in missing])
+
+def vision_path(name:str) -> pathlib.Path:
+  """one of Google's compiled vision models or its labels (VISION): where it is, fetched if it was not there — in tinycoral's
+  clone of the test data when there is one, else in test_data under the models folder. Another name: its path in the clone.
+  FileNotFoundError when it is neither there nor could be fetched"""
+  local = paths.ROOT / "tinycoral" / "ref" / "edgetpu" / "test_data" / name
+  if local.is_file(): return local
+  if name not in VISION or not fetch(name, paths.models_dir() / "test_data"):
+    raise FileNotFoundError(f"{name} is not in {local.parent} and it could not be fetched")
+  return paths.models_dir() / "test_data" / name
 
 def mark_layers(folder:pathlib.Path|None=None) -> bool:
   """the empty file that makes every TinyLM take the batch path with one program a layer, once the checkpoint it goes with is

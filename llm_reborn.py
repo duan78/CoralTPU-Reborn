@@ -64,10 +64,13 @@ def use_compiler():
 def use_stick(clock:str):
   """the stick as tinygrad's device, at `clock`, with a compiler for the kernels that stay on the PC. coral.device reads
   CORAL_CLOCK when it is imported, so this comes first; tinygrad may have been imported before (by something else, without
-  the stick in mind) and its device is redesignated then"""
+  the stick in mind) and its device is redesignated then. Without tinygrad (the package alone: `pip install .`), nothing is
+  designated: the chip path and the vision models need none"""
   os.environ["CORAL_CLOCK"] = clock
   os.environ["DEV"] = "CORAL"
   os.environ.setdefault("WQKV", "1")
+  try: import tinygrad
+  except ImportError: return
   use_compiler()
   from tinygrad import Device
   from tinygrad.helpers import DEV

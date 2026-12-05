@@ -33,11 +33,15 @@ def state_dir() -> pathlib.Path:
     _state.mkdir(parents=True, exist_ok=True)
   return _state
 
+def _checkout() -> bool:
+  """the repository's own files sit next to the package (a checkout, an editable install), not the folder where every installed
+  package is: decided when asked, from ROOT"""
+  return (ROOT / "pyproject.toml").is_file() and (ROOT / "coral_reborn.py").is_file()
+
 def models_dir() -> pathlib.Path:
-  """where the model files are. CORALTPU_MODELS, if it is set; in a checkout of the repository, its models folder
-  (tinycoral\\models: where setup.cmd and get_models.py put them); installed by pip without either, a folder of the user's,
-  made when coral.model_files fetches the first file into it"""
+  """where the model files are. CORALTPU_MODELS, if it is set; in a checkout of the repository, its models folder (tinycoral\\models:
+  where setup.cmd and get_models.py put it, made or not yet — 5 December 2026: a clone without it yet was answered the user's
+  folder); installed by pip without either, a folder of the user's, made when coral.model_files fetches the first file into it"""
   if (m := os.environ.get("CORALTPU_MODELS")): return pathlib.Path(m)
-  for d in (ROOT / "models", ROOT / "tinycoral" / "models"):
-    if d.is_dir(): return d
+  if _checkout(): return ROOT / "models" if (ROOT / "models").is_dir() else ROOT / "tinycoral" / "models"
   return user_dir("models")
