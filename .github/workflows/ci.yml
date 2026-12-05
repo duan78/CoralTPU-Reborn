@@ -75,5 +75,5 @@ jobs:
           python -m venv alone
           alone/Scripts/python -m pip install -q dist/*.whl
           alone/Scripts/python -m pip list
-      - name: the installed package's first use, without a stick (MOCKCORAL=1): its models fetched into a folder of the user's
+      - name: the installed package's first use, without a stick (MOCKCORAL=1), its models fetched into a folder of the user's
         run: MOCKCORAL=1 alone/Scripts/python tools/wheel_smoke.py "$RUNNER_TEMP/home"
