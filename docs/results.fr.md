@@ -432,3 +432,58 @@ Ce qu'a montré la première passe de la comparaison :
 - MobileDet répond d'une façon la première fois qu'il tourne après un reset, d'une autre ensuite — 1 234 de ses 8 136 octets de boîtes, de 4 au plus ; 5 453 de ses 185 094 octets de scores, de 8 — et d'une troisième après que d'autres programmes ont tourné : il lit de la mémoire de puce avant de l'écrire. Le runtime de Google fait pareil, exécution pour exécution ; ici, pareil à 250 comme à 500 MHz.
 
 `bench\postprocess.py` donne au TFLite_Detection_PostProcess de host_graph la réponse du noyau officiel (litert exécute l'opérateur, réduit à un modèle à lui tout seul) sur les mêmes octets : modèle de circulation, SSD MobileNet v2 et MobileDet, une image et 40 tirages aléatoires chacun, entrées 8 bits comme flottantes. Avant, les boîtes étaient bornées à l'image avant la suppression, et à partir de la 17ᵉ détection quelques-unes différaient ; maintenant chaque nombre, classe, score et coin est celui du noyau — les coins que host_graph rapporte étant bornés, là où ceux du noyau sortent de l'image.
+
+## 4 décembre 2026 : ce que coûte le cœur scalaire, et le softmax de l'attention jusqu'à 3,3 fois plus court
+
+Le softmax de l'attention tourne sur le cœur scalaire de la puce, un score à la fois, dans la séquence qu'edgetpu_compiler émet pour lui (`softmax_words_seq`) : 51 paquets d'instruction par score, en trois passes sur chaque rangée. `bench\scalar_cost.py` mesure ce que coûte ce cœur, avec de petits programmes à nous (les 256 octets de l'hôte amenés en mémoire scalaire, puis des boucles scalaires), pour qu'une séquence plus courte s'écrive à partir de faits :
+
+| Sur le cœur scalaire, à 500 MHz | Mesuré |
+|---|---|
+| Un paquet dans une boucle 0x23 | 4,0 ns, opération de l'ALU, lecture, écriture ou unité spéciale pareil ; 2,2 ns pour la boucle elle-même |
+| Un mot hors boucle, NOP ou utile | environ 50 ns pendant que la clé est alimentée : 16 octets aux 300 Mo/s du bus, le débit du flux et non celui du cœur (`bench\scalar_cost.py straight` : 8 192 NOP à la suite à 52,6 ns chacun, autant d'additions à 53,8, autant de produits et de sommes à 41,8, l'écart étant la dérive d'un appel) ; rien de mesurable une fois sur la clé : 8 192 NOP envoyés avant l'entrée font le même appel qu'aucun |
+| Un résultat de l'ALU | bon dès le paquet suivant |
+| Un registre chargé | bon 2 paquets après sa lecture : 1 NOP |
+| Un résultat de l'unité spéciale | bon 3 paquets après son instruction : 2 NOP |
+| Un paquet portant une opération de l'ALU et une lecture, une écriture ou celle de l'unité | les deux s'exécutent, au prix d'une |
+| Une barrière sans rien à vider | reset17 13 ns de plus qu'un NOP, un vidage 6 ns, un scsync 50 ns, une barrière de signal 484 ns |
+| exp2, 4 096 valeurs | 51 identiques au bit près au float32 de numpy, les autres à 57 ulp au plus : une erreur relative de 4,8e-6 au plus (18 bits gardés), 1,35e-6 en moyenne |
+| recip, 4 096 valeurs | 20 identiques, à 186 ulp au plus : 1,6e-5 au plus (16 bits), 5,2e-6 en moyenne |
+| i2f, fmul, fmax | exacts, 4 096 sur 4 096 |
+| f2i | arrondit au plus proche, les milieux au pair |
+
+`softmax_words` (`coral\codegen\attention.py`) garde les opérations float32 du compilateur et leur ordre — `eltops.softmax_ref` reste son modèle bit à bit — et fait le même travail en 15 paquets par score : deux scores à la fois, une lecture montée avec une opération arithmétique, une écriture avec la somme qui la suit. Le plus grand est pris sur les octets bruts (i2f est exact et garde leur ordre) et déquantifié une fois : 3 paquets. Chaque exponentielle est écrite sur son score et sommée dans l'ordre : 8. La probabilité est faite à partir de l'exponentielle écrite, au lieu d'une seconde exponentielle : 4.
+
+| 6 rangées | 16 positions | 64 positions | 256 positions |
+|---|---|---|---|
+| Un softmax, la séquence du compilateur | 26,5 µs | 86,2 µs | 323,5 µs |
+| Un softmax, `softmax_words` | 11,2 µs | 29,7 µs | 98,5 µs |
+| Le programme d'attention entier, o vers l'hôte, la séquence du compilateur | 344 µs | 472 µs | 1286 µs |
+| Le programme d'attention entier, `softmax_words` | 299 µs | 440 µs | 1065 µs |
+
+Les mots de p sont ceux de la séquence du compilateur à tout nombre de positions de 1 à 256 (`bench\scalar_cost3.py words` : 24 tailles, des octets gaussiens et d'autres uniformes), et o est le même. `coral.isa.scalar_core.run`, l'interpréteur, prend les latences mesurées ; les tests y font passer les deux séquences aux latences de la clé et trouvent les mêmes p à 71 tailles.
+
+Ce que les mesures ont corrigé :
+
+- p était en quatre copies de son octet, pour que la multiplication p·V le trouve sur chaque voie de son mot ; avec p dans l'octet de poids faible seul, le produit est le même (o identique à 16, 64 et 256 positions).
+- L'unité spéciale lit `s[unk_3]` et écrit `s[vs_reg_w]` : 4 096 valeurs passées par chaque disposition donnent la réponse de `unk_3`. Le compilateur écrit le même registre dans les deux champs.
+- Les 4 NOP après chaque lecture et le NOP après chaque exponentielle sont plus qu'il n'en faut au cœur : 1 et 2.
+
+Sur le modèle entier (TinyStories-15M, le chemin de la clé avec la mémoire de la conversation gardée ; `bench\scalar_cost3.py model`), les sorties sont les mêmes position par position sur 256 positions (x_out et chaque k'|v : pas un octet ne diffère) et une histoire de 172 jetons est le même texte.
+
+| | La séquence du compilateur | `softmax_words` |
+|---|---|---|
+| Un appel, sans bloc envoyé en avance : moyenne sur 256 positions | 4,29 ms | 3,67 ms |
+| le même, sur les 8 premières positions | 2,08 ms | 2,01 ms |
+| le même, sur les 32 dernières positions | 5,58 ms | 4,36 ms |
+| L'appel tel que le fait le chemin d'une histoire (son premier bloc d'instructions envoyé en avance) : moyenne sur une histoire de 172 jetons | 2,64 ms | 2,35 ms |
+| le même, sur les 32 derniers jetons | 3,09 ms | 2,59 ms |
+| L'histoire | 273 jetons/s | 284 jetons/s |
+| | 198 mots/s | 206 mots/s |
+
+Les vitesses de l'histoire sont les médianes de 5 passages chacun, en alternance, un processus par passage (de 265 à 286 contre de 275 à 304 jetons/s). D'une séance à l'autre la machine entière dérive de 7 % : seuls les passages d'une même séance se comparent. Un appel de cette histoire, avec `softmax_words`, prend 1,74 ms sur la clé (1,0 sur ses premières positions, 2,1 sur ses 32 dernières) et l'hôte 1,54 ms entre deux appels, mesurés appel par appel ; le compte du pas lui-même, 2,35 et de 0,85 à 0,9, attribuait à la clé les 0,2 à 0,5 ms où démarre le fil qui envoie le bloc du programme suivant. Le ramasse-miettes n'y prend rien (4 collections dans une histoire, la même vitesse avec lui gelé ou coupé). Le modèle de la page, TinyStories-FR-11M, sur une histoire de 122 jetons à partir d'une invite en français : 310 -> 334 jetons/s et 236 -> 249 mots/s (médianes de 2 passages chacun). Un appel gagne moins que le softmax seul (1,15 de 1,35 ms à la 256ᵉ position sans bloc envoyé en avance, 0,5 de 0,9 vers la 172ᵉ avec un) : où va le reste est la prochaine mesure. Un appel garde 1,7 ms qui ne dépendent pas de la longueur, et ses scores et p.V grandissent avec la longueur comme le softmax avant (0,14 et 0,13 ms par couche à 256 positions).
+
+Où va le reste, mesuré en chemin. Un mot d'instruction déjà sur la clé ne coûte rien : un programme de 8 192 NOP hors boucle répond en 0,20 ms quand ils sont arrivés 0,2 ms avant l'entrée (0,17 sans eux) et en 0,58 ms quand ils arrivent pendant l'exécution ; après 20 ms de repos les mêmes appels prennent 0,34 et 0,37 : la clé se réveille. Le programme entier à 16 positions prend 2,05 ms sans son premier bloc envoyé en avance, 2,15 ms quand il est envoyé juste avant l'appel, 1,52 ms quand il est arrivé 5 ms avant (à 8 positions 1,97, 2,23 et 1,42 ms ; à 64, 3,18, 3,40 et 2,80). Sur le chemin d'une histoire, appel par appel : le fil qui envoie le bloc suivant démarre 0,3 ms après un appel, son écriture dure 0,87 ms (302 Mo/s) et finit 0,2 ms avant l'appel suivant, qui l'attend 0,05 ms. Un appel fait donc 1,74 ms et l'hôte 1,54, dont 0,2 à 0,5 à démarrer ce fil, 0,3 à 0,55 dans le classifieur (37 Mo par OpenBLAS) et 0,14 dans les formules de l'embedding et du rope. Envoyer le bloc depuis l'appel, derrière ses mots, a été essayé : la clé l'accepte derrière un petit programme (15 appels, la même sortie), mais derrière le programme du modèle entier l'appel n'a jamais répondu, et la clé a dû être débranchée (13 h 36). La dernière couche avec `softmax_words`, étape par étape : à 16 positions 0,10 ms pour q, 0,12 pour les projections, 0,15 pour p.V, 0,25 pour la fin ; à 256, 0,15 pour les scores, 0,14 pour le softmax, 0,19 pour p.V, 0,11 pour le rassemblement.
+
+La séance qui devait mesurer cela a laissé la clé sans réponse (3 h 33) : une histoire se termine avec le premier bloc d'instructions du programme suivant déjà sur la clé, et le benchmark qui a suivi, dans le même processus, a mis ses propres mots derrière lui. `coral.runtime.flush` termine maintenant un programme commencé avant tout autre mot sur la clé. Le même script, inchangé, a alors tourné d'un bout à l'autre, et après chaque histoire de ces séances la clé avait un programme commencé.
+
+Un cache sur le chemin. La page garde ses programmes dans un fichier sous une clé qui ne dépendait pas du code : la clé prend maintenant les sources du générateur et le softmax qu'on lui donne (deux softmax comparés à travers un seul cache ont tourné les mêmes programmes).

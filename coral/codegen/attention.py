@@ -399,12 +399,15 @@ def gen_scores(P:int, quant:dict|None=None) -> bytes:
 # ***** the softmax on the scalar core, reading the scores as words *****
 SMEM_TOP = 0x4000
 
-def softmax_words(rows:int, n:int, src_w:int, M:int, dst_w:int, zp:int, s_in:float, beta:float, s_out:float, zp_out:int) -> list[int]:
-  """eltops.softmax_scalar with word layouts: the scores are 32-bit words (the score in the low byte, as the tiles' SUM op writes
-  them), row r's n words at word src_w + r*M; the probability p goes to word dst_w + r*M + j as 4 copies of its byte (p * 0x01010101),
-  so that a tile op reading any byte lane of the word gets p (the p.V MUL broadcasts it with a stride-0 TTU level). The float32
-  operations and their order are eltops.softmax_scalar's, so eltops.softmax_ref is its bit model. Registers: s4 / s5 row pointers
-  (input word, output word), s8 max, s9 sum / reciprocal."""
+def softmax_words_seq(rows:int, n:int, src_w:int, M:int, dst_w:int, zp:int, s_in:float, beta:float, s_out:float, zp_out:int) -> list[int]:
+  """eltops.softmax_scalar with word layouts, one score at a time and 4 NOPs after every load as edgetpu_compiler waits: what
+  softmax_words must answer byte for byte (its reference in the tests). The scores are 32-bit words (the score in the low byte, as
+  the tiles' SUM op writes them), row r's n words at word src_w + r*M; the probability p goes to word dst_w + r*M + j as 4 copies
+  of its byte (p * 0x01010101), so that a tile op reading any byte lane of the word gets p (the p.V MUL broadcasts it with a
+  stride-0 TTU level; it reads the low byte alone as well: softmax_words). The float32 operations and their order are
+  eltops.softmax_scalar's, so eltops.softmax_ref is its bit model. 51 bundles a score (11 for the largest, 15 for the exponential
+  and its sum, 25 for the probability).
+  Registers: s4 / s5 row pointers (input word, output word), s8 max, s9 sum / reciprocal."""
   from coral.codegen.eltops import exp2_scale
   k = exp2_scale(beta)
   def deq(x): return [S.alu(S.SUB, x, x, imm=zp)] * (zp != 0) + [S.i2f(x, x), S.fimm(S.FMUL, x, x, s_in)]
@@ -427,6 +430,100 @@ def softmax_words(rows:int, n:int, src_w:int, M:int, dst_w:int, zp:int, s_in:flo
            S.alu(S.SHL, 12, 11, imm=16), S.alu(S.OR, 11, 11, reg=12), S.st(13, 11), S.alu(S.ADD, 13, 13, imm=1)]
   w += [S.loop(n, len(body))] + body
   w += [S.alu(S.ADD, 4, 4, imm=M), S.alu(S.ADD, 5, 5, imm=M), S.alu(S.LT, 0, 4, imm=src_w + rows * M)]
+  w += [S.branch(top - len(w))]
+  return w
+
+# the same arithmetic, 15 bundles per score instead of 51 (bench/scalar_cost3.py): on the stick a bundle carries one operation of
+# each slot and they all run, an ALU result may be read in the next bundle, a load's 2 bundles after its own and the special
+# unit's 3 after (4 December 2026)
+_SLOTS = dict(alu=("s_op", "s_x", "s_y", "imm_scalar"), load=("enable_vector", "vs_reg_v1", "imm_size"), store=("v_op", "v_offset", "vs_reg"),
+              sfu=("v_op_2", "vs_reg_w", "unk_3"))
+
+def bundle(*ops: tuple[str, int]) -> int:
+  """one 0x20 bundle with at most one operation of each slot (a scalar ALU op, a load, a store, the special unit): the fields of
+  each, as edgetpu_compiler's own host DMA code pairs an ALU op with a descriptor push. ops: (slot, word) as attention._A & co make"""
+  f = {}
+  for slot, word in ops:
+    d = S.WORD.decode([word])
+    f |= {k: d[k] for k in _SLOTS[slot]}
+  return S.WORD.encode(enable_scalar=1, **f)[0]
+
+_A = lambda op, x, imm=None, reg=None: ("alu", S.alu(op, x, x, imm=imm, reg=reg))      # s_x = s_x <op> imm (or s_reg)
+_A2 = lambda op, d, s, imm=None, reg=None: ("alu", S.alu(op, d, s, imm=imm, reg=reg))  # s_d = s_s <op> imm (or s_reg)
+_I2F = lambda x: ("alu", S.i2f(x, x))
+_F2I = lambda x: ("alu", S.f2i(x, x))
+_FI = lambda op, x, v: ("alu", S.fimm(op, x, x, v))                                   # s_x = s_x <op> v, a float32 immediate
+_LD = lambda x, p: ("load", S.ld(x, p, inc=True))                                     # s_x = word at s_p, s_p += 1
+_ST = lambda p, x: ("store", S.st(p, x))                                              # word at s_p = s_x
+_EXP2 = lambda x: ("sfu", S.sfu(S.EXP2, x, x))
+
+def softmax_words(rows:int, n:int, src_w:int, M:int, dst_w:int, zp:int, s_in:float, beta:float, s_out:float, zp_out:int) -> list[int]:
+  """softmax_words_seq's answer with the scalar core's slots full: the same float32 operations in the same order, on two scores
+  at a time, a load riding with an arithmetic operation, a store with the sum it follows, so that 15 bundles pass per score
+  instead of 51 (3 for the largest, 8 for the exponential and its sum, 4 for the probability). Layouts as softmax_words_seq,
+  except that p sits in the low byte of its word alone (the other three are zero: the p.V MUL reads one copy as well as four,
+  on the stick, 4 December 2026).
+  Pass 1 takes the largest raw byte (i2f is exact and keeps the order) and dequantizes it once. Pass 2 stores each exponential
+  over its score and pass 3 loads it back instead of computing it again (the compiler's pass 3 computes it). The store pointers
+  step by a dummy post-incrementing load past each stored word: the ALU slot stays to the arithmetic. FMAX with 0 is dropped: the
+  probability is never negative. A word past the row may be loaded, never used. With an output zero point p is 4 copies of
+  its byte again, by the compiler's sequence (zp_out 0 in the attention).
+  Registers: s4 / s5 row pointers (input word, output word), s6 the load pointer, s8 max, s9 sum / reciprocal, s10 / s11 the two
+  scores in flight, s12 a scratch, s13 the store pointer, s17 where the dummy loads land."""
+  from coral.codegen.eltops import exp2_scale
+  k, c = exp2_scale(beta), f32(1 / f32(s_out))
+  X0, X1, T, SP, DR = 10, 11, 12, 13, 17
+  w = [S.movi(4, src_w), S.movi(5, dst_w)]
+  top = len(w)
+  w += [S.mov(6, 4), S.movi(8, 0xff800000)]
+  # pass 1: the largest byte of the row as a float; a score's byte is masked the bundle its load is 2 past, turned float with the
+  # next score's load beside, and folded into the maximum
+  w += [bundle(_LD(X0, 6)), S.NOP]
+  body = [bundle(_A(S.AND, X0, imm=0xff)), bundle(_I2F(X0), _LD(X1, 6)), bundle(_A(S.FMAX, 8, reg=X0)),
+          bundle(_A(S.AND, X1, imm=0xff)), bundle(_I2F(X1), _LD(X0, 6)), bundle(_A(S.FMAX, 8, reg=X1))]
+  if n >= 2: w += [S.loop(n // 2, len(body))] + body
+  if n % 2: w += [bundle(_A(S.AND, X0, imm=0xff)), bundle(_I2F(X0)), bundle(_A(S.FMAX, 8, reg=X0))]      # n = 1: the prologue's load
+  w += [bundle(_FI(S.FSUB, 8, float(zp)))] * (zp != 0) + [bundle(_FI(S.FMUL, 8, s_in))]
+  # pass 2: e = exp2((x - max) * k) over its score, summed in order; a pair in flight: the second score loads beside the first
+  # one's subtraction of the maximum and is masked beside the first one's exponential. The store pointer starts one word short:
+  # the loop's first bundle steps it past the word the previous pair stored
+  w += [S.mov(6, 4), S.mov(SP, 5)] + [bundle(_A(S.SUB, SP, imm=1))] * (n >= 2) + [S.movi(9, 0), bundle(_LD(X0, 6)), S.NOP]
+  deq = lambda x: [_A(S.AND, x, imm=0xff), _A(S.SUB, x, imm=zp), _I2F(x), _FI(S.FMUL, x, s_in)]
+  body = [bundle(deq(X0)[0], _LD(DR, SP)), bundle(deq(X0)[1]), bundle(deq(X0)[2]), bundle(deq(X0)[3]),
+          bundle(_A(S.FSUB, X0, reg=8), _LD(X1, 6)), bundle(_FI(S.FMUL, X0, k)), bundle(_EXP2(X0), deq(X1)[0]),
+          bundle(deq(X1)[1]), bundle(deq(X1)[2]), bundle(deq(X1)[3]), bundle(_A(S.FSUB, X1, reg=8)), bundle(_FI(S.FMUL, X1, k)),
+          bundle(_EXP2(X1), _ST(SP, X0)), bundle(_A(S.FADD, 9, reg=X0), _LD(DR, SP)), bundle(_LD(X0, 6)),
+          bundle(_ST(SP, X1), _A(S.FADD, 9, reg=X1))]
+  if n >= 2: w += [S.loop(n // 2, len(body))] + body
+  if n % 2:      # the last score alone (in X0: the loop's last load, or the prologue's); its first operation carries the dummy
+    # load past the pair's second store (the loop's next bundle would have)
+    w += [bundle(deq(X0)[0], _LD(DR, SP))] + [bundle(op) for op in deq(X0)[1:]] + \
+         [bundle(_A(S.FSUB, X0, reg=8)), bundle(_FI(S.FMUL, X0, k)), bundle(_EXP2(X0)), S.NOP, S.NOP, bundle(_ST(SP, X0), _A(S.FADD, 9, reg=X0))] \
+         if n >= 2 else \
+         [bundle(op) for op in deq(X0)] + [bundle(_A(S.FSUB, X0, reg=8)), bundle(_FI(S.FMUL, X0, k)), bundle(_EXP2(X0)), S.NOP, S.NOP,
+                                            bundle(_ST(SP, X0), _A(S.FADD, 9, reg=X0))]
+  w += [bundle(("sfu", S.sfu(S.RECIP, 9, 9)))]
+  w += [S.mov(6, 5), S.mov(SP, 5)]
+  if zp_out:     # the compiler's sequence: p as 4 copies of its byte (the zero point makes a third operation per score)
+    one = [_LD(X0, 6)] + [("alu", S.NOP)] + [_A(S.FMUL, X0, reg=9), _FI(S.FMUL, X0, c), _F2I(X0), _A(S.ADD, X0, imm=zp_out), _I2F(X0),
+                                            _FI(S.FMIN, X0, 255.0), _FI(S.FMAX, X0, 0.0), _F2I(X0), _A2(S.SHL, X1, X0, imm=8), _A2(S.OR, X1, X1, reg=X0),
+                                            _A2(S.SHL, T, X1, imm=16), _A2(S.OR, X1, X1, reg=T)]
+    w += [S.loop(n, len(one) + 1)] + [bundle(op) for op in one] + [bundle(_ST(SP, X1), _A(S.ADD, SP, imm=1))]
+  else:
+    chain = lambda x: [_A(S.FMUL, x, reg=9), _FI(S.FMUL, x, c), _FI(S.FMIN, x, 255.0), _F2I(x)]     # s_x = p, an integer
+    def half(cur:int, nxt:int) -> list[int]:
+      """cur's word goes to its place, carrying nxt's first product; nxt's operations follow: the second with the dummy load past
+      cur's word, the second to last with the load after nxt (into cur's register)"""
+      ops = chain(nxt)
+      return [bundle(_ST(SP, cur), ops[0]), bundle(ops[1], _LD(DR, SP))] + [bundle(op) for op in ops[2:-2]] + [bundle(ops[-2], _LD(cur, 6)), bundle(ops[-1])]
+    # pass 3: two probabilities in flight
+    w += [bundle(_LD(X0, 6))] + [bundle(_LD(X1, 6))] * (n >= 2) + [S.NOP] + [bundle(op) for op in chain(X0)]
+    body = half(X0, X1) + half(X1, X0)
+    if n >= 3: w += [S.loop((n - 1) // 2, len(body))] + body
+    if n % 2: w += [bundle(_ST(SP, X0))]
+    else:      # the last pair: the second score's exponential (in X1) after the first one's store
+      w += [bundle(_ST(SP, X0), chain(X1)[0]), bundle(chain(X1)[1], _LD(DR, SP))] + [bundle(op) for op in chain(X1)[2:]] + [bundle(_ST(SP, X1))]
+  w += [bundle(_A(S.ADD, 4, imm=M)), bundle(_A(S.ADD, 5, imm=M)), bundle(_A2(S.LT, 0, 4, imm=src_w + rows * M))]
   w += [S.branch(top - len(w))]
   return w
 
@@ -534,7 +631,7 @@ def attention_alloc(g:Geom) -> dict:
   tile), the p.V intermediate, products / gathered rows, the sums. Wide (64-byte units, from the top): identity row, output FIFO,
   q's and K / V's input FIFOs, MUL FIFO, SUM FIFO, the scores' scalar-memory FIFO, p's FIFOs (from scalar memory to tile 0, and of
   the broadcast to the other tiles), the p.V relay block. Scalar memory: the scores as words [6][P], then p as words [6][P]
-  (4 copies of its byte each) at the top."""
+  (its byte in the low one) at the top."""
   P = g.P
   a, at = {}, 0
   for name, size in narrow_sizes(g).items():
@@ -598,7 +695,8 @@ def gen_attention(P:int, quant:dict|None=None, debug_smem:bool=False) -> tuple[b
     e.sync(SC.sync_reset17)
     FC.broadcast(e, FC.FCGeom(64, 24 * P), a["Pn"], 1, dest, a["bfifo"])
     e.sync(SC.sync_reset17)
-  # p.V: p broadcast over the 48 channels (stride 0, the word of 4 copies) times V, gathered on the column-0 tiles, summed over positions
+  # p.V: p broadcast over the 48 channels (stride 0: the low byte of its word on every lane) times V, gathered on the column-0
+  # tiles, summed over positions
   mp = EL.mul_quant(q["p"], q["v"], q["pv"])
   def p_bcast(t):       # p of head h, position j: the word at Pn + 4 (P h + j), read 48 times
     r, c = divmod(t, 4)

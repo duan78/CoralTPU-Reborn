@@ -33,6 +33,94 @@ index 6ab3a2c..8b3bbef 100644
  ALIVE = [PY, "-c", "from coral.device import EdgeTPU; t = EdgeTPU(); print('alive', hex(t.read32('scu_ctrl_0')))"]
  LLM = ["1", "8", "32", "128", "256"]
  STEPS = {
+diff --git a/docs/isa/codegen_attention.md b/docs/isa/codegen_attention.md
+index 0b19060..96089d6 100644
+--- a/docs/isa/codegen_attention.md
++++ b/docs/isa/codegen_attention.md
+@@ -50,7 +50,8 @@ Offline (`python test/test_codegen_attention.py`):
+ | SOFTMAX [1,6,P] with beta = 1/sqrt(48) (`eltops.gen_softmax`, after the fix in section 3.3) | 12/12 |
+ | the scalar memory -> tile 0 path (`smem_to_tiles`) vs the compiler's SOFTMAX -> RELU, 11 P from 2 to 256 (P = 1 is not mapped) | 11/11 |
+ | `gen_attention(P)`, P = 1..256: every instruction decodes and re-encodes; sequence numbers; DMA descriptors = host contract; every narrow address an instruction touches (from its TTUs) inside one buffer of the plan; producer = consumer size of every scalar-memory transfer and of p's broadcast | 256/256 |
+-| its scalar-core softmax run by `scalar_core.run` on random score words (random upper bytes), load latency 0..4 bundles | 6/6 P, bit-exact with `eltops.softmax_ref` |
++| its scalar-core softmax run by `scalar_core.run` on random score words, at the stick's latencies (a load read 2 bundles after, the special unit's result 3 after) and at instantaneous units | 6/6 P, bit-exact with `eltops.softmax_ref` |
++| `softmax_words` (two scores in flight) and `softmax_words_seq` (one at a time, the compiler's waits) run by `scalar_core.run` on the same random score words, 71 sizes, a zero point or not | the same p |
+ | `scores_ref` / `pv_ref` within their rounding bound of float math | 8/8 |
+ 
+ The composed program's gather, position SUM and output are `gen_pv`'s builders (byte-identical to the compiler for every P), at
+@@ -148,7 +149,7 @@ scores MUL           a = q through the in TTU [(1, 48), (0, positions), (48, hea
+ channel SUM          -> one word per score
+ scores -> scalar mem per tile narrowToWide, ringProducer (ordinal k), 2-D scalar-memory outfeed into words [6][P]
+                      (eltops' multi-row softmax input path, one block per tile); RING_OUTFEED reset, PRODUCER_A wait
+-softmax              scalar core (softmax_words): reads score words, writes p as words with 4 copies of the byte
++softmax              scalar core (softmax_words): reads score words, writes p in the low byte of its word
+ p -> tile 0          wideToNarrow, ringConsumer, scalar-memory infeed (the compiler's SOFTMAX -> X return, bit 13)
+ p -> other tiles     fc.broadcast: tile 0's narrowToWide + ringProducer multicast, the receivers' ringConsumer + wideToNarrow
+ p.V MUL              a = p through the in TTU [(0, 48), (4, positions), (4P, heads)] from Pn + 4 (P h0 + p0): the word of p
+@@ -156,17 +157,22 @@ p.V MUL              a = p through the in TTU [(0, 48), (4, positions), (4P, hea
+ gather, SUM, output  as gen_pv (P = 1: the requantize op)
+ ```
+ 
+-- **The softmax on words** (`softmax_words`): eltops' program with word layouts. It keeps eltops' float32 operations in order
+-  (so `softmax_ref` is its bit model) and first uses a loaded register 5 bundles after the load, as the compiler's softmax does.
+-  The device's load latency is unknown. `scalar_core.run(load_latency=L)` now models one; the program is exact for L = 0..4.
+-- **p as 4-copy words:** the MUL step 1 reads operand a one byte per step. With a stride-0 innermost level the byte lane could be
+-  taken from the address or from the step count; with 4 equal bytes both readings give p.
++- **The softmax on words** (`softmax_words`): eltops' float32 operations in order (so `softmax_ref` is its bit model), on two
++  scores at a time: a load beside an arithmetic operation, a store beside the sum it follows. Measured on the stick
++  (4 December 2026, `bench\scalar_cost.py` in CoralTPU-Reborn): a bundle holds one operation of each slot and they all run, an
++  ALU result is right in the next bundle, a loaded register 2 bundles after its load and the special unit's result 3 after its
++  instruction. 15 bundles a score: 3 for the largest (over the raw bytes, exact: i2f keeps their order), 8 for the exponential
++  (stored over its score, summed in order), 4 for the probability (made from the stored exponential). `softmax_words_seq` is
++  the same arithmetic one score at a time with the compiler's 4 NOPs after every load, 51 bundles a score: the reference.
++- **p in the low byte of its word:** the MUL step 1 reads operand a one byte per step through a stride-0 innermost level. With
++  p as 4 equal bytes both ways of choosing the lane gave p; with p alone in the low byte the product is the same on the stick
++  (`bench\scalar_cost3.py whole`: o identical at 16, 64 and 256 positions).
+ - Memory (`attention_alloc`): nothing that is live at the same time shares memory (inputs share staging and input FIFO, the two
+   MULs their FIFO). Narrow per tile, in order: staging, identity row, q, relays, K, V, scores intermediate / products / words,
+   p (6 x P words on every tile), p.V intermediate, gathered products, sums: 124 KB at P = 256. Wide from 8320 down: identity,
+   output FIFO, input FIFOs, MUL FIFO, SUM FIFO, scalar-memory FIFO, p's two FIFOs, relay block (down to 7344 units at P = 256).
+   Scalar memory: scores [6][P] words, then p [6][P] words at the top (12 KB at P = 256).
+-- Size: 1009 words (P = 1), 1971 (P = 7), **1725 words = 27 KB for every P % 4 == 0** (the compiler's scores alone: 9874 words at
++- Size: 980 words (P = 1), 1977 (P = 7), **1722 words = 27 KB for every P % 4 == 0** (the compiler's scores alone: 9874 words at
+   P = 256, because it broadcasts q by copying it into every position).
+ 
+ ## 5. Host contract (`attention_io`, `attention_executable`, `attention_inputs`)
+diff --git a/docs/isa/codegen_attention_block.md b/docs/isa/codegen_attention_block.md
+index 8e5a0ee..f03f1c1 100644
+--- a/docs/isa/codegen_attention_block.md
++++ b/docs/isa/codegen_attention_block.md
+@@ -46,7 +46,7 @@ Offline (`python test/test_codegen_attention_block.py`):
+ | the same MUL, MUL, ADD on four inputs | 3/3 byte-identical |
+ | parameter blob = conv_blob of the six matrices; the caching program's ringConsumers / infeeds at `param_offsets` (offsets 0 and 25 600) | 3/3 |
+ | `gen_attention_block(P)`, P = 1..256: every instruction decodes and re-encodes; sequence numbers; DMA descriptors = host contract; every narrow range inside one buffer of `block_alloc`; FC ops and bias loads inside their matmul's region, every other wide address above the parameters; scalar-memory transfer sizes; the four ring broadcasts (x, q'\|k'\|v, p, o: tiles and sizes); **data flow**: on every tile every byte an instruction reads was written earlier in program order (two allowed exceptions, below); the slot copies are the last writers of exactly row P-1 of K and V | 256/256 |
+-| the block's scalar-core softmax run by `scalar_core.run` on random score words, load latency 0, 2, 4 | 5/5 P, bit-exact with `eltops.softmax_ref` |
++| the block's scalar-core softmax run by `scalar_core.run` on random score words, at the stick's latencies (a load 2 bundles after, the special unit 3) and at instantaneous units | 5/5 P, bit-exact with `eltops.softmax_ref` |
+ | bit models on a calibrated layer (layer 3, greedy 256-token story): uint8 RoPE within 2.5 LSB of the float rotation (positions 0, 1, 17, 255); the block near float math | 8/8 |
+ 
+ The data-flow check allows two kinds of reads of unwritten bytes: the transposing relay of the position SUM reads whole quads of 4
+diff --git a/docs/isa/codegen_eltops.md b/docs/isa/codegen_eltops.md
+index 872681f..ef398f8 100644
+--- a/docs/isa/codegen_eltops.md
++++ b/docs/isa/codegen_eltops.md
+@@ -63,10 +63,17 @@ view (`coral.isa.WORD`) its slots are:
+ | scalar ALU | `s_op` 54-59, `s_x` 60-64, `s_y` 65-69, `imm` 70-101 | `s_x = s_y op b`. `s_op` bit 5 selects the immediate form; otherwise b = `s[imm & 31]`. Ops 0x01-0x0f are integer ADD SUB AND OR XOR SHL SHR ASR EQ NE GT LT GE GES MOV. **0x10-0x16 are new and float32**: I2F, F2I, FADD, FSUB, FMUL, FMAX, FMIN. I2F and F2I take their source register in the immediate field; float immediates are f32 bits |
+ | load | `enable_vector` 12-13 = 2 / 3, `vs_reg_v1` 14-18, `imm_size` 19-30 | `s[vs_reg_v1] = smem32[s[imm_size & 31]]`, at a **word** address. With 3, `imm_size` bit 5 post-increments the address register |
+ | store / push | `v_op` 31-35, `v_offset` 36-43, `vs_reg` 49-53 | `v_op` 4: `smem32[s[v_offset]] = s[vs_reg]`. `v_op` 8: push `s[vs_reg]` into the host DMA issued before (`v_op` 0xa pushes its descriptor, 0xc issues it, as in scalar.md) |
+-| special-function unit | `v_op_2` 102-104, `vs_reg_w` 105-109, `unk_3` 110-114 | `s[unk_3] = f(s[vs_reg_w])`: 2 = reciprocal, 3 = exp2. The names come from where SOFTMAX uses them: on the sum, and on (x - max) * log2(e). The compiler issues one other bundle and a NOP before using the exp2 result |
++| special-function unit | `v_op_2` 102-104, `vs_reg_w` 105-109, `unk_3` 110-114 | `s[vs_reg_w] = f(s[unk_3])`: 2 = reciprocal, 3 = exp2. The names come from where SOFTMAX uses them: on the sum, and on (x - max) * log2(e); the compiler writes the same register in both fields, so its programs cannot tell the direction. Measured on the stick (4 December 2026, `bench\scalar_cost3.py unit` in CoralTPU-Reborn): 4,096 values through each layout, the answer follows `unk_3`. The compiler issues one other bundle and a NOP before using the exp2 result |
+ | **0x23 loop** (1 word) | count at bits 12-27, body length at bit 28 | repeat the next `body` words `count` times. Bodies of 1 to 30 words are seen |
+ | **0x22 branch** (1 word) | signed 15-bit word offset at bit 17; bits 12-16 = 0x11 and bit 33 set | jump while p0. Only the backward form is seen |
+ 
++Measured on the stick at 500 MHz (4 December 2026, `bench\scalar_cost.py` in CoralTPU-Reborn): a bundle in a 0x23 loop is 4.0 ns, an ALU
++operation, a load, a store or the unit's alike; a bundle holds one operation of each slot (ALU, load, store, unit) and they all run, at the
++price of one — the compiler's own host DMA code pairs an ALU op with a descriptor push; an ALU result is right in the next bundle, a loaded
++register 2 bundles after its load, the unit's result 3 bundles after its instruction (the compiler's 4 NOPs after each load and its NOP
++after each exp2 are more than it needs); a word outside a loop, a NOP or a working one, is about 50 ns while the stick is being fed (16 bytes at the bus's 300 MB/s: the stream's rate, not the core's) and nothing measurable once it is on the stick (8,192 NOPs sent ahead of the input: the same call as none). exp2 keeps 18 bits (a relative error of 4.8e-6 at most over
++4,096 values), recip 16 bits (1.6e-5); i2f, fmul and fmax are exact; f2i rounds half to even.
++
+ `coral.isa.LEN` says 0x03 = 8 words and 0x22 = 29 words. Both values were statistical guesses and both are wrong: 0x03 is the
+ 17-word op layout and 0x22 is one word. `scalar_core.split` uses the right lengths; `isa.split` mis-splits SOFTMAX and SUM/MEAN
+ programs. `scalar_core.OP3` is `op.OP` with opcode 3.
 diff --git a/docs/isa/codegen_fused_layer.md b/docs/isa/codegen_fused_layer.md
 new file mode 100644
 index 0000000..0e0480f
@@ -398,8 +486,21 @@ index 0000000..0e0480f
 +  single-endpoint rule (no bulk OUT while a bulk IN is pending), and the whole x2 output is read before the second parameter DMA.
 +- **Residence.** All six layers of a plan share the wide memory; a program of another set (another Mp = 1 plan, the matmul runner)
 +  overwrites them. The limit must be the minimum over every program that runs while they are resident.
+diff --git a/docs/isa/codegen_layer.md b/docs/isa/codegen_layer.md
+index f8be8c0..2d06c88 100644
+--- a/docs/isa/codegen_layer.md
++++ b/docs/isa/codegen_layer.md
+@@ -175,7 +175,7 @@ device; the USB firmware kept answering and the chip came back without a replug.
+ **7.4 The softmax's exp2 / reciprocal are not exactly float32.** In generation 6 of 205 calls differed from the bit model. Replaying
+ the first one (P = 5) through prefix programs: layers 0..2 and layer 3's q', k', v exact, layer 3's attention output 1 of 288 bytes
+ off by one, in the head whose softmax value is 36.49991 (9e-5 below a 1/256 rounding tie; the model rounds it to 36, the device to
+-37). The scalar core's EXP2 / RECIP differ from correctly rounded float32 by a few ulp; `softmax_ref` assumes exact. Every other
++37). The scalar core's EXP2 / RECIP differ from correctly rounded float32 by a few ulp (measured on the stick, 4 December 2026: 18 bits kept for exp2, 16 for recip); `softmax_ref` assumes exact. Every other
+ operation matched bit for bit. (`eltops.gen_scalar_probe` at 2048 words returned zeros on the device: the 16-tile path; not pursued.)
+ 
+ **7.5** Grouped instructions (one op for several tiles) and FIFOs of the earlier allocation were not the cause of any fault; my first
 diff --git a/examples/stories_chip.py b/examples/stories_chip.py
-index 28dd262..9bd6a57 100644
+index 28dd262..eade463 100644
 --- a/examples/stories_chip.py
 +++ b/examples/stories_chip.py
 @@ -7,7 +7,7 @@
@@ -411,7 +512,18 @@ index 28dd262..9bd6a57 100644
  import numpy as np
  ROOT = pathlib.Path(__file__).resolve().parent.parent
  sys.path.insert(0, str(ROOT))
-@@ -75,7 +75,9 @@ class Chip:
+@@ -70,12 +70,19 @@ def programs(Ps:list[int], qm:list[dict], qb:list[dict], pl:list[dict], workers:
+ 
+ class Chip:
+   """the model with all 6 layers on the Edge TPU (or, mock=True, the bit model on the host): step(token, pos) -> logits"""
+-  def __init__(self, w:dict, qm:list[dict], qb:list[dict], max_pos:int, mock:bool=False, check:str|None=None, local:bool=False, tpu=None):
++  def __init__(self, w:dict, qm:list[dict], qb:list[dict], max_pos:int, mock:bool=False, check:str|None=None, local:bool=False, tpu=None,
++               keep:bool=False):
++    """keep: the KV cache stays on the chip (attention.keep_kv: the programs differ, only x, cos and sin cross USB at every step)"""
++    from coral.codegen import attention as A
++    A.keep_kv(keep)
++    self.keep = keep
+     self.w, self.qm, self.qb, self.mock, self.L, self.check, self.bad = w, qm, qb, mock, len(qm), check, []
      self.Ws = LY.quant_weights(w, qm)
      self.Kh = np.zeros((self.L, 6, 256, 48), np.uint8); self.Vh = np.zeros_like(self.Kh)   # the KV cache, head-major (k' in SIGMA order)
      self.out_w, self.norm_w = np.ascontiguousarray(w["out"], np.float32), w["norm"].astype(np.float32)
@@ -422,7 +534,7 @@ index 28dd262..9bd6a57 100644
      if mock: return
      from coral.device import EdgeTPU
      from coral.runtime import run_executable
-@@ -89,8 +91,19 @@ class Chip:
+@@ -89,8 +96,19 @@ class Chip:
      """the parameters into the tiles' wide memory (6 x 1.07 MB): once, or again after other programs used that memory"""
      from coral.runtime import run_executable
      st = time.perf_counter()
@@ -435,7 +547,7 @@ index 28dd262..9bd6a57 100644
 +    b = self._inbuf
 +    b[:288] = x; b[288:576] = cos; b[576:864] = sin
 +    off = 864
-+    if P > 1:
++    if P > 1 and not self.keep:              # keep: the chip holds the rows 0..P-2 already
 +      blk = 6 * P * 48
 +      for l in range(self.L):
 +        b[off:off + blk].reshape(6, P, 48)[:] = self.Kh[l, :, :P]; off += blk
@@ -444,7 +556,7 @@ index 28dd262..9bd6a57 100644
    def quants(self, P:int) -> list[dict]: return self.qb if P == 1 else self.qm
    def step(self, tok:int, pos:int) -> np.ndarray:
      t0, P, q = time.perf_counter(), pos + 1, self.quants(pos + 1)
-@@ -101,8 +114,7 @@ class Chip:
+@@ -101,8 +119,7 @@ class Chip:
        t1 = time.perf_counter()
        x_out, kv = LY.model_ref(x, cos, sin, rows(self.Kh), rows(self.Vh), self.Ws, q)
      else:
@@ -454,6 +566,148 @@ index 28dd262..9bd6a57 100644
        t1 = time.perf_counter()
        from coral.runtime import run_executable
        x_out, kv = LY.model_outputs(run_executable(self.tpu, self.exes[P], buf), self.L)
+diff --git a/test/test_codegen_attention.py b/test/test_codegen_attention.py
+index a04b0d3..0cf2fee 100644
+--- a/test/test_codegen_attention.py
++++ b/test/test_codegen_attention.py
+@@ -6,7 +6,8 @@
+ #   4. the scalar-memory -> tile path of the composed program (smem_to_tiles, one tile) against edgetpu_compiler's SOFTMAX -> RELU
+ #   5. the composed program gen_attention(P) for P = 1..256: decodes, sequence numbers, DMA descriptors = host contract, every narrow
+ #      address an instruction touches inside one buffer of attention_alloc, every transfer's producer = consumer size
+-#   6. its scalar-core softmax (run by scalar_core.run on random scores) = eltops.softmax_ref; the bit models against float math
++#   6. its scalar-core softmax (run by scalar_core.run on random scores) = eltops.softmax_ref; the two sequences of that softmax
++#      (softmax_words, softmax_words_seq) interpreted alike on the same scores; the bit models against float math
+ #
+ #   python test/test_codegen_attention.py [--quick]        or        python -m coral.codegen.attention [--quick]
+ from __future__ import annotations
+@@ -272,7 +273,9 @@ def check_composed(P:int) -> str|None:
+ 
+ def check_composed_scalar(rng:np.random.Generator, Ps:list[int]) -> list[tuple[int, str|None]]:
+   """the scalar-core section of gen_attention (from the first MOVI of the softmax to its row branch) run by scalar_core.run on
+-  random score words (random upper bytes) with load latencies 0..4: p words = eltops.softmax_ref * 0x01010101, the scores untouched"""
++  random score words (random upper bytes), at the stick's latencies (a load read 2 bundles after, the special unit's result 3
++  after) and at faster units: p words = eltops.softmax_ref in their low byte; only the scores (the exponential goes over them)
++  and p change in scalar memory"""
+   res = []
+   for P in Ps:
+     prog, _ = A.gen_attention(P)
+@@ -282,20 +285,45 @@ def check_composed_scalar(rng:np.random.Generator, Ps:list[int]) -> list[tuple[i
+     k1 = next(j for j, (_, ws) in enumerate(ins) if j > k0 and opcode(ws[0]) == 0x22)
+     words = [ws[0] for _, ws in ins[k0:k1 + 1]]
+     worst = 0
+-    for latency in (0, 1, 2, 3, 4):
++    for load, sfu in ((2, 3), (1, 1), (0, 0)):
+       x = rng.integers(0, 256, (6, P), dtype=np.uint8)
+       smem = bytearray(A.SMEM_TOP)
+       wv = x.astype(np.uint32) | (rng.integers(0, 1 << 24, (6, P), dtype=np.uint32) << 8)
+       smem[4 * a["s_smem_w"]: 4 * a["s_smem_w"] + 24 * P] = wv.astype("<u4").tobytes()
+-      S.run(words, smem, load_latency=latency)
++      S.run(words, smem, load_latency=load, sfu_latency=sfu)
+       pw = np.frombuffer(bytes(smem[4 * a["p_smem_w"]:4 * a["p_smem_w"] + 24 * P]), "<u4").reshape(6, P)
+       ref = E.softmax_ref(x, q["s"], q["p"], q["beta"]).astype(np.uint32)
+-      worst = max(worst, int(np.abs(pw.astype(np.int64) - (ref * 0x01010101).astype(np.int64)).max()))
+-      if not np.array_equal(np.frombuffer(bytes(smem[4 * a["s_smem_w"]: 4 * a["s_smem_w"] + 24 * P]), "<u4").reshape(6, P), wv):
+-        worst = max(worst, 999)
++      worst = max(worst, int(np.abs(pw.astype(np.int64) - ref.astype(np.int64)).max()))       # p in the low byte, 0 in the others
++      smem[4 * a["s_smem_w"]: 4 * a["s_smem_w"] + 48 * P] = bytes(48 * P)
++      if smem != bytearray(A.SMEM_TOP): worst = max(worst, 999)                                # nothing written past the two blocks
+     res.append((P, None if worst == 0 else f"{worst} LSB"))
+   return res
+ 
++def check_softmax_agree(rng:np.random.Generator, ns:list[int]) -> list[tuple[int, str|None]]:
++  """softmax_words (two scores in flight, p in the low byte of its word) against softmax_words_seq (one score at a time, 4 copies of
++  the byte) on the same random score words, both run by scalar_core.run at the stick's latencies: the same p, with a score zero point
++  or without, with p at a zero point (4 copies again) or without, rows of n words or of n + 4"""
++  res = []
++  for n in ns:
++    worst = 0
++    for rows, M, zp, zp_out in ((6, n, 128, 0), (2, n + 4, 128, 0), (6, n, 0, 0), (3, n + 1, 128, 7)):
++      x = rng.integers(0, 256, (rows, n), dtype=np.uint8)
++      src, dst = 64, 64 + rows * M + 8
++      assert 4 * (dst + rows * M) <= A.SMEM_TOP, (rows, M)
++      got = []
++      for fn in (A.softmax_words_seq, A.softmax_words):
++        smem = bytearray(rng.integers(0, 256, A.SMEM_TOP, dtype=np.uint8))
++        for r in range(rows):
++          wv = x[r].astype(np.uint32) | (rng.integers(0, 1 << 24, n, dtype=np.uint32) << 8)
++          smem[4 * (src + r * M): 4 * (src + r * M + n)] = wv.astype("<u4").tobytes()
++        S.run(fn(rows, n, src, M, dst, zp, 0.25, 48 ** -0.5, 1 / 256, zp_out), smem, load_latency=2, sfu_latency=3)
++        got.append(np.frombuffer(bytes(smem[4 * dst: 4 * (dst + rows * M)]), "<u4").reshape(rows, M)[:, :n].copy())
++      a, b = got
++      spread = (b & 0xff) * np.uint32(0x01010101)                  # without an output zero point: the low byte alone in softmax_words
++      worst = max(worst, int(((b if zp_out else spread) != a).sum()) + (999 if not zp_out and (b >> 8).any() else 0))
++    res.append((n, None if worst == 0 else f"{worst} words differ"))
++  return res
++
+ def check_models(rng:np.random.Generator) -> list[tuple[object, str|None]]:
+   """the bit models against float math on data inside the quantization ranges: scores and p.V within the rounding of their two
+   requantizations, attention within the intermediate quantization (loose bound: a sanity check, the device test is the real one)"""
+@@ -330,8 +358,10 @@ def main(argv:list[str]|None=None) -> int:
+   check_return_path(rep, [2, 7, 40, 64, 256] if args.quick else [2, 3, 4, 7, 9, 40, 41, 64, 100, 170, 256])   # P = 1: not mapped
+   Ps = sample if args.quick else list(range(1, 257))
+   rep.add("gen_attention(P): decodes, seq, host contract, narrow buffers, transfer sizes", [(P, check_composed(P)) for P in Ps])
+-  rep.add("gen_attention's scalar-core softmax (interpreted, load latency 0..4) == eltops.softmax_ref",
++  rep.add("gen_attention's scalar-core softmax (interpreted, the stick's latencies) == eltops.softmax_ref",
+           check_composed_scalar(rng, [1, 2, 7, 64, 255, 256]))
++  rep.add("softmax_words (two scores in flight) = softmax_words_seq (one at a time), interpreted: the same p",
++          check_softmax_agree(rng, sample if args.quick else list(range(1, 65)) + [100, 127, 128, 129, 200, 255, 256]))
+   rep.add("bit models (scores_ref, pv_ref) within rounding of float math", check_models(rng))
+   print("PASS" if rep.ok else "FAIL")
+   return 0 if rep.ok else 1
+diff --git a/test/test_codegen_attention_block.py b/test/test_codegen_attention_block.py
+index 58d680f..cd2fe5d 100644
+--- a/test/test_codegen_attention_block.py
++++ b/test/test_codegen_attention_block.py
+@@ -8,7 +8,7 @@
+ #      matmul's region), the transfer sizes of the scalar-memory paths and broadcasts, and a data-flow check: on every tile, every
+ #      byte an instruction reads was written by an earlier instruction (program order), and the slot copies write exactly row P-1;
+ #      and that these checks catch deliberately broken programs (check_mutations)
+-#   4. the block's scalar-core softmax (interpreted, load latency 0..4) = eltops.softmax_ref
++#   4. the block's scalar-core softmax (interpreted, the stick's latencies) = eltops.softmax_ref
+ #   5. the bit model: RoPE against float rotation, the whole block against float math on a calibrated TinyStories-15M layer
+ #
+ #   python test/test_codegen_attention_block.py [--quick]        or        python -m coral.codegen.attention_block [--quick]
+@@ -320,7 +320,9 @@ def check_mutations(rep:Report):
+   rep.add("the program checks catch broken programs (mutations)", res)
+ 
+ def check_block_scalar(rng:np.random.Generator, Ps:list[int]) -> list[tuple[int, str|None]]:
+-  """the block's scalar-core section (first MOVI of the softmax .. its row branch) run by scalar_core.run on random score words"""
++  """the block's scalar-core section (first MOVI of the softmax .. its row branch) run by scalar_core.run on random score words,
++  at the stick's latencies (a load 2, the special unit 3) and at instantaneous units: p = eltops.softmax_ref in the low byte of
++  its word, nothing written in scalar memory past the scores (the exponential goes over them) and p"""
+   res = []
+   for P in Ps:
+     _, prog, _ = B.gen_attention_block(P)
+@@ -330,15 +332,17 @@ def check_block_scalar(rng:np.random.Generator, Ps:list[int]) -> list[tuple[int,
+     k1 = next(j for j, (_, ws) in enumerate(ins) if j > k0 and opcode(ws[0]) == 0x22)
+     words = [ws[0] for _, ws in ins[k0:k1 + 1]]
+     worst = 0
+-    for latency in (0, 2, 4):
++    for load, sfu in ((2, 3), (0, 0)):
+       x = rng.integers(0, 256, (6, P), dtype=np.uint8)
+       smem = bytearray(A.SMEM_TOP)
+       wv = x.astype(np.uint32) | (rng.integers(0, 1 << 24, (6, P), dtype=np.uint32) << 8)
+       smem[4 * a["s_smem_w"]: 4 * a["s_smem_w"] + 24 * P] = wv.astype("<u4").tobytes()
+-      S.run(words, smem, load_latency=latency)
++      S.run(words, smem, load_latency=load, sfu_latency=sfu)
+       pw = np.frombuffer(bytes(smem[4 * a["p_smem_w"]:4 * a["p_smem_w"] + 24 * P]), "<u4").reshape(6, P)
+       ref = E.softmax_ref(x, q["s"], q["p"], q["beta"]).astype(np.uint32)
+-      worst = max(worst, int(np.abs(pw.astype(np.int64) - (ref * 0x01010101).astype(np.int64)).max()))
++      worst = max(worst, int(np.abs(pw.astype(np.int64) - ref.astype(np.int64)).max()))
++      smem[4 * a["s_smem_w"]: 4 * a["s_smem_w"] + 48 * P] = bytes(48 * P)
++      if smem != bytearray(A.SMEM_TOP): worst = max(worst, 999)
+     res.append((P, None if worst == 0 else f"{worst} LSB"))
+   return res
+ 
+@@ -477,7 +481,7 @@ def main(argv:list[str]|None=None) -> int:
+   Ps = sample if args.quick else list(range(1, 257))
+   rep.add("gen_attention_block(P): decodes, seq, host contract, buffers, wide, transfers, data flow, slot copies", [(P, check_block(P)) for P in Ps])
+   check_mutations(rep)
+-  rep.add("the block's scalar-core softmax (interpreted, load latency 0, 2, 4) == eltops.softmax_ref", check_block_scalar(rng, [1, 2, 7, 64, 256]))
++  rep.add("the block's scalar-core softmax (interpreted, the stick's latencies) == eltops.softmax_ref", check_block_scalar(rng, [1, 2, 7, 64, 256]))
+   check_models(rep)
+   print("PASS" if rep.ok else "FAIL")
+   return 0 if rep.ok else 1
 diff --git a/test/test_codegen_fused_layer.py b/test/test_codegen_fused_layer.py
 new file mode 100644
 index 0000000..cf98a86
@@ -771,3 +1025,47 @@ index 0000000..cf98a86
 +def test_codegen_fused_layer(): assert main(["--quick"]) == 0        # pytest entry point
 +
 +if __name__ == "__main__": sys.exit(main())
+diff --git a/test/test_hw_attention.py b/test/test_hw_attention.py
+index c7c4be6..1c7cf67 100644
+--- a/test/test_hw_attention.py
++++ b/test/test_hw_attention.py
+@@ -93,25 +93,32 @@ def stage_attn(P:int, n:int=3, timing:int=0) -> int:
+   return worst
+ 
+ def stage_attn_smem(P:int, n:int=3) -> int:
+-  """debug variant: the composed program up to the softmax, then the scalar memory's score words and p words to the host"""
++  """debug variant: the composed program up to the softmax, then the scalar memory's p words to the host; and the same program
++  with the softmax taken out, for the score words it starts from (the softmax writes the exponentials over them)"""
+   prog, io = A.gen_attention(P, REAL_Q, debug_smem=True)
+   exe = A.attention_executable(prog, P, io)
++  real, A.softmax_words = A.softmax_words, (lambda *a: [])
++  try:
++    prog0, io0 = A.gen_attention(P, REAL_Q, debug_smem=True)
++    exe0 = A.attention_executable(prog0, P, io0)
++  finally: A.softmax_words = real
+   rng = np.random.default_rng(4 + P)
+   xs = [(gauss(rng, 125, 17, 288), gauss(rng, 121, 20, (P, 288)), gauss(rng, 144, 17.5, (P, 288))) for _ in range(n)]
+-  outs = hw.run(None, exe, [A.attention_inputs(*x) for x in xs], new=True)
++  inputs = [A.attention_inputs(*x) for x in xs]
++  outs, raws = hw.run(None, exe, inputs, new=True), hw.run(None, exe0, inputs, new=True)
+   if (d := __import__("os").environ.get("ATTN_SAVE")):
+     np.savez(f"{d}/attn_smem_P{P}.npz", out=np.stack([np.frombuffer(o, np.uint8) for o in outs]), q=np.stack([x[0] for x in xs]),
+              K=np.stack([x[1] for x in xs]), V=np.stack([x[2] for x in xs]))
+   worst = 0
+-  for i, (o, x) in enumerate(zip(outs, xs)):
+-    w = np.frombuffer(o, "<u4")[:12 * P]
+-    sw, pw = w[:6 * P].reshape(6, P), w[6 * P:].reshape(6, P)
++  for i, (o, raw, x) in enumerate(zip(outs, raws, xs)):
++    pw = np.frombuffer(o, "<u4")[6 * P:12 * P].reshape(6, P)
++    sw = np.frombuffer(raw, "<u4")[:6 * P].reshape(6, P)
+     _, parts = A.attention_ref(*x, REAL_Q, parts=True)
+     print(f"#{i} score words, bytes 1..3 of the first row: {[hex(int(v) >> 8) for v in sw[0]]}")
+     worst = max(worst, report(f"  scores (byte 0) #{i}", (sw & 0xff).astype(np.uint8), parts["s"]))
+     worst = max(worst, report(f"  p words #{i}", (pw & 0xff).astype(np.uint8), parts["p"]))
+-    if not np.all(pw == (pw & 0xff) * 0x01010101):
+-      print("  p words are not 4 copies of their byte")
++    if np.any(pw >> 8):
++      print("  p words have more than their low byte")
+       worst = max(worst, 999)
+   return worst
+ 

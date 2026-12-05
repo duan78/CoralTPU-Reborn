@@ -141,6 +141,16 @@ if __name__ == "__main__":
     (d / "model.tokens.txt").write_text("13 7 13 29934\n", encoding="utf-8-sig")
     check("the list of a checkpoint's tokens is read next to it: ids sorted, each once, its BOM dropped",
           list(lr.tokens_next_to(mck)) == [7, 13, 29934] and lr.tokens_next_to(d / "vide.bin") is None, repr(list(lr.tokens_next_to(mck))))
+    g = d / "g.py"
+    g.write_bytes(b"a = 1\n"); avant = lr._sources_digest([g]); g.write_bytes(b"a = 2\n")
+    check("the cache of the chip programs follows the generator's sources: a file's digest changes with its bytes, the generator's is stable",
+          avant != lr._sources_digest([g]) and len(avant) == 12 and lr._generator_digest() == lr._generator_digest())
+    from coral.codegen import attention as _A
+    cle, reel = lr._programs_key([1, 2], [{}], [{}], False), _A.softmax_words
+    try: _A.softmax_words = _A.softmax_words_seq; cle_seq = lr._programs_key([1, 2], [{}], [{}], False)
+    finally: _A.softmax_words = reel
+    check("... and the softmax the attention is given: another softmax function, another key, the same one again the same key",
+          cle != cle_seq and lr._programs_key([1, 2], [{}], [{}], False) == cle and len(cle) == 12)
     tjs = HERE / "tinycoral" / "models" / "llama2-tokenizer.json"
     if tjs.exists():
       from tokenizers import Tokenizer

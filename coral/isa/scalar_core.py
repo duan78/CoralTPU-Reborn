@@ -6,8 +6,17 @@
 #   memory        enable_vector (12-13) = 2: load s[vs_reg_v1] = smem32[s[imm_size]]; 3: the same with a post-increment of the address
 #                 register (imm_size bit 5 set). v_op (31-35) = 4: store smem32[s[v_offset]] = s[vs_reg]; 8: push s[vs_reg] into the
 #                 host DMA stream (the descriptor issued before, v_op 0xa / 0xc).
-#   special unit  v_op_2 (102-104) = 2 / 3 with source vs_reg_w (105-109) and destination unk_3 (110-114): sfu 2 = reciprocal,
-#                 sfu 3 = exp2 (names from the softmax data flow; precision unknown).
+#   special unit  v_op_2 (102-104) = 2 / 3: s[vs_reg_w (105-109)] = f(s[unk_3 (110-114)]): sfu 2 = reciprocal, sfu 3 = exp2
+#                 (names from the softmax data flow, where edgetpu_compiler writes the same register in both fields). Not rounded
+#                 to nearest: over 4096 values exp2 is 4.8e-6 off at most in relative terms (18 bits kept), recip 1.6e-5 (16 bits).
+#   a bundle carries up to one operation of each slot, and they all run (an ALU op and a load, a store or the special unit;
+#                 edgetpu_compiler's own host DMA code pairs an ALU op with a descriptor push).
+#   latencies     an ALU result may be read in the next bundle, a load's 2 bundles after its own, the special unit's 3 after
+#                 (bench/scalar_cost.py on the stick, 4 December 2026). A bundle in a 0x23 loop is 4 ns;
+#                 a word outside a loop, NOP or working, is about 50 ns while the stick is being fed (16 bytes at the bus's
+#                 300 MB/s: the stream's rate, not the core's) and nothing measurable once it is on the stick (8,192 NOPs sent
+#                 ahead of the input: the same call as none). edgetpu_compiler's softmax sequence is in loops too: 4.1 ns a
+#                 bundle at 256 positions.
 #   0x23 loop     repeat the next `body` words `count` times: count at bits 12-27, body at bit 28 (1 word)
 #   0x22 branch   1 word: relative word offset (15 bits signed) at bit 17, taken when p0 is set (the only form seen; bits 12-16 = 0x11, bit 33)
 # coral.isa.LEN has 8 / 29 words for opcodes 0x03 / 0x22 (statistical guesses); split() here uses the decoded lengths (0x03 = the 17-word op
@@ -53,7 +62,7 @@ def ld(x:int, addr:int, inc:bool=False, **kw) -> int:
   return _w(enable_vector=3 if inc else 2, vs_reg_v1=x, imm_size=addr | (0x20 if inc else 0), **kw)
 def st(addr:int, val:int) -> int: return _w(v_op=4, v_offset=addr, vs_reg=val)   # smem32[s_addr] = s_val
 def push(reg:int, **kw) -> int: return WORD.encode(enable_scalar=1, **({"v_op": 8, "vs_reg": reg} | kw))[0]
-def sfu(op:int, x:int, src:int) -> int: return _w(v_op_2=op, vs_reg_w=src, unk_3=x)  # s_x = f(s_src): 2 reciprocal, 3 exp2
+def sfu(op:int, x:int, src:int) -> int: return _w(v_op_2=op, vs_reg_w=x, unk_3=src)  # s_x = f(s_src): 2 reciprocal, 3 exp2
 RECIP, EXP2 = 2, 3
 NOP = _w()
 def loop(count:int, body:int) -> int:
@@ -74,12 +83,13 @@ def _b(x:float) -> int:
 def _s32(v:int) -> int: return v - (1 << 32) if v >> 31 else v
 
 def run(ws:list[int], smem:bytearray, regs:list[int]|None=None, exp2=None, recip=None, f2i=None, max_steps:int=10**8,
-        load_latency:int=0) -> dict:
+        load_latency:int=0, sfu_latency:int=0) -> dict:
   """execute scalar-core words (0x20 bundles, 0x23 loops, 0x22 branches; anything else is skipped) on `smem` (bytes, little endian
   32-bit words). The float slots compute in float32 (numpy) and round to nearest; exp2 / recip / f2i are the unknown units (defaults:
   correctly rounded 2^x and 1/x, round half to even). load_latency L > 0: a load issued in bundle t writes its register at the end of
-  bundle t + L - 1 (over anything written there in between), so a program that reads it earlier sees the old value; the device's
-  latency is not known (edgetpu_compiler first uses a loaded register 5 bundles later, or 2 in its pipelined push loop).
+  bundle t + L - 1 (over anything written there in between), so a program that reads it earlier sees the old value; sfu_latency, the
+  same for the special unit. The stick: load 2, special unit 3 (4 December 2026); edgetpu_compiler first uses a loaded register
+  5 bundles later, or 2 in its pipelined push loop.
   -> {'regs', 'pred', 'pushed'}"""
   import numpy as np
   F32 = np.float32
@@ -98,7 +108,7 @@ def run(ws:list[int], smem:bytearray, regs:list[int]|None=None, exp2=None, recip
       r = {0x12: x + y, 0x13: x - y, 0x14: x * y, 0x15: max(x, y), 0x16: min(x, y)}[o]
     return _b(float(r))
   def bundle(w):
-    if load_latency:
+    if load_latency or sfu_latency:
       _bundle(w)
       retire()
     else: _bundle(w)
@@ -114,9 +124,10 @@ def run(ws:list[int], smem:bytearray, regs:list[int]|None=None, exp2=None, recip
       if d["enable_vector"] == 3: R[d["imm_size"] & 0x1f] = (a + 1) & 0xffffffff
     if d["v_op"] == 4: smem[4 * srcs["R"][d["v_offset"]]: 4 * srcs["R"][d["v_offset"]] + 4] = srcs["R"][d["vs_reg"]].to_bytes(4, "little")
     elif d["v_op"] == 8: pushed.append(srcs["R"][d["vs_reg"]])
-    if d["v_op_2"] in (RECIP, EXP2):
-      x = _f(srcs["R"][d["vs_reg_w"]])
-      R[d["unk_3"] & 0x1f] = (exp2 if d["v_op_2"] == EXP2 else recip)(x)
+    if d["v_op_2"] in (RECIP, EXP2):                 # on the stick: the source is unk_3, the destination vs_reg_w
+      v = (exp2 if d["v_op_2"] == EXP2 else recip)(_f(srcs["R"][d["unk_3"]]))
+      if sfu_latency: pending.append([sfu_latency, d["vs_reg_w"], v])
+      else: R[d["vs_reg_w"]] = v
     so = d["s_op"]
     if not so: return
     o, x, a = so & 0x1f, d["s_x"], srcs["R"][d["s_y"]]
@@ -142,7 +153,7 @@ def run(ws:list[int], smem:bytearray, regs:list[int]|None=None, exp2=None, recip
       continue
     if op == 0x22:
       off = (w >> 17) & 0x7fff
-      if load_latency: retire()
+      if load_latency or sfu_latency: retire()
       pc += (off - 0x8000 if off & 0x4000 else off) if P[0] else 1
       continue
     if op == 0x20: bundle(w)

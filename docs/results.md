@@ -430,3 +430,58 @@ What the first run of the comparison showed:
 - MobileDet answers one way the first time it runs after a reset and another way from then on — 1,234 of its 8,136 box bytes, by 4 at most; 5,453 of its 185,094 score bytes, by 8 — and a third way after other programs have run: it reads chip memory before writing it. Google's runtime does the same, run for run; here, the same at 250 and 500 MHz.
 
 `bench\postprocess.py` gives host_graph's TFLite_Detection_PostProcess the official kernel's answer (litert runs the operator, reduced to a model of its own) on the same bytes: the traffic model, SSD MobileNet v2 and MobileDet, one picture and 40 random draws each, 8-bit and float inputs alike. Before, the boxes were bounded to the picture before the suppression, and from the 17th detection on a few differed; now every count, class, score and corner is the kernel's — the corners host_graph reports bounded, where the kernel's leave the picture.
+
+## 4 December 2026: what the scalar core costs, and the attention's softmax up to 3.3 times shorter
+
+The attention's softmax runs on the chip's scalar core, one score at a time, in the sequence edgetpu_compiler emits for it (`softmax_words_seq`): 51 bundles a score, in three passes over each row. `bench\scalar_cost.py` measures what that core costs, with small programs of ours (the host's 256 bytes brought to scalar memory, then scalar loops), so that a shorter sequence could be written from facts:
+
+| On the scalar core, at 500 MHz | Measured |
+|---|---|
+| A bundle in a 0x23 loop | 4.0 ns, an ALU operation, a load, a store or the special unit's alike; 2.2 ns for the loop itself |
+| A word outside a loop, a NOP or a working one | about 50 ns while the stick is being fed: 16 bytes at the bus's 300 MB/s, the stream's rate and not the core's (`bench\scalar_cost.py straight`: 8,192 NOPs in a row 52.6 ns each, as many additions 53.8, as many products and sums 41.8, the spread being the drift of one call); nothing measurable once it is on the stick: 8,192 NOPs sent ahead of the input make the same call as none |
+| An ALU result | right in the next bundle |
+| A loaded register | right 2 bundles after its load: 1 NOP |
+| The special unit's result | right 3 bundles after its instruction: 2 NOPs |
+| A bundle holding an ALU operation and a load, a store or the unit's | both run, at the price of one |
+| A fence with nothing to drain | reset17 13 ns beyond a NOP, a drain 6 ns, a scsync 50 ns, a signal fence 484 ns |
+| exp2, 4,096 values | 51 bit-identical to numpy's float32, the others at most 57 ulp off: a relative error of 4.8e-6 at most (18 bits kept), 1.35e-6 on average |
+| recip, 4,096 values | 20 bit-identical, at most 186 ulp off: 1.6e-5 at most (16 bits), 5.2e-6 on average |
+| i2f, fmul, fmax | exact, 4,096 of 4,096 |
+| f2i | rounds half to even |
+
+`softmax_words` (`coral\codegen\attention.py`) keeps the compiler's float32 operations and their order, so `eltops.softmax_ref` stays its bit model, and does the same work in 15 bundles a score: two scores at a time, a load riding with an arithmetic operation, a store with the sum that follows it. The largest is taken over the raw bytes (i2f is exact and keeps their order) and dequantized once: 3 bundles. Each exponential is stored over its score and summed in order: 8. The probability is made from the stored exponential instead of a second exponential: 4.
+
+| 6 rows | 16 positions | 64 positions | 256 positions |
+|---|---|---|---|
+| One softmax, the compiler's sequence | 26.5 µs | 86.2 µs | 323.5 µs |
+| One softmax, `softmax_words` | 11.2 µs | 29.7 µs | 98.5 µs |
+| The whole attention program, o to the host, the compiler's sequence | 344 µs | 472 µs | 1286 µs |
+| The whole attention program, `softmax_words` | 299 µs | 440 µs | 1065 µs |
+
+The p words are the compiler's sequence's at every count of positions from 1 to 256 (`bench\scalar_cost3.py words`: 24 sizes, Gaussian bytes and uniform ones), and o is the same. `coral.isa.scalar_core.run`, the interpreter, takes the latencies as measured; the tests run both sequences through it at the stick's latencies and find the same p at 71 sizes.
+
+What the measurements corrected:
+
+- p was four copies of its byte, so that the p·V multiplication found it on every lane of its word; with p in the low byte alone the product is the same (o identical at 16, 64 and 256 positions).
+- The special unit reads `s[unk_3]` and writes `s[vs_reg_w]`: 4,096 values through each layout give the answer of `unk_3`. The compiler writes the same register in both.
+- The 4 NOPs after each load and the NOP after each exponential are more than the core needs: 1 and 2.
+
+On the whole model (TinyStories-15M, the chip path with the conversation's memory kept; `bench\scalar_cost3.py model`), the outputs are the same position by position on 256 positions (x_out and every k'|v: not a byte differs) and a 172-token story is the same text.
+
+| | The compiler's sequence | `softmax_words` |
+|---|---|---|
+| A call, no chunk sent ahead: average over 256 positions | 4.29 ms | 3.67 ms |
+| the same, over the first 8 positions | 2.08 ms | 2.01 ms |
+| the same, over the last 32 positions | 5.58 ms | 4.36 ms |
+| The call as the story path makes it (its first instruction chunk sent ahead): average over a 172-token story | 2.64 ms | 2.35 ms |
+| the same, over the last 32 tokens | 3.09 ms | 2.59 ms |
+| The story | 273 tokens/s | 284 tokens/s |
+| | 198 words/s | 206 words/s |
+
+The story's speeds are the medians of 5 runs each, alternating, a process a run (265 to 286 against 275 to 304 tokens/s). From one session to the next the whole machine drifts by 7 %, so runs of one session only compare. A call of that story, with `softmax_words`, takes 1.74 ms on the stick (1.0 over its first positions, 2.1 over its last 32) and the host 1.54 ms between two calls, timed call by call; the step's own count, 2.35 and 0.85 to 0.9, gave the stick the 0.2 to 0.5 ms in which a thread is started to send the next program's chunk. The garbage collector takes nothing there (4 collections in a story, the same speed with it frozen or off). The page's model, TinyStories-FR-11M, on a 122-token story from a French prompt: 310 -> 334 tokens/s and 236 -> 249 words/s (medians of 2 runs each). A call gains less than the softmax alone does (1.15 of 1.35 ms on the 256th position without a chunk sent ahead, 0.5 of 0.9 around the 172nd with one): where the rest goes is the next measurement. A call still has 1.7 ms that do not depend on the length, and its scores and p.V grow with the length as the softmax used to (0.14 and 0.13 ms a layer at 256 positions).
+
+Where the rest goes, measured on the way. A word of instruction already on the stick costs nothing: a program with 8,192 NOPs outside a loop answers in 0.20 ms when they arrived 0.2 ms before the input (0.17 without them) and in 0.58 ms when they arrive during the execution; after 20 ms of rest the same calls take 0.34 and 0.37: the stick wakes up. The whole program at 16 positions takes 2.05 ms without its first chunk sent ahead, 2.15 ms when it is sent right before the call, 1.52 ms when it arrived 5 ms before (at 8 positions 1.97, 2.23 and 1.42 ms; at 64, 3.18, 3.40 and 2.80). On the story path, timed call by call: the thread that sends the next chunk starts 0.3 ms after a call, its write lasts 0.87 ms (302 MB/s) and ends 0.2 ms before the next call, which waits for it 0.05 ms. So a call is 1.74 ms and the host 1.54, of which 0.2 to 0.5 in starting that thread, 0.3 to 0.55 in the classifier (37 MB through OpenBLAS) and 0.14 in the embedding's and rope's formulas. Sending the chunk from within the call, behind its words, was tried: the stick takes it behind a small program (15 calls, the same output), but behind the whole model's program the call never answered, and the stick had to be unplugged (13:36). The last layer with `softmax_words`, stage by stage: at 16 positions 0.10 ms for q, 0.12 for the projections, 0.15 for p.V, 0.25 for the end; at 256, 0.15 for the scores, 0.14 for the softmax, 0.19 for p.V, 0.11 for the gather.
+
+The session that was to measure this left the stick without an answer (3:33): a story ends with the next program's first instruction chunk already on the stick, and the benchmark that followed, in the same process, put its own words behind it. `coral.runtime.flush` now finishes a program begun before any other word reaches the stick. The same script, unchanged, then ran from end to end, and after every story of these sessions the stick had a program begun.
+
+A cache met on the way. The page keeps its programs in a file under a key that did not depend on the code: the key now takes the generator's sources and the softmax it is given (two softmaxes compared through one cache ran the same programs).
