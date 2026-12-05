@@ -13,19 +13,19 @@ The stick runs very small language models, from Python 3.12 on Windows, with not
 
 ## What the stick does, in numbers
 
-Measured on 28 November 2026 on this stick and this PC, at 500 MHz. Words per second: alone, then several stories generated in parallel.
+Measured on 28 November 2026 on this stick and this PC, at 500 MHz. Tokens per second (the logs of that day say so: this table said words per second until 5 December 2026): alone, then several stories generated in parallel.
 
 | Model | Weight of the layers | How it runs | Alone | In parallel | Context |
 |---|---|---|---|---|---|
 | TinyStories-260K | 0.23 MB | one matrix per program | 76 | 3,850 (128) | 512 |
-| **TinyStories-15M** | 5.97 MB | **the whole transformer on the chip**; fused blocks for batches | **300** (80 words), 186 (200 words) | 770 to 885 (128), 1,470 (256) | 256 |
-| TinyStories-42M | 25.3 MB | one matrix per program, weights streamed over USB at every step | 8.5 | 135 (32) | 1,024 |
+| **TinyStories-15M** | 5.97 MB | **the whole transformer on the chip**; fused blocks for batches | **300** (80 tokens), 186 (200 tokens) | 770 to 885 (128), 1,470 (256) | 256 |
+| TinyStories-42M | 25.3 MB | one matrix per program, its weights kept on the chip since 2 December (they crossed USB at every step on the 28th) | 8.5 | 135 (32) | 1,024 |
 
 - **Quality of the 15M on the chip**: over 2,890 words of 16 stories, perplexity 2.22, against 1.94 for the model in float; it picks the same word as the float model 85 % of the time.
-- **Against the processor**: the 15M in float on one core of this PC does 62 words/s alone and 620 for 256 texts. The stick beats it only from 8 texts in parallel, except with the whole transformer on the chip (300 words/s alone: 5 times the processor).
-- **Heat slows nothing down**: 150 s of stories in a row at 500 MHz, 192 to 196 words/s over every 20 s, from the first word to the last.
+- **Against the processor**: the 15M in float on one core of this PC does 62 tokens/s alone and 620 for 256 texts. The stick beats it only from 8 texts in parallel, except with the whole transformer on the chip (300 tokens/s alone: 5 times the processor).
+- **Heat slows nothing down**: 150 s of stories in a row at 500 MHz, 192 to 196 tokens/s over every 20 s, from the first word to the last.
 
-Since that table, 5 December 2026 on the same stick and the same PC, in both units: the 15M with the whole transformer on the chip, one prompt, 387 tokens/s and 281 words/s over a 172-token story (4.5 times the processor alone); its 128 prompts in parallel 1,910 to 1,980 tokens/s and 1,427 to 1,479 words/s (the processor: 620 words/s for 256 texts); the 42M 10 tokens/s and 8 words/s alone, 114 to 125 and 85 to 93 for 32 prompts. The French model, TinyStories-FR-11M: 402 tokens/s and 306 words/s on the chip; 8 prompts in parallel 1,311 and 1,015 with one program a layer and the list of its tokens ([docs\results.md](results.md)). The 300 words/s alone of the table above was over a story of 80 words, whose positions are small.
+Since that table, 5 December 2026 on the same stick and the same PC, in both units: the 15M with the whole transformer on the chip, one prompt, 387 tokens/s and 281 words/s over a 172-token story (6.3 times the processor alone); its 128 prompts in parallel 1,910 to 1,980 tokens/s and 1,427 to 1,479 words/s (the processor: 554 tokens/s for 128 texts, 620 for 256); the 42M 10 tokens/s and 8 words/s alone, 114 to 125 and 85 to 93 for 32 prompts. The French model, TinyStories-FR-11M: 402 tokens/s and 306 words/s on the chip; 8 prompts in parallel 1,311 and 1,015 with one program a layer and the list of its tokens ([docs\results.md](results.md)). The 300 tokens/s alone of the table above was over a story of 80 tokens, whose positions are small; the same 80 tokens give 443 on the 5th, and the benchmark of that day (`bench\llm_check.py`) 2,351 tokens/s against 831 on 128 prompts.
 
 ## Getting started
 

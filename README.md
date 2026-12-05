@@ -105,13 +105,13 @@ Measured on 28 November 2026, on one stick and one PC (Windows 11, Ryzen AI, USB
 | DeepLab v3, on the chip | 20 ms (796 ms with Google's stack) |
 | TinyStories-15M, one prompt, whole model on the chip | 387 tokens/s (281 words/s) |
 | TinyStories-15M, 128 prompts in parallel | 1,910 to 1,980 tokens/s (1,427 to 1,479 words/s) |
-| TinyStories-42M (25 MB of layers, streamed over USB at every step) | 10 tokens/s (8 words/s) alone, 114 to 125 tokens/s (85 to 93 words/s) for 32 in parallel |
+| TinyStories-42M (25 MB of layers, one matrix per program, its weights kept on the chip) | 10 tokens/s (8 words/s) alone, 114 to 125 tokens/s (85 to 93 words/s) for 32 in parallel |
 | TinyStories-FR-11M, one prompt, whole model on the chip | 402 tokens/s (306 words/s) |
 | TinyStories-FR-11M, 8 prompts in parallel | 1,311 tokens/s (1,015 words/s) with one program a layer and the list of its tokens; 785 tokens/s (607 words/s) with three programs a layer |
 
 Since 5 December 2026 the host takes 0.74 ms between two calls instead of 1.08 (one thread a stick for the chunks sent ahead, tables for the call's inputs, 8 threads for the classifier): the same stories, the old and the new code alternating in one session, went from 350 to 387 tokens/s and from 253 to 281 words/s for the 15M, from 371 to 402 tokens/s and from 282 to 306 words/s for the French model ([docs\results.md](docs/results.md)). From one session to the next the same code measures differently (284 tokens/s for the 15M on 4 December): runs of one session compare.
 
-The rows in parallel are whole runs of the 5 December 2026 too (200 tokens at most, the reading of the prompt included). The 15M's 128 prompts went from 770 to 885 words/s on 28 November to 1,427 to 1,479; until the 5th those two figures of the 28th stood under "tokens/s" in this table, and they were words/s. The 42M's 32 prompts are slower than on the 28th (85 to 93 words/s against 135): its steps are tinygrad's, and why was not sought. OpenBLAS at 8 or at 32 threads changes nothing in parallel (2 % at most on 128 prompts).
+The rows in parallel are whole runs of the 5 December 2026 too (200 tokens at most, the reading of the prompt included). The benchmark of 28 November (`bench\llm_check.py`), run unchanged on the 5th, gives 443 tokens/s against 303 for one prompt of the 15M over 80 tokens, 2,351 against 831 tokens/s for its 128 prompts (54 against 154 ms a step), 10.2 against 8.5 for one prompt of the 42M and 152 against 135 for its 32. OpenBLAS at 8 or at 32 threads changes nothing in parallel (2 % at most on 128 prompts).
 
 On a single sequence the stick does not beat a recent processor in float when every matrix has its own program: that is tinycoral's author's finding too. Its interest is in parallel processing, and on a small host.
 
