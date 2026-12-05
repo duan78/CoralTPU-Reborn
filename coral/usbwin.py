@@ -2,7 +2,7 @@
 # i/o; AsyncBatch queues every bulk IN before any OUT starts, as the libusb path does (coral/usbdev.py)
 import ctypes, os, time, uuid
 from ctypes import wintypes as wt
-from tinygrad.helpers import DEBUG
+from coral.debug import DEBUG
 
 k32, setupapi, winusb, cfgmgr = (ctypes.WinDLL(n, use_last_error=True) for n in ("kernel32", "setupapi", "winusb", "cfgmgr32"))
 def bind(dll, name, restype, *argtypes):

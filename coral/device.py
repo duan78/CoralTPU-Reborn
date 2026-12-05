@@ -6,7 +6,7 @@ except ImportError: import msvcrt   # windows
 from coral.usbdev import USBDevice
 from coral.dfu import ensure_firmware, APP_VID, APP_PID
 from coral.regs import REGS
-from tinygrad.helpers import DEBUG
+from coral.debug import DEBUG
 
 TAG_INSTRUCTIONS, TAG_INPUT, TAG_PARAMETERS, TAG_OUTPUT, TAG_INT0 = 0, 1, 2, 3, 4
 EP_OUT, EP_DATA_IN, EP_EVENT_IN = 0x01, 0x81, 0x82
