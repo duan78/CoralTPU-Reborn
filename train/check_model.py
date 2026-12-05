@@ -150,6 +150,68 @@ if __name__ == "__main__":
   born = [t.name for t in threading.enumerate() if t.ident not in t0]
   check("the chunks sent ahead are submitted by the caller, no thread is started however many (coral.runtime.prefetch)",
         not born and not RT.pending(tpu6) and chip6.log == ([inst(eb)] + in_b) * 6 and not RT._AHEAD, f"{born} {chip6.log[:2]}")
+  # the USB lot itself (coral.usbwin.AsyncBatch), Windows only, behind a WinUSB that answers at once: begin() submits (the INs first)
+  # and returns, end() gives what run() gave; a short read goes on behind the others of its pipe; a request that fails is said by
+  # end(), one that never comes is said at its deadline and the others are cancelled; then the model's path on the real lot
+  if sys.platform == "win32":
+    import ctypes, time
+    import coral.usbwin as UW
+    VU, ETAT, ANNULE = [], {"court": False, "echec": False, "jamais": False}, []        # what the WinUSB stand-in sees
+    def fini(ov, n:int):                                   # what the system does at a request's end: its result in the record, its event set
+      o = ctypes.cast(ov, ctypes.POINTER(UW.OVERLAPPED))[0]
+      o.Internal, o.InternalHigh = 0, n
+      ctypes.windll.kernel32.SetEvent(o.hEvent)
+    def faux_write(h, ep, ptr, n, moved, ov):
+      VU.append(("out", ep, ctypes.string_at(ptr, n)[:8]))
+      if ETAT["jamais"]: ctypes.set_last_error(UW.ERROR_IO_PENDING); ctypes.cast(ov, ctypes.POINTER(UW.OVERLAPPED))[0].Internal = UW.STATUS_PENDING
+      elif ETAT["echec"]: ctypes.set_last_error(2)
+      else: fini(ov, n); ctypes.set_last_error(UW.ERROR_IO_PENDING)
+      return False                                        # pending, as an overlapped transfer is
+    def faux_read(h, ep, ptr, n, moved, ov):
+      VU.append(("in", ep, n))
+      if ETAT["court"]: ETAT["court"] = False; n //= 2
+      if ep == EP_EVENT_IN: ctypes.memmove(ptr, bytes(12) + bytes([TAG_INT0 & 0xF]) + bytes(3), 16)
+      fini(ov, n); ctypes.set_last_error(UW.ERROR_IO_PENDING)
+      return False
+    vrai_write, vrai_read = UW._Write, UW._Read
+    UW._Write, UW._Read = faux_write, faux_read
+    dev = type("Dev", (), {})(); dev.winusb, dev.file = 1, 1
+    dev._cancel = lambda h, ep: ANNULE.append(ep)
+    lot = UW.AsyncBatch(dev, 8)
+    try:
+      tete = struct.pack("<II", 8, TAG_PARAMETERS)
+      p = lot.begin([(EP_OUT, tete + b"abcdefgh"), (EP_DATA_IN, 8), (EP_EVENT_IN, 16)])
+      vu, r = list(VU), lot.end(p)
+      ok1 = [(s, ep) for s, ep, _ in vu] == [("in", EP_DATA_IN), ("in", EP_EVENT_IN), ("out", EP_OUT)] and vu[2][2] == tete \
+        and r[0] is None and r[1] == bytes(8) and len(r[2]) == 16 and r[2][12] == (TAG_INT0 & 0xF)
+      VU.clear(); ETAT["court"] = True
+      r = lot.run([(EP_DATA_IN, 8)])
+      ok2 = [(s, ep, n) for s, ep, n in VU] == [("in", EP_DATA_IN, 8), ("in", EP_DATA_IN, 4)] and r == [bytes(8)]
+      VU.clear(); ETAT["echec"] = True
+      try: lot.run([(EP_OUT, b"\x00" * 8)]); echec = ""
+      except RuntimeError as e: echec = str(e)
+      ETAT["echec"] = False; ANNULE.clear(); t0 = time.perf_counter(); ETAT["jamais"] = True
+      try: lot.end(lot.begin([(EP_OUT, b"\x00" * 8), (EP_DATA_IN, 8)], 150)); jamais = ""
+      except RuntimeError as e: jamais = str(e)
+      ETAT["jamais"] = False
+      attente = time.perf_counter() - t0
+      # the model's path: the chunk sent ahead is written at prefetch(), the input packet and the reads follow in the call
+      VU.clear()
+      tpu9 = type("Tpu", (), {})(); tpu9.usb, tpu9.batch = dev, UW.AsyncBatch(dev, 8)
+      RT.prefetch(tpu9, eb)
+      avant = list(VU); VU.clear()
+      out = RT.run_executable(tpu9, eb, db, prefetched=True)
+      suite = [(s, ep, n) for s, ep, n in VU]
+      ok3 = avant == [("out", EP_OUT, struct.pack("<II", len(eb.bitstreams[0].data), TAG_INSTRUCTIONS))] and len(out) == 288 \
+        and suite == [("in", EP_DATA_IN, 288), ("in", EP_EVENT_IN, 16), ("out", EP_OUT, struct.pack("<II", 1440, TAG_INPUT))] and not RT._AHEAD
+    finally:
+      UW._Write, UW._Read = vrai_write, vrai_read
+      lot.close()
+    check("the USB lot split into begin() and end(): submitted at begin(), a short read asked again behind, a failed request and one past its "
+          "deadline said by end() (the others cancelled), the model's chunk sent ahead written at prefetch() (coral.usbwin.AsyncBatch, Windows)",
+          ok1 and ok2 and "ep 0x1" in echec and "no such device" in echec and "timed out" in jamais and attente >= 0.14 and ANNULE == [EP_OUT]
+          and ok3, f"{ok1} {ok2} {echec!r} {jamais!r} {attente * 1e3:.0f} ms {ANNULE} {avant} {suite}")
+  else: print("INFO  the USB lot (coral.usbwin) is Windows only: not checked here")
   # the host's tables (stories_chip.Chip.inputs): the formulas' bytes, at every position, for either quantization
   try:
     import stories_chip
