@@ -8,7 +8,7 @@
 [![built on tinycoral and tinygrad](https://img.shields.io/badge/built%20on-tinycoral%20%2B%20tinygrad-8A2BE2)](#credits-and-licenses)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-**Give a Google Coral USB Accelerator a second life.** Run a 15M-parameter language model at 300 tokens/s, serve it through an OpenAI-compatible API, train your own tiny model on a CPU, and run the models you compiled years ago — from Python 3.12 on Windows, on a fully open toolchain, with no libusb and no 2021 driver.
+**Give a Google Coral USB Accelerator a second life.** Run a 15M-parameter language model at 387 tokens/s (281 words/s), serve it through an OpenAI-compatible API, train your own tiny model on a CPU, and run the models you compiled years ago — from Python 3.12 on Windows, on a fully open toolchain, with no libusb and no 2021 driver.
 
 ![The chat on the stick, and the OpenAI-compatible server asked through the official openai client](docs/images/demo.png)
 
@@ -82,7 +82,7 @@ Measured on 28 November 2026, on one stick and one PC (Windows 11, Ryzen AI, USB
 | Waiting for the stick by polling (30 November) | on Windows the thread that talks to the stick no longer sleeps between the calls of a batch step (`CORAL_SPIN`, 200 us): **16 % more tokens over 4 rows with a decoding guide** on the private model (363 → 420 tokens/s), 14 % over 16 rows without a guide, 3 % on the whole-model path; the texts are the same; `CORAL_SPIN=0` sleeps as before |
 | One program per layer (30 November) | a whole layer (matmuls, additions, norms, activation, the next layer's q, k, v) as ONE Edge TPU program, built by tinycoral's own generator (`coral/codegen/fused_layer.py`): **byte-identical to Google's compiler, checked on the stick with all six layers resident**; in the batch path a step goes from 18 calls to 6: **+26 % over 16 rows, +34 % over 4** on the private model of the evening; a checkpoint fine-tuned under its quantizations (`train\qat.py --paths layers`) keeps what the page writes (900 texts of 150 subjects: retention and language as with three programs) and carries a `<stem>.layers` file that makes every server take this path; for any other checkpoint `--layers` stays an option, off by default (docs\results.md) |
 | A checkpoint fine-tuned under the stick's 8 bits (`train\qat.py`) | on the stick the gap to the float model goes from +0.061 to +0.033 nats for one prompt, +0.068 to +0.035 in batches; the float model gives 0.010 |
-| **A French model, ready to run (3 December 2026)** | **TinyStories-FR-11M**: the six layers of TinyStories-15M around a French vocabulary of 16,384 pieces — 1.44 tokens a word, against 1.85 in Llama-2's — trained from random weights on 800 million tokens of FineWeb-2, then on 50 million of French TinyStories: 25 minutes of one rented A100, from the shard to the two checkpoints, open data only. On the stick, **249 words/s alone (334 tokens/s), the whole transformer on the chip**, 493 over 8 stories in parallel (638 tokens/s), no decoding guide. It comes with the base it was fine-tuned from, to start a French model of your own (docs\results.md) |
+| **A French model, ready to run (3 December 2026)** | **TinyStories-FR-11M**: the six layers of TinyStories-15M around a French vocabulary of 16,384 pieces — 1.44 tokens a word, against 1.85 in Llama-2's — trained from random weights on 800 million tokens of FineWeb-2, then on 50 million of French TinyStories: 25 minutes of one rented A100, from the shard to the two checkpoints, open data only. On the stick, **306 words/s alone (402 tokens/s), the whole transformer on the chip**, 493 over 8 stories in parallel (638 tokens/s), no decoding guide. It comes with the base it was fine-tuned from, to start a French model of your own (docs\results.md) |
 
 | What is still blocked, or not verified | Why |
 |---|---|
@@ -103,11 +103,13 @@ Measured on 28 November 2026, on one stick and one PC (Windows 11, Ryzen AI, USB
 | MobileNet v1 224, compiled by Google | 2.14 ms at 500 MHz (3.66 ms with Google's stack at 250 MHz) |
 | SSD COCO, end to end | 12 to 16 ms |
 | DeepLab v3, on the chip | 20 ms (796 ms with Google's stack) |
-| TinyStories-15M, one prompt, whole model on the chip | 300 tokens/s (215 words/s) |
+| TinyStories-15M, one prompt, whole model on the chip | 387 tokens/s (281 words/s) |
 | TinyStories-15M, 128 prompts in parallel | 770 to 885 tokens/s |
 | TinyStories-42M (25 MB of layers, streamed over USB at every step) | 8.5 tokens/s alone, 135 for 32 in parallel |
-| TinyStories-FR-11M, one prompt, whole model on the chip | 334 tokens/s (249 words/s) |
+| TinyStories-FR-11M, one prompt, whole model on the chip | 402 tokens/s (306 words/s) |
 | TinyStories-FR-11M, 8 prompts in parallel | 638 tokens/s (493 words/s) |
+
+Since 5 December 2026 the host takes 0.74 ms between two calls instead of 1.08 (one thread a stick for the chunks sent ahead, tables for the call's inputs, 8 threads for the classifier): the same stories, the old and the new code alternating in one session, went from 350 to 387 tokens/s and from 253 to 281 words/s for the 15M, from 371 to 402 tokens/s and from 282 to 306 words/s for the French model ([docs\results.md](docs/results.md)). From one session to the next the same code measures differently (284 tokens/s for the 15M on 4 December): runs of one session compare.
 
 On a single sequence the stick does not beat a recent processor in float when every matrix has its own program: that is tinycoral's author's finding too. Its interest is in parallel processing, and on a small host.
 

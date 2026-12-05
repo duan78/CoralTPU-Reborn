@@ -8,7 +8,7 @@
 [![bâti sur tinycoral et tinygrad](https://img.shields.io/badge/b%C3%A2ti%20sur-tinycoral%20%2B%20tinygrad-8A2BE2)](#crédits-et-licences)
 [![Licence : MIT](https://img.shields.io/badge/Licence-MIT-yellow.svg)](LICENSE)
 
-**Donner une seconde vie à une clé Google Coral USB Accelerator.** Faire tourner un modèle de langage de 15 millions de paramètres à 300 jetons/s, le servir par une API au format OpenAI, entraîner votre propre mini modèle sur un processeur, et relancer les modèles compilés il y a des années — depuis Python 3.12 sous Windows, sur une chaîne entièrement ouverte, sans libusb ni pilote de 2021.
+**Donner une seconde vie à une clé Google Coral USB Accelerator.** Faire tourner un modèle de langage de 15 millions de paramètres à 387 jetons/s (281 mots/s), le servir par une API au format OpenAI, entraîner votre propre mini modèle sur un processeur, et relancer les modèles compilés il y a des années — depuis Python 3.12 sous Windows, sur une chaîne entièrement ouverte, sans libusb ni pilote de 2021.
 
 ![Le chat sur la clé, et le serveur au format OpenAI interrogé par le client officiel openai](docs/images/demo.png)
 
@@ -82,7 +82,7 @@ Mesuré le 28 novembre 2026, sur une clé et un PC (Windows 11, Ryzen AI, USB 3)
 | Attendre la clé en tournant (30 novembre) | sous Windows, le fil qui parle à la clé ne s'endort plus entre les appels d'un pas de lot (`CORAL_SPIN`, 200 µs) : **16 % de jetons en plus sur 4 lignes avec un guide de décodage** sur le modèle privé (363 → 420 jetons/s), 14 % sur 16 lignes sans guide, 3 % sur le chemin entier ; mêmes textes ; `CORAL_SPIN=0` dort comme avant |
 | Un programme par couche (30 novembre) | une couche entière (produits de matrices, additions, normes, activation, les q, k, v de la couche suivante) en UN seul programme, construit par le générateur de tinycoral lui-même (`coral/codegen/fused_layer.py`) : **octet pour octet celui du compilateur de Google, vérifié sur la clé avec les six couches en cache** ; dans le chemin par lots un pas passe de 18 à 6 appels : **+26 % sur 16 lignes, +34 % sur 4** sur le modèle privé du soir ; un point de contrôle ajusté sous ses quantifications (`train\qat.py --paths layers`) garde ce qu'écrit la page (900 textes sur 150 sujets : rétention et langue comme avec trois programmes) et porte un fichier `<nom>.layers` qui fait prendre ce chemin à tous les serveurs ; pour tout autre point de contrôle, `--layers` reste une option, hors service par défaut (docs\results.md) |
 | Un point de contrôle ajusté sous les 8 bits de la clé (`train\qat.py`) | sur la clé, l'écart au modèle flottant passe de +0,061 à +0,033 nats pour un prompt seul, de +0,068 à +0,035 par lots ; le modèle flottant perd 0,010 |
-| **Un modèle français, prêt à tourner (3 décembre 2026)** | **TinyStories-FR-11M** : les six couches de TinyStories-15M autour d'un vocabulaire français de 16 384 pièces — 1,44 jeton par mot, contre 1,85 dans celui de Llama-2 — entraîné depuis des poids aléatoires sur 800 millions de jetons de FineWeb-2, puis sur 50 millions de TinyStories français : 25 minutes d'une A100 louée, du shard aux deux points de contrôle, données ouvertes seulement. Sur la clé, **249 mots/s seul (334 jetons/s), le transformeur entier sur la puce**, 493 sur 8 histoires en parallèle (638 jetons/s), sans guide de décodage. Il vient avec le socle sur lequel il a été ajusté, pour lancer un modèle français à vous (docs\results.fr.md) |
+| **Un modèle français, prêt à tourner (3 décembre 2026)** | **TinyStories-FR-11M** : les six couches de TinyStories-15M autour d'un vocabulaire français de 16 384 pièces — 1,44 jeton par mot, contre 1,85 dans celui de Llama-2 — entraîné depuis des poids aléatoires sur 800 millions de jetons de FineWeb-2, puis sur 50 millions de TinyStories français : 25 minutes d'une A100 louée, du shard aux deux points de contrôle, données ouvertes seulement. Sur la clé, **306 mots/s seul (402 jetons/s), le transformeur entier sur la puce**, 493 sur 8 histoires en parallèle (638 jetons/s), sans guide de décodage. Il vient avec le socle sur lequel il a été ajusté, pour lancer un modèle français à vous (docs\results.fr.md) |
 
 | Ce qui reste bloqué ou à vérifier | Pourquoi |
 |---|---|
@@ -103,11 +103,13 @@ Mesuré le 28 novembre 2026, sur une clé et un PC (Windows 11, Ryzen AI, USB 3)
 | MobileNet v1 224, compilé par Google | 2,14 ms à 500 MHz (3,66 ms avec la pile de Google à 250 MHz) |
 | SSD COCO, de bout en bout | 12 à 16 ms |
 | DeepLab v3, sur la puce | 20 ms (796 ms avec la pile de Google) |
-| TinyStories-15M, un prompt seul, le modèle entier sur la puce | 300 jetons/s (215 mots/s) |
+| TinyStories-15M, un prompt seul, le modèle entier sur la puce | 387 jetons/s (281 mots/s) |
 | TinyStories-15M, 128 prompts en parallèle | de 770 à 885 jetons/s |
 | TinyStories-42M (25 Mo de couches, poids circulant par USB à chaque pas) | 8,5 jetons/s seul, 135 pour 32 en parallèle |
-| TinyStories-FR-11M, un prompt seul, le modèle entier sur la puce | 334 jetons/s (249 mots/s) |
+| TinyStories-FR-11M, un prompt seul, le modèle entier sur la puce | 402 jetons/s (306 mots/s) |
 | TinyStories-FR-11M, 8 prompts en parallèle | 638 jetons/s (493 mots/s) |
+
+Depuis le 5 décembre 2026, l'hôte prend 0,74 ms entre deux appels au lieu de 1,08 (un fil par clé pour les blocs envoyés en avance, des tables pour les entrées de l'appel, 8 fils pour le classifieur) : les mêmes histoires, l'ancien et le nouveau code en alternance dans une même séance, passent de 350 à 387 jetons/s et de 253 à 281 mots/s pour le 15M, de 371 à 402 jetons/s et de 282 à 306 mots/s pour le modèle français ([docs\results.fr.md](docs/results.fr.md)). D'une séance à l'autre le même code ne mesure pas pareil (284 jetons/s pour le 15M le 4 décembre) : seuls les passages d'une même séance se comparent.
 
 Sur une seule séquence, la clé ne bat pas un processeur récent en flottant quand chaque matrice a son programme : c'est aussi le constat de l'auteur de tinycoral. Son intérêt est dans le traitement en parallèle, et sur un petit hôte.
 
