@@ -69,7 +69,7 @@ Mesuré le 28 novembre 2026, sur une clé et un PC (Windows 11, Ryzen AI, USB 3)
 | Détection d'objets et classification d'images en Python 3.12, avec les modèles compilés de Google | SSD COCO : 12 à 14 ms par image à 500 MHz, décodage compris ; MobileNet v2 : 2,4 ms |
 | Détections de host_graph contre l'opération officielle du runtime TFLite actuel, sur les mêmes octets | modèle de circulation, SSD MobileNet v2 et MobileDet : une image et 40 tirages aléatoires chacun, mêmes nombre, classes, scores et coins (`bench\postprocess.py`) ; jusqu'au 4 décembre 2026 les boîtes étaient bornées avant la suppression, et quelques-unes des dernières détections différaient |
 | Matrices entières générées par tinycoral, 25 formes (jusqu'à 1024 × 4096) | identiques au bit près, 0,3 s |
-| TinyStories-15M : toutes les matrices sur la puce | texte cohérent ; de 770 à 885 mots/s cumulés sur 128 histoires en parallèle |
+| TinyStories-15M : toutes les matrices sur la puce | texte cohérent ; de 1 427 à 1 479 mots/s (de 1 910 à 1 980 jetons/s) cumulés sur 128 histoires en parallèle |
 | TinyStories-15M : **le transformeur entier sur la puce**, un appel par mot | **300 mots/s** (186 sur une histoire de 200 mots) |
 | Un modèle de langage utilisable : bibliothèque, chat dans le terminal, serveur d'API au format OpenAI | vérifié avec le client officiel d'OpenAI ; de 260K à 42M paramètres, en 150 s en continu sans ralentir |
 | En continu | 20 s à 250 MHz et 30 s à 500 MHz sans dérive, sorties identiques du premier au dernier appel |
@@ -82,7 +82,7 @@ Mesuré le 28 novembre 2026, sur une clé et un PC (Windows 11, Ryzen AI, USB 3)
 | Attendre la clé en tournant (30 novembre) | sous Windows, le fil qui parle à la clé ne s'endort plus entre les appels d'un pas de lot (`CORAL_SPIN`, 200 µs) : **16 % de jetons en plus sur 4 lignes avec un guide de décodage** sur le modèle privé (363 → 420 jetons/s), 14 % sur 16 lignes sans guide, 3 % sur le chemin entier ; mêmes textes ; `CORAL_SPIN=0` dort comme avant |
 | Un programme par couche (30 novembre) | une couche entière (produits de matrices, additions, normes, activation, les q, k, v de la couche suivante) en UN seul programme, construit par le générateur de tinycoral lui-même (`coral/codegen/fused_layer.py`) : **octet pour octet celui du compilateur de Google, vérifié sur la clé avec les six couches en cache** ; dans le chemin par lots un pas passe de 18 à 6 appels : **+26 % sur 16 lignes, +34 % sur 4** sur le modèle privé du soir ; un point de contrôle ajusté sous ses quantifications (`train\qat.py --paths layers`) garde ce qu'écrit la page (900 textes sur 150 sujets : rétention et langue comme avec trois programmes) et porte un fichier `<nom>.layers` qui fait prendre ce chemin à tous les serveurs ; pour tout autre point de contrôle, `--layers` reste une option, hors service par défaut (docs\results.md) |
 | Un point de contrôle ajusté sous les 8 bits de la clé (`train\qat.py`) | sur la clé, l'écart au modèle flottant passe de +0,061 à +0,033 nats pour un prompt seul, de +0,068 à +0,035 par lots ; le modèle flottant perd 0,010 |
-| **Un modèle français, prêt à tourner (3 décembre 2026)** | **TinyStories-FR-11M** : les six couches de TinyStories-15M autour d'un vocabulaire français de 16 384 pièces — 1,44 jeton par mot, contre 1,85 dans celui de Llama-2 — entraîné depuis des poids aléatoires sur 800 millions de jetons de FineWeb-2, puis sur 50 millions de TinyStories français : 25 minutes d'une A100 louée, du shard aux deux points de contrôle, données ouvertes seulement. Sur la clé, **306 mots/s seul (402 jetons/s), le transformeur entier sur la puce**, 493 sur 8 histoires en parallèle (638 jetons/s), sans guide de décodage. Il vient avec le socle sur lequel il a été ajusté, pour lancer un modèle français à vous (docs\results.fr.md) |
+| **Un modèle français, prêt à tourner (3 décembre 2026)** | **TinyStories-FR-11M** : les six couches de TinyStories-15M autour d'un vocabulaire français de 16 384 pièces — 1,44 jeton par mot, contre 1,85 dans celui de Llama-2 — entraîné depuis des poids aléatoires sur 800 millions de jetons de FineWeb-2, puis sur 50 millions de TinyStories français : 25 minutes d'une A100 louée, du shard aux deux points de contrôle, données ouvertes seulement. Sur la clé, **306 mots/s seul (402 jetons/s), le transformeur entier sur la puce**, 1 015 sur 8 histoires en parallèle (1 311 jetons/s), sans guide de décodage. Il vient avec le socle sur lequel il a été ajusté, pour lancer un modèle français à vous (docs\results.fr.md) |
 
 | Ce qui reste bloqué ou à vérifier | Pourquoi |
 |---|---|
@@ -104,12 +104,14 @@ Mesuré le 28 novembre 2026, sur une clé et un PC (Windows 11, Ryzen AI, USB 3)
 | SSD COCO, de bout en bout | 12 à 16 ms |
 | DeepLab v3, sur la puce | 20 ms (796 ms avec la pile de Google) |
 | TinyStories-15M, un prompt seul, le modèle entier sur la puce | 387 jetons/s (281 mots/s) |
-| TinyStories-15M, 128 prompts en parallèle | de 770 à 885 jetons/s |
-| TinyStories-42M (25 Mo de couches, poids circulant par USB à chaque pas) | 8,5 jetons/s seul, 135 pour 32 en parallèle |
+| TinyStories-15M, 128 prompts en parallèle | de 1 910 à 1 980 jetons/s (de 1 427 à 1 479 mots/s) |
+| TinyStories-42M (25 Mo de couches, poids circulant par USB à chaque pas) | 10 jetons/s (8 mots/s) seul, de 114 à 125 jetons/s (de 85 à 93 mots/s) pour 32 en parallèle |
 | TinyStories-FR-11M, un prompt seul, le modèle entier sur la puce | 402 jetons/s (306 mots/s) |
-| TinyStories-FR-11M, 8 prompts en parallèle | 638 jetons/s (493 mots/s) |
+| TinyStories-FR-11M, 8 prompts en parallèle | 1 311 jetons/s (1 015 mots/s) avec un programme par couche et la liste de ses jetons ; 785 jetons/s (607 mots/s) avec trois programmes par couche |
 
 Depuis le 5 décembre 2026, l'hôte prend 0,74 ms entre deux appels au lieu de 1,08 (un fil par clé pour les blocs envoyés en avance, des tables pour les entrées de l'appel, 8 fils pour le classifieur) : les mêmes histoires, l'ancien et le nouveau code en alternance dans une même séance, passent de 350 à 387 jetons/s et de 253 à 281 mots/s pour le 15M, de 371 à 402 jetons/s et de 282 à 306 mots/s pour le modèle français ([docs\results.fr.md](docs/results.fr.md)). D'une séance à l'autre le même code ne mesure pas pareil (284 jetons/s pour le 15M le 4 décembre) : seuls les passages d'une même séance se comparent.
+
+Les lignes en parallèle sont des passages entiers du 5 décembre 2026 eux aussi (200 jetons au plus, la lecture de l'invite comprise). Les 128 prompts du 15M passent de 770 à 885 mots/s le 28 novembre à 1 427 à 1 479 ; jusqu'au 5, ces deux chiffres du 28 se sont trouvés sous « jetons/s » dans cette table, et c'étaient des mots/s. Les 32 prompts du 42M sont plus lents que le 28 (85 à 93 mots/s contre 135) : ses pas sont ceux de tinygrad, et pourquoi n'a pas été cherché. OpenBLAS à 8 ou à 32 fils ne change rien en parallèle (2 % au plus sur 128 prompts).
 
 Sur une seule séquence, la clé ne bat pas un processeur récent en flottant quand chaque matrice a son programme : c'est aussi le constat de l'auteur de tinycoral. Son intérêt est dans le traitement en parallèle, et sur un petit hôte.
 
