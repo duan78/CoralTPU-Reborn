@@ -421,5 +421,59 @@ if __name__ == "__main__":
                      env={**os.environ, "MOCKCORAL": "1"})
   msg = (r.stderr.strip().splitlines() or r.stdout.strip().splitlines() or [""]) if r.returncode else (r.stdout.strip().splitlines() or [""])
   check("the lean batch path (numpy) and tinygrad's steps give the same logits, MOCKCORAL=1", r.returncode == 0, msg[-1][:160])
+  # the package alone, as `pip install .` gives it (4 December 2026: without tinygrad it could not even be imported, and it
+  # looked for its files in folders that exist only in a checkout of the repository)
+  import contextlib, hashlib, io
+  from coral import paths, model_files as MF
+  r = subprocess.run([sys.executable, "-c", "import sys; sys.modules['tinygrad'] = None; import coral.device, coral.runtime, coral.usbwin, coral.usbdev, "
+                      "coral_reborn, llm_reborn, stories_chip, get_models; print('alone')"], capture_output=True, text=True, encoding="utf-8", errors="replace", cwd=str(HERE))
+  check("the driver, the runtime and the modules import without tinygrad (what `pip install .` alone installs)", r.returncode == 0 and "alone" in r.stdout,
+        (r.stderr.strip().splitlines() or [""])[-1][:160])
+  basenames = {k.lower(): v for k, v in MF.FILES.items()}
+  lu = [(n, HERE / "tinycoral" / "models" / n) for n in ("stories15M.bin", "tokenizer.bin")]
+  mauvais = [n for n, p in lu if not (basenames[n.lower()][1] == p.stat().st_size and basenames[n.lower()][2] == hashlib.sha256(p.read_bytes()).hexdigest())]
+  check("the manifest knows the checkpoint and the vocabulary these checks read: size and SHA-256", not mauvais, f"{mauvais} differ")
+  env_models = os.environ.get("CORALTPU_MODELS")
+  root, pkg, state, user_dir = paths.ROOT, paths.PACKAGE, paths._state, paths.user_dir
+  try:
+    with tempfile.TemporaryDirectory() as d:
+      tmp = pathlib.Path(d)
+      paths.user_dir = lambda what: tmp / "user" / what
+      os.environ["CORALTPU_MODELS"] = str(tmp / "elsewhere")
+      a = paths.models_dir(); os.environ.pop("CORALTPU_MODELS")
+      paths.ROOT = tmp / "checkout"
+      b = paths.models_dir()                                   # no models folder next to the package: the user's
+      (tmp / "checkout" / "tinycoral" / "models").mkdir(parents=True)
+      c = paths.models_dir()
+      check("where the models are looked for: CORALTPU_MODELS, else a checkout's tinycoral\\models, else a folder of the user's (made when needed)",
+            a == tmp / "elsewhere" and b == tmp / "user" / "models" and not b.exists() and c == tmp / "checkout" / "tinycoral" / "models", f"{a} ; {b} ; {c}")
+      paths._state = None; paths.PACKAGE = tmp / "state"
+      check("the lock and the hung marker: the package's folder when it can be written", paths.state_dir() == tmp / "state" and paths.state_dir().is_dir(), str(paths.state_dir()))
+      (tmp / "state" / "blocker").write_text("a file where the package's folder should be"); paths._state = None; paths.PACKAGE = tmp / "state" / "blocker" / "coral"
+      check("... and a folder of the user's when it cannot (an installation for every account)", paths.state_dir() == tmp / "user" / "state", str(paths.state_dir()))
+      # a model the package knows, asked for the first time: its files are fetched into an empty folder
+      empty = tmp / "first use"; os.environ["CORALTPU_MODELS"] = str(empty)
+      out = io.StringIO()
+      with contextlib.redirect_stdout(out): got = MF.ensure_model("tinystories260k")
+      files = sorted(p.name for p in empty.iterdir()) if empty.is_dir() else []
+      whole = got and files == ["stories260K.bin", "tok512.bin"] and all(MF._sha256(empty / f) == MF.FILES[f][2] for f in files)
+      out2 = io.StringIO()
+      with contextlib.redirect_stdout(out2): again = MF.ensure_model("tinystories260k") and MF.ensure_model("amodelofmine") is False
+      if not whole and "failed:" in out.getvalue() and not os.environ.get("CI"):
+        print(f"INFO  a model's files could not be fetched here (no network?): {out.getvalue().strip().splitlines()[-1][:150]}")
+      else:
+        check("a model the package knows is fetched the first time it is asked for (size and SHA-256 checked), and left alone after; an unknown name fetches nothing",
+              whole and again and "fetching" not in out2.getvalue() and len(list(empty.iterdir())) == 2, f"{files} ; {out.getvalue().strip()[:200]}")
+      (empty / "tok512.bin").write_bytes(b"corrupt")
+      out3 = io.StringIO()
+      with contextlib.redirect_stdout(out3): again = MF.fetch("tok512.bin")
+      if "failed:" not in out3.getvalue() or os.environ.get("CI"):
+        check("a file that differs from what the manifest knows is fetched again", again and MF._sha256(empty / "tok512.bin") == MF.FILES["tok512.bin"][2])
+      r = subprocess.run([sys.executable, str(HERE / "get_models.py"), "tinystories260k"], capture_output=True, text=True, encoding="utf-8", errors="replace", cwd=str(HERE))
+      check("get_models.py is the same from a console (what is there is left alone)", r.returncode == 0 and "done" in r.stdout and len(list(empty.iterdir())) == 2, (r.stdout.strip().splitlines() or [""])[-1][:120])
+  finally:
+    paths.ROOT, paths.PACKAGE, paths._state, paths.user_dir = root, pkg, state, user_dir
+    os.environ.pop("CORALTPU_MODELS", None)
+    if env_models is not None: os.environ["CORALTPU_MODELS"] = env_models
   print("ALL PASS" if ok else "FAILURES", flush=True)
   sys.exit(0 if ok else 1)

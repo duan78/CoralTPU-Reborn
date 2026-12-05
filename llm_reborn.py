@@ -10,9 +10,10 @@
 import os, sys, json, re, time, hashlib, heapq, pathlib, struct, threading
 import numpy as np
 
+from coral import paths, model_files
 HERE = pathlib.Path(__file__).resolve().parent
 TINYCORAL = HERE / "tinycoral"
-MODELS = TINYCORAL / "models"
+MODELS = paths.models_dir()                               # coral/paths.py: a checkout's tinycoral\models, CORALTPU_MODELS, or the user's folder
 KNOWN = {"tinystories15m": ("stories15M.bin", "tokenizer.bin"),          # 15M parameters, 6 layers of 5.97 MB: every path runs
          "tinystories260k": ("stories260K.bin", "tok512.bin"),          # 260K parameters, 8 heads over 4 of memory
          "tinystories42m": ("stories42M.bin", "tokenizer.bin"),         # 42M: 25 MB of layers, too much for the chip
@@ -29,7 +30,9 @@ CANDIDATS = 256                                       # what a sample is drawn a
 
 
 def model_path(model:str|pathlib.Path) -> pathlib.Path:
-  """a name of KNOWN, a file name in tinycoral/models, or a path"""
+  """a name of KNOWN, a file name in the models folder, or a path. A model coral.model_files knows (the TinyStories
+  ones, the French ones) is fetched into that folder the first time it is asked for"""
+  if isinstance(model, str): model_files.ensure_model(model)
   p = MODELS / KNOWN[model.lower()][0] if isinstance(model, str) and model.lower() in KNOWN else pathlib.Path(model)
   if not p.is_file(): p = MODELS / model
   if not p.is_file(): raise FileNotFoundError(f"no checkpoint for {model!r}: looked next to this file, in {MODELS}, and among {sorted(KNOWN)}")
@@ -240,6 +243,7 @@ def calibrate(path:pathlib.Path, cfg:dict, w:dict, tok:Tokenizer, text:str=CALIB
   h.update(json.dumps([cfg, text]).encode())
   key = h.hexdigest()[:12]
   cache = MODELS / f"calib_reborn_{key}.json"
+  MODELS.mkdir(parents=True, exist_ok=True)
   if cache.exists(): return {k: tuple(v) for k, v in json.loads(cache.read_text()).items()}
   from tinygrad import Tensor
   use_compiler()                                   # build() reads tinygrad's extra/models/llama.py: on the path only once this ran (1 December 2026: a checkpoint never calibrated before, in a fine-tune that skips the chip path)
@@ -626,6 +630,7 @@ def chip_programs(Ps:list[int], qm:list, qb:list, pl:list, workers:int=8, local:
   from coral.codegen import layer as LY
   key = _programs_key(Ps, qm, qb, local)
   cache = MODELS / f"chip_programs_{key}.pickle"
+  MODELS.mkdir(parents=True, exist_ok=True)
   if cache.exists():
     with cache.open("rb") as f: return pickle.load(f)
   st, out = time.perf_counter(), {}

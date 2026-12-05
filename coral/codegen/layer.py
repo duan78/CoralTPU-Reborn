@@ -14,12 +14,15 @@ from coral.isa import f32, bits_f32, eltwise as EL
 from coral.codegen import attention as A, attention_block as B, eltops as E
 
 DM, HD, NH, DH = 288, 768, 6, 48
-ROOT = pathlib.Path(__file__).resolve().parents[2]
-MODELS = ROOT / "models" if (ROOT / "models").is_dir() else ROOT / "tinycoral" / "models"   # where get_models.py / tinycoral put them
+from coral import paths, model_files
+MODELS = paths.models_dir()                                   # coral/paths.py: where get_models.py and tinycoral put them, else the user's folder
 
 # ***** the float model (llama2.c's TinyStories-15M in float64 numpy, batch 1, KV cache) *****
 def load_checkpoint(path:pathlib.Path=MODELS / "stories15M.bin") -> tuple[dict, dict]:
   """karpathy's llama2.c checkpoint -> (config, float32 weights: emb, att_norm, wq, wk, wv, wo, ffn_norm, w1, w2, w3, norm, out)"""
+  path = pathlib.Path(path)
+  if not path.is_file() and not model_files.ensure_model(path.name):   # TinyStories, the French models: fetched on first use
+    raise FileNotFoundError(f"no checkpoint {path}: {path.name} is not a file coral.model_files knows how to fetch")
   raw = path.read_bytes()
   dim, hidden, n_layers, n_heads, n_kv, vocab, seq_len = struct.unpack("7i", raw[:28])
   shared, vocab, hs = vocab > 0, abs(vocab), dim // n_heads

@@ -13,7 +13,8 @@ import collections, sys, json, time, hashlib, pathlib, argparse
 import numpy as np
 ROOT = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
-MODELS = ROOT / "models" if (ROOT / "models").is_dir() else ROOT / "tinycoral" / "models"
+from coral import paths, model_files
+MODELS = paths.models_dir()                                # coral/paths.py: this checkout's tinycoral\models, CORALTPU_MODELS, or the user's folder
 from coral.codegen import layer as LY
 
 class Tokenizer:
@@ -46,6 +47,7 @@ def calibration(w:dict, n:int=8, T:int=200, seed:int=0) -> tuple[list[dict], lis
   """(main, bos) quantization (layer.calibrate_split) from n float stories of up to T tokens"""
   key = hashlib.sha1(f"chip {n} {T} {seed} {w['emb'].shape} {float(w['norm'].sum()):.6f}".encode()).hexdigest()[:12]
   cache = MODELS / f"calib_chip_{key}.json"
+  MODELS.mkdir(parents=True, exist_ok=True)
   if cache.exists():
     d = json.loads(cache.read_text())
     tup = lambda qs: [{k: tuple(v) if isinstance(v, list) else v for k, v in q.items()} for q in qs]
@@ -203,6 +205,7 @@ if __name__ == "__main__":
   ap.add_argument("--check", default=None, help="compare every device call with the bit model; save the first difference in this directory")
   args = ap.parse_args()
   cfg, w = LY.load_checkpoint()
+  model_files.ensure_model("tokenizer.bin")
   tok = Tokenizer(MODELS / "tokenizer.bin", cfg["vocab"])
   qm, qb = calibration(w)
   if args.eval:
