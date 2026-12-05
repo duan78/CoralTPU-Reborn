@@ -7,6 +7,10 @@ tinycoral-fused/
 # python
 __pycache__/
 *.pyc
+# what `pip install .` and `pip wheel .` leave in a checkout
+build/
+dist/
+*.egg-info/
 
 # the pictures examples/detect.py annotates
 detections/
@@ -28,6 +32,9 @@ runs/
 *.npz
 *.npy
 *.bin
+# except the stick's USB firmware: libedgetpu's (Apache 2.0, the LICENSE next to it), 10 783 bytes. It travels with the package,
+# and it is what boots the stick after a replug (5 December 2026: a clone of the repository had none, nor had the wheel)
+!coral/firmware/*.bin
 *.db
 # passages of a private corpus, and what belongs to a checkpoint: they live next to it, outside the tree
 *.calib.txt
