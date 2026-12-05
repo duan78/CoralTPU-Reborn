@@ -17,7 +17,7 @@ import coral, coral.runtime, coral.device, coral_reborn, llm_reborn, stories_chi
 if os.name == "nt": import coral.usbwin               # elsewhere the libusb bindings come through tinygrad: not alone there
 from coral import paths, model_files
 where = pathlib.Path(coral.__file__).resolve().parent
-assert not where.is_relative_to(HERE), f"the package still comes from the checkout ({where}): this checks the installed one"
+assert where.parent.name == "site-packages" and where != (HERE / "coral").resolve(), f"the package does not come from what pip installed ({where}): this checks the installed one"
 print(f"the package from {where}", flush=True)
 fw = where / "firmware" / "apex_latest_single_ep.bin"
 assert fw.is_file() and fw.stat().st_size == 10783, f"the USB firmware does not travel with the installed package ({fw})"
