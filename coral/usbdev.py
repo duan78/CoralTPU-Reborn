@@ -1,9 +1,12 @@
-# libusb through tinygrad's bindings: control and bulk transfers, and AsyncBatch, which queues all of a program's transfers at once
+# libusb through tinygrad's bindings: control and bulk transfers, and AsyncBatch, which queues all of a program's transfers at once.
+# Windows takes none of it: WinUSB answers with the same names (coral/usbwin.py, imported at the end), so there tinygrad is not
+# needed to open a stick (4 December 2026: `pip install .` alone could not)
 import ctypes, functools, os, time
-WIN = os.name == "nt"   # windows: WinUSB answers with the same names (coral/usbwin.py, imported at the end), no libusb
-if not WIN: from tinygrad.runtime.autogen import libusb
-from tinygrad.runtime.support import c
-from tinygrad.helpers import DEBUG
+WIN = os.name == "nt"
+if not WIN:
+  from tinygrad.runtime.autogen import libusb
+  from tinygrad.runtime.support import c
+from coral.debug import DEBUG
 
 def checked(fn, msg=None):
   @functools.wraps(fn)

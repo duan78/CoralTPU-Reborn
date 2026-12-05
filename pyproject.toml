@@ -4,13 +4,16 @@ build-backend = "setuptools.build_meta"
 
 # The `coral` package (the USB driver, the runtime, the instruction set and the program generator: tinycoral at its commit 6079494,
 # MIT, see coral\LICENSE, with this project's Windows port, runtime fixes and generator work), the USB firmware it boots the stick
-# with, and the three modules of this repository. What it does not bring: tinygrad, wanted at the commit tinycoral was developed
-# against (setup.cmd installs it from its repository) and the CORAL plugin (`python -m coral.install`).
-#   setup.cmd            once: everything, in a virtual environment
-#   pip install .        the package alone (the stick's driver and runtime, vision, the language model's host side)
+# with, and the modules of this repository. What it does not bring: tinygrad, wanted at the commit tinycoral was developed
+# against (the extra `tinygrad`, or setup.cmd), and the CORAL plugin (`python -m coral.install` once tinygrad is there).
+# Since 5 December 2026 the package alone opens a stick on Windows (no tinygrad in the driver), knows where to keep its files
+# when it is installed, and fetches the model files it knows the first time they are asked for.
+#   setup.cmd                          once: everything, in a virtual environment
+#   pip install .                      the package alone: the stick's driver and runtime, vision, the language model's host side
+#   pip install "coraltpu-reborn[tinygrad]"    with tinygrad at its commit (training, the batch paths)
 [project]
 name = "coraltpu-reborn"
-version = "0.4.0"
+version = "0.5.0"
 description = "Give a Google Coral USB Accelerator a second life: vision models compiled for the Edge TPU, a language model on the stick, training, from Python 3.12 on Windows"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -24,12 +27,21 @@ dependencies = [
   "tflite>=2.14",           # coral_reborn.py reads the models' graphs
 ]
 
+[project.optional-dependencies]
+# A reference to a repository goes into a wheel installed from a file or an address (pip clones it); an index like PyPI
+# refuses it, so these extras would change the day the package went there
+tinygrad = ["tinygrad @ git+https://github.com/tinygrad/tinygrad@d2892164e20e9c53350abaa7e7a8cc7b7376f8d4"]
+train = ["torch", "tokenizers"]
+
+[project.scripts]
+coraltpu-models = "get_models:main"
+
 [project.urls]
 Homepage = "https://github.com/duan78/CoralTPU-Reborn"
 Issues = "https://github.com/duan78/CoralTPU-Reborn/issues"
 
 [tool.setuptools]
-py-modules = ["coral_reborn", "host_graph", "llm_reborn", "stories_chip"]
+py-modules = ["coral_reborn", "host_graph", "llm_reborn", "stories_chip", "get_models"]
 packages = ["coral", "coral.isa", "coral.codegen"]
 
 [tool.setuptools.package-data]

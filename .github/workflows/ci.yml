@@ -2,8 +2,9 @@
 # llama2.c export against tinygrad, the stick's tokenizer against Hugging Face's, the calibration text, the boot tasks'
 # probe, the two batch paths under MOCKCORAL=1 (train\check_model.py). The last two import the coral package, which is in this
 # repository (coral\, vendored from tinycoral on 3 December 2026): the workflow installs it with tinygrad at the commit
-# tinycoral was developed against, as setup.cmd does. The rest needs the hardware: it is measured by hand and
-# written up in the README and in docs\.
+# tinycoral was developed against, as setup.cmd does. The second job installs the wheel alone in a new environment, as someone
+# who does not develop the repository would, and runs its first use without a stick. The rest needs the hardware: it is
+# measured by hand and written up in the README and in docs\.
 name: ci
 permissions:
   contents: read
@@ -47,8 +48,32 @@ jobs:
         uses: actions/cache@v4
         with:
           path: tinycoral/models
-          key: coral-models-${{ hashFiles('get_models.py') }}
+          key: coral-models-${{ hashFiles('coral/model_files.py', 'get_models.py') }}
       - name: TinyStories-15M and its vocabulary
         run: python get_models.py
       - name: the checks without the stick
         run: python train/check_model.py
+
+  # the package as someone who does not develop it gets it: the wheel in a new environment, with nothing else (no tinygrad, no
+  # torch, no checkout of tinycoral), on its first use (tools\wheel_smoke.py: TinyStories-15M and Google's classifier are
+  # fetched, then used as far as one can without a stick). Windows only: elsewhere the driver's libusb bindings come through tinygrad
+  the-wheel-alone:
+    name: "The wheel alone, windows-latest"
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: the wheel, then nothing else in a new environment
+        run: |
+          python -m pip install -q --upgrade pip
+          python -m pip wheel -q . --no-deps -w dist
+          python -m venv alone
+          alone/Scripts/python -m pip install -q dist/*.whl
+          alone/Scripts/python -m pip list
+      - name: the installed package's first use, without a stick (MOCKCORAL=1), its models fetched into a folder of the user's
+        run: MOCKCORAL=1 alone/Scripts/python tools/wheel_smoke.py "$RUNNER_TEMP/home"

@@ -6,7 +6,8 @@ except ImportError: import msvcrt   # windows
 from coral.usbdev import USBDevice
 from coral.dfu import ensure_firmware, APP_VID, APP_PID
 from coral.regs import REGS
-from tinygrad.helpers import DEBUG
+from coral import paths
+from coral.debug import DEBUG
 
 TAG_INSTRUCTIONS, TAG_INPUT, TAG_PARAMETERS, TAG_OUTPUT, TAG_INT0 = 0, 1, 2, 3, 4
 EP_OUT, EP_DATA_IN, EP_EVENT_IN = 0x01, 0x81, 0x82
@@ -20,8 +21,8 @@ CLOCKS = {"max": (0, 0), "high": (1, 1), "medium": (2, 1), "low": (3, 1)}
 def bits(v:int, lo:int, n:int) -> int: return (v >> lo) & ((1 << n) - 1)
 def setbits(v:int, lo:int, n:int, x:int) -> int: return (v & ~(((1 << n) - 1) << lo)) | ((x & ((1 << n) - 1)) << lo)
 
-ROOT = pathlib.Path(__file__).resolve().parent                 # the package's folder: the lock and the hung marker live in it
-LOCK, HUNG = ROOT / ".coral.lock", ROOT / ".coral.hung"
+_S = paths.state_dir()                                         # the package's folder when it can be written, else the user's (coral/paths.py)
+LOCK, HUNG = _S / ".coral.lock", _S / ".coral.hung"
 
 def mark_hung(why:str):
   """a transfer failed: the device may be hung. The next EdgeTPU() re-initializes the chip and runs a canary program

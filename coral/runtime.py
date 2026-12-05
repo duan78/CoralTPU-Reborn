@@ -1,7 +1,7 @@
 # run DarwiNN executables on the Edge TPU by following the compiler's DMA hints
 from __future__ import annotations
 import os, struct, threading, time, weakref
-from tinygrad.helpers import DEBUG
+from coral.debug import DEBUG
 from coral.device import EdgeTPU, TAG_INSTRUCTIONS, TAG_INPUT, TAG_PARAMETERS, TAG_INT0, EP_OUT, EP_DATA_IN, EP_EVENT_IN
 from coral.executable import Executable
 
