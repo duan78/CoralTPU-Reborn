@@ -13,19 +13,19 @@ La clé fait tourner de très petits modèles de langage, en Python 3.12 sous Wi
 
 ## Ce que la clé fait, en chiffres
 
-Mesuré le 28 novembre 2026 sur cette clé et ce PC, à 500 MHz. Mots par seconde : seul, puis plusieurs histoires générées en parallèle.
+Mesuré le 28 novembre 2026 sur cette clé et ce PC, à 500 MHz. Jetons par seconde (les journaux de ce jour-là le disent : cette table a dit des mots par seconde jusqu'au 5 décembre 2026) : seul, puis plusieurs histoires générées en parallèle.
 
 | Modèle | Poids des couches | Comment il tourne | Seul | En parallèle | Contexte |
 |---|---|---|---|---|---|
 | TinyStories-260K | 0,23 Mo | une matrice par programme | 76 | 3 850 (128) | 512 |
-| **TinyStories-15M** | 5,97 Mo | **tout le transformeur sur la puce** ; blocs fusionnés pour les lots | **300** (80 mots), 186 (200 mots) | de 770 à 885 (128), 1 470 (256) | 256 |
-| TinyStories-42M | 25,3 Mo | une matrice par programme, poids circulant par USB à chaque pas | 8,5 | 135 (32) | 1 024 |
+| **TinyStories-15M** | 5,97 Mo | **tout le transformeur sur la puce** ; blocs fusionnés pour les lots | **300** (80 jetons), 186 (200 jetons) | de 770 à 885 (128), 1 470 (256) | 256 |
+| TinyStories-42M | 25,3 Mo | une matrice par programme, ses poids gardés sur la puce depuis le 2 décembre (ils traversaient USB à chaque pas le 28) | 8,5 | 135 (32) | 1 024 |
 
 - **Qualité du 15M sur la puce** : sur 2 890 mots de 16 histoires, perplexité 2,22, contre 1,94 pour le modèle en flottant ; il choisit le même mot que le flottant dans 85 % des cas.
-- **Contre le processeur** : le 15M en flottant sur un cœur de ce PC fait 62 mots/s seul et 620 pour 256 textes. La clé ne le bat qu'à partir de 8 textes en parallèle, sauf avec le transformeur entier sur la puce (300 mots/s seul, soit 5 fois le processeur).
-- **La chaleur ne ralentit rien** : 150 s d'histoires en continu à 500 MHz, de 192 à 196 mots/s par tranche de 20 s, du premier au dernier mot.
+- **Contre le processeur** : le 15M en flottant sur un cœur de ce PC fait 62 jetons/s seul et 620 pour 256 textes. La clé ne le bat qu'à partir de 8 textes en parallèle, sauf avec le transformeur entier sur la puce (300 jetons/s seul, soit 5 fois le processeur).
+- **La chaleur ne ralentit rien** : 150 s d'histoires en continu à 500 MHz, de 192 à 196 jetons/s par tranche de 20 s, du premier au dernier mot.
 
-Depuis cette table, le 5 décembre 2026 sur la même clé et le même PC, dans les deux unités : le 15M avec le transformeur entier sur la puce, un prompt seul, 387 jetons/s et 281 mots/s sur une histoire de 172 jetons (4,5 fois le processeur seul) ; ses 128 prompts en parallèle de 1 910 à 1 980 jetons/s et de 1 427 à 1 479 mots/s (le processeur : 620 mots/s pour 256 textes) ; le 42M 10 jetons/s et 8 mots/s seul, de 114 à 125 et de 85 à 93 pour 32 prompts. Le modèle français, TinyStories-FR-11M : 402 jetons/s et 306 mots/s sur la puce ; 8 prompts en parallèle 1 311 et 1 015 avec un programme par couche et la liste de ses jetons ([docs\results.fr.md](results.fr.md)). Les 300 mots/s seuls de la table ci-dessus, c'était sur une histoire de 80 mots, dont les positions sont petites.
+Depuis cette table, le 5 décembre 2026 sur la même clé et le même PC, dans les deux unités : le 15M avec le transformeur entier sur la puce, un prompt seul, 387 jetons/s et 281 mots/s sur une histoire de 172 jetons (6,3 fois le processeur seul) ; ses 128 prompts en parallèle de 1 910 à 1 980 jetons/s et de 1 427 à 1 479 mots/s (le processeur : 554 jetons/s pour 128 textes, 620 pour 256) ; le 42M 10 jetons/s et 8 mots/s seul, de 114 à 125 et de 85 à 93 pour 32 prompts. Le modèle français, TinyStories-FR-11M : 402 jetons/s et 306 mots/s sur la puce ; 8 prompts en parallèle 1 311 et 1 015 avec un programme par couche et la liste de ses jetons ([docs\results.fr.md](results.fr.md)). Les 300 jetons/s seuls de la table ci-dessus, c'était sur une histoire de 80 jetons, dont les positions sont petites ; les mêmes 80 jetons donnent 443 le 5, et le benchmark de ce jour-là (`bench\llm_check.py`) 2 351 jetons/s contre 831 sur 128 prompts.
 
 ## Mise en route
 

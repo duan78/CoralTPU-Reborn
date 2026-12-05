@@ -105,13 +105,13 @@ Mesuré le 28 novembre 2026, sur une clé et un PC (Windows 11, Ryzen AI, USB 3)
 | DeepLab v3, sur la puce | 20 ms (796 ms avec la pile de Google) |
 | TinyStories-15M, un prompt seul, le modèle entier sur la puce | 387 jetons/s (281 mots/s) |
 | TinyStories-15M, 128 prompts en parallèle | de 1 910 à 1 980 jetons/s (de 1 427 à 1 479 mots/s) |
-| TinyStories-42M (25 Mo de couches, poids circulant par USB à chaque pas) | 10 jetons/s (8 mots/s) seul, de 114 à 125 jetons/s (de 85 à 93 mots/s) pour 32 en parallèle |
+| TinyStories-42M (25 Mo de couches, une matrice par programme, ses poids gardés sur la puce) | 10 jetons/s (8 mots/s) seul, de 114 à 125 jetons/s (de 85 à 93 mots/s) pour 32 en parallèle |
 | TinyStories-FR-11M, un prompt seul, le modèle entier sur la puce | 402 jetons/s (306 mots/s) |
 | TinyStories-FR-11M, 8 prompts en parallèle | 1 311 jetons/s (1 015 mots/s) avec un programme par couche et la liste de ses jetons ; 785 jetons/s (607 mots/s) avec trois programmes par couche |
 
 Depuis le 5 décembre 2026, l'hôte prend 0,74 ms entre deux appels au lieu de 1,08 (un fil par clé pour les blocs envoyés en avance, des tables pour les entrées de l'appel, 8 fils pour le classifieur) : les mêmes histoires, l'ancien et le nouveau code en alternance dans une même séance, passent de 350 à 387 jetons/s et de 253 à 281 mots/s pour le 15M, de 371 à 402 jetons/s et de 282 à 306 mots/s pour le modèle français ([docs\results.fr.md](docs/results.fr.md)). D'une séance à l'autre le même code ne mesure pas pareil (284 jetons/s pour le 15M le 4 décembre) : seuls les passages d'une même séance se comparent.
 
-Les lignes en parallèle sont des passages entiers du 5 décembre 2026 eux aussi (200 jetons au plus, la lecture de l'invite comprise). Les 128 prompts du 15M passent de 770 à 885 mots/s le 28 novembre à 1 427 à 1 479 ; jusqu'au 5, ces deux chiffres du 28 se sont trouvés sous « jetons/s » dans cette table, et c'étaient des mots/s. Les 32 prompts du 42M sont plus lents que le 28 (85 à 93 mots/s contre 135) : ses pas sont ceux de tinygrad, et pourquoi n'a pas été cherché. OpenBLAS à 8 ou à 32 fils ne change rien en parallèle (2 % au plus sur 128 prompts).
+Les lignes en parallèle sont des passages entiers du 5 décembre 2026 eux aussi (200 jetons au plus, la lecture de l'invite comprise). Le benchmark du 28 novembre (`bench\llm_check.py`), rejoué tel quel le 5, donne 443 jetons/s contre 303 pour un prompt seul du 15M sur 80 jetons, 2 351 contre 831 jetons/s pour ses 128 prompts (54 contre 154 ms un pas), 10,2 contre 8,5 pour un prompt seul du 42M et 152 contre 135 pour ses 32. OpenBLAS à 8 ou à 32 fils ne change rien en parallèle (2 % au plus sur 128 prompts).
 
 Sur une seule séquence, la clé ne bat pas un processeur récent en flottant quand chaque matrice a son programme : c'est aussi le constat de l'auteur de tinycoral. Son intérêt est dans le traitement en parallèle, et sur un petit hôte.
 
