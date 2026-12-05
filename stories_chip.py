@@ -89,6 +89,8 @@ class Chip:
     self.times = {"tpu": collections.deque(maxlen=4096), "host": collections.deque(maxlen=4096)}
     self._inbuf = np.empty(3 * 288 + 2 * self.L * 6 * 256 * 48, np.uint8)
     self._params: bytes|None = None
+    self._rope: dict[int, tuple] = {}            # position -> (cos, sin): the same bytes at every pass
+    self._xq: dict[int, np.ndarray] = {}         # id of an embedding quantization -> the quantized embedding table [vocab][288]
     if mock: return
     from coral.device import EdgeTPU
     from coral.runtime import run_executable
@@ -139,10 +141,20 @@ class Chip:
     self._prefetched = None
     flush(self.tpu)
   def quants(self, P:int) -> list[dict]: return self.qb if P == 1 else self.qm
+  def inputs(self, tok:int, pos:int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """the call's x, cos and sin: the quantized embedding of the token and the rope of the position, out of tables made once.
+    The formulas at every step cost 0.14 ms of the host's 1.5 between two calls (4 December 2026: the rope's cache key alone,
+    two tuples of 288 floats, 0.1). Copies: nothing downstream may write in the tables"""
+    q = self.quants(pos + 1)[0]
+    cs = self._rope.get(pos)
+    if cs is None: cs = self._rope[pos] = LY.rope_inputs(pos, q)
+    table = self._xq.get(id(q))
+    if table is None:
+      table = self._xq[id(q)] = np.clip(np.rint(self.w["emb"] / q["res"][0]) + q["res"][1], 0, 255).astype(np.uint8)
+    return table[tok].copy(), cs[0].copy(), cs[1].copy()
   def step(self, tok:int, pos:int) -> np.ndarray:
     t0, P, q = time.perf_counter(), pos + 1, self.quants(pos + 1)
-    x = np.clip(np.rint(self.w["emb"][tok] / q[0]["res"][0]) + q[0]["res"][1], 0, 255).astype(np.uint8)
-    cos, sin = LY.rope_inputs(pos, q[0])
+    x, cos, sin = self.inputs(tok, pos)
     if self.mock:
       rows = lambda C: [C[l, :, :pos].transpose(1, 0, 2).reshape(pos, 288) if pos else None for l in range(self.L)]
       t1 = time.perf_counter()

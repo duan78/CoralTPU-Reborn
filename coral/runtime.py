@@ -1,6 +1,6 @@
 # run DarwiNN executables on the Edge TPU by following the compiler's DMA hints
 from __future__ import annotations
-import os, struct, threading, time, weakref
+import os, queue, struct, threading, time, weakref
 from coral.debug import DEBUG
 from coral.device import EdgeTPU, TAG_INSTRUCTIONS, TAG_INPUT, TAG_PARAMETERS, TAG_INT0, EP_OUT, EP_DATA_IN, EP_EVENT_IN
 from coral.executable import Executable
@@ -64,6 +64,30 @@ def _async_plan(exe:Executable):
   exe._rt_plan = (exe.hints, res)
   return res
 
+_WORKERS: dict[int, tuple] = {}    # id(usb) -> (the usb device, its queue): one thread a stick, writing what was sent ahead
+
+def _worker(tpu:EdgeTPU):
+  """the stick's thread that writes the chunks sent ahead, started at the first one and waiting for the others since: a thread
+  started at every send cost 0.2 to 0.5 ms of the host's time between two calls (4 December 2026, a story's 1.5 ms)"""
+  usb, cls = tpu.usb, type(tpu.batch)
+  w = _WORKERS.get(id(usb))
+  if w is not None and w[0] is usb: return w[1]
+  q: queue.Queue = queue.Queue()
+  def work():
+    batch = None
+    while True:
+      buf, box, done = q.get()
+      try:
+        if batch is None:                                 # its own request: the main batch stays the caller's
+          try: batch = cls(usb, 1)
+          except TypeError: batch = cls(usb)
+        batch.run([(EP_OUT, buf)])
+      except BaseException as e: box["error"] = e           # told to the call that joins
+      done.set()
+  threading.Thread(target=work, name="coral-prefetch", daemon=True).start()
+  _WORKERS[id(usb)] = (usb, q)
+  return q
+
 def prefetch(tpu:EdgeTPU, exe:Executable) -> int:
   """sends a program's first instruction chunk ahead of its input: the chunk does not depend on the input, and the stick is idle
   while the host works the previous outputs out (a language model's classifier and sampling). The call that follows MUST be
@@ -73,19 +97,13 @@ def prefetch(tpu:EdgeTPU, exe:Executable) -> int:
     raise ValueError(f"{exe.name!r}: its first transfer is not an instruction chunk, nothing to send ahead")
   buf = _prewrapped_bss(exe)[plan[0][0][0][1]]
   if _AHEAD.get(id(tpu)) is not None: flush(tpu)          # a program begun is finished before another's first chunk
-  try: batch = type(tpu.batch)(tpu.usb, 1)                # its own request: the main batch stays the caller's
-  except TypeError: batch = type(tpu.batch)(tpu.usb)
   box, done = {}, threading.Event()
-  def go():
-    try: batch.run([(EP_OUT, buf)])
-    except BaseException as e: box["error"] = e           # told to the call that joins
-    done.set()
-  _AHEAD[id(tpu)] = (done, box, batch, exe, weakref.ref(tpu))
-  threading.Thread(target=go, name="coral-prefetch", daemon=True).start()
+  _AHEAD[id(tpu)] = (done, box, None, exe, weakref.ref(tpu))
+  _worker(tpu).put((buf, box, done))
   TRAFFIC["to_device"] += len(buf)
   return len(buf)
 
-_AHEAD: dict[int, tuple] = {}     # id(tpu) -> (event set when the chunk is sent, its errors, its request, the executable begun, the stick)
+_AHEAD: dict[int, tuple] = {}     # id(tpu) -> (event set when the chunk is sent, its errors, nothing, the executable begun, the stick)
 
 def _take(tpu:EdgeTPU):
   """what was kept of the program sent ahead on this stick, its chunk sent by now (None: nothing was); an entry left by another

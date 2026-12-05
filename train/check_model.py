@@ -94,14 +94,44 @@ if __name__ == "__main__":
   in_a, in_b = [("input", 288)] * 3, [("input", 288), ("input", 576), ("input", 576)]
   chip, tpu = FakeChip(), type("Tpu", (), {})()         # a plain object: the runtime keeps a weak reference to the stick
   tpu.usb, tpu.batch = chip, FakeBatch(chip)
-  RT.prefetch(tpu, ea); RT.prefetch(tpu, eb)                  # B asked for while A is begun: A is finished first
+  RT.prefetch(tpu, ea); RT.prefetch(tpu, eb); RT._AHEAD[id(tpu)][0].wait()    # B asked for while A is begun: A is finished first
   ok_a = chip.log[1:4] == in_a and chip.log[4][0] == "inst" and RT.pending(tpu, eb) and not RT.pending(tpu, ea)
   ok_b = len(RT.run_executable(tpu, eb, db, prefetched=True)) == 288 and chip.log[5:8] == in_b and not RT.pending(tpu)  # B, its chunk on the stick
-  RT.prefetch(tpu, ea)
+  RT.prefetch(tpu, ea); RT._AHEAD[id(tpu)][0].wait()
   ok_c = len(RT.run_executable(tpu, eb, db)) == 288 and chip.log[9:12] == in_a and chip.log[12][0] == "inst" and chip.log[13:16] == in_b \
          and not RT.pending(tpu) and not RT.flush(tpu)
   check("a program sent ahead is finished before any other word reaches the stick (coral.runtime.flush): 3 ways, on a chip that hangs otherwise",
         ok_a and ok_b and ok_c, f"{chip.log}")
+  # the chunks sent ahead are written by one thread a stick, started at the first (a thread started at every send: 0.2 to 0.5 ms of the host's time)
+  import threading
+  chip6, tpu6 = FakeChip(), type("Tpu", (), {})()
+  tpu6.usb, tpu6.batch = chip6, FakeBatch(chip6)
+  n0 = len([t for t in threading.enumerate() if t.name == "coral-prefetch"])
+  for _ in range(6):
+    RT.prefetch(tpu6, eb); RT._AHEAD[id(tpu6)][0].wait(); RT.flush(tpu6)
+  n1 = len([t for t in threading.enumerate() if t.name == "coral-prefetch"])
+  check("one thread a stick writes the chunks sent ahead, however many (coral.runtime._worker)", n1 - n0 == 1 and not RT.pending(tpu6)
+        and chip6.log == ([("inst", 20320)] + in_b) * 6 and sum(1 for e in RT._AHEAD.values() if e[2] is not None) == 0, f"{n1 - n0} thread(s) more, {chip6.log[:2]}")
+  # the host's tables (stories_chip.Chip.inputs): the formulas' bytes, at every position, for either quantization
+  try:
+    import stories_chip
+    _sw = stories_chip.LY.load_checkpoint()[1]
+  except Exception as e: print(f"INFO  the embedding and rope tables not compared: {e}")
+  else:
+    _sqm, _sqb = stories_chip.calibration(_sw)
+    _chip = stories_chip.Chip.__new__(stories_chip.Chip)
+    _chip.w, _chip.qm, _chip.qb, _chip._rope, _chip._xq = _sw, _sqm, _sqb, {}, {}
+    _ok, _n = True, 0
+    for _t in (1, 2, 500, 5000, _sw["emb"].shape[0] - 1):
+      for _pos in (0, 1, 2, 7, 15):
+        _q = _chip.quants(_pos + 1)
+        _x, _cos, _sin = _chip.inputs(_t, _pos)
+        _x[:] = 255; _cos[:] = 0; _sin[:] = 0                 # a caller writing in what it was given changes nothing
+        _x, _cos, _sin = _chip.inputs(_t, _pos)
+        _x0 = np.clip(np.rint(_sw["emb"][_t] / _q[0]["res"][0]) + _q[0]["res"][1], 0, 255).astype(np.uint8)
+        _c0, _s0 = stories_chip.LY.rope_inputs(_pos, _q[0])
+        _ok = _ok and np.array_equal(_x, _x0) and _x.dtype == _x0.dtype and np.array_equal(_cos, _c0) and np.array_equal(_sin, _s0); _n += 1
+    check("the host's tables (stories_chip.Chip.inputs): the quantized embedding and the rope of a position are the formulas' bytes", _ok, f"{_n} (token, position) pairs")
   with tempfile.TemporaryDirectory() as d:
     out = pathlib.Path(d) / "export.bin"
     tm.ecrire_bin(out, modele)
