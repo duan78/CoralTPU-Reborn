@@ -487,10 +487,60 @@ index 0000000..0e0480f
 +- **Residence.** All six layers of a plan share the wide memory; a program of another set (another Mp = 1 plan, the matmul runner)
 +  overwrites them. The limit must be the minimum over every program that runs while they are resident.
 diff --git a/docs/isa/codegen_layer.md b/docs/isa/codegen_layer.md
-index f8be8c0..2d06c88 100644
+index f8be8c0..c827bd2 100644
 --- a/docs/isa/codegen_layer.md
 +++ b/docs/isa/codegen_layer.md
-@@ -175,7 +175,7 @@ device; the USB firmware kept answering and the chip came back without a replug.
+@@ -11,7 +11,7 @@ x (uint8 residual)  -> L2_NORMALIZATION (RMSNorm: its weight and sqrt(288) folde
+                     -> the attention block: q, k, v FCs (q, k rows in the order SIGMA) -> RoPE (MUL, MUL with swap(q) read in
+                        pair-swapped order, ADD) -> attention over the host's KV rows + this token's k', v (attention.py's core) -> wo
+                     -> ADD (residual) -> L2_NORMALIZATION -> FFN (w1, LOGISTIC, MUL, w3, MUL, w2: fused.py's FC form) -> ADD
+-outputs: x_out [288] after the last layer, and k' | v [576] of every layer (the host's KV cache rows)
++outputs: ONE DMA, per layer q' | k' | v [864] (k' | v: the host's KV cache rows), then x_out [288] after the last layer
+ ```
+ 
+ ```
+@@ -40,7 +40,7 @@ programs per token with attention on the host) does ~70 tok/s. With `--check` (e
+ calls were bit-exact; the 6 others differ from a softmax rounding tie (section 7.4), the same calls in both layouts.
+ 
+ **Offline** (`python test/test_codegen_layer.py`): every instruction decodes and re-encodes, sequence numbers (and < 2^14, the DMA
+-instructions' field), DMA descriptors = host contract (one hint per DMA, sizes 288 / 384 / 576 / 768), every narrow access inside one
++instructions' field), DMA descriptors = host contract (one hint per DMA: the stop programs' 288 / 384 / 576 / 768, a whole model's one block), every narrow access inside one
+ buffer, FC weight reads and parameter streams inside their matmul's region, every other wide address above the parameters, the
+ identity row loaded before its first use, program-order data flow on every tile, the swap-read walks, the slot copies writing exactly
+ row P-1; for 1 layer at P = 1..256, 6 layers at sample P, the prefix programs, streamed plans, both layouts. Bit models: the L2 norm
+@@ -82,7 +82,7 @@ per layer l:
+   w3 FC; MUL m = a h3                                                                     [stops h1, g, a, h3, m1]
+   gather m onto tile 0                                                                    [stop m]
+   broadcast m to tiles 1..4; w2 FC; ADD x = y + h (the next layer's residual)
+-gather x_out onto tile 0; outputs: x_out (288 bytes), then k' | v of every layer (576 bytes each, from Q_l); epilogue
++gather x_out onto tile 0; output: ONE DMA from Q_0 to the end of x_out (every layer's q' | k' | v, then x_out: out_bytes(L)); epilogue
+ ```
+ 
+ Every stage is an instruction sequence that ran on the device before (fc.py, attention_block.py, attention.py, fused.py's FC form,
+@@ -103,7 +103,9 @@ the FFN's 768-byte vectors, output from tiles 0..11) and sent out. They localize
+ - Inputs, one buffer, in DMA order: x [288] = the token's embedding quantized with `quants[0]['res']`; cos, sin' [288] =
+   `rope_inputs(pos)` (permuted by SIGMA); then per layer K, V [6][P][48] uint8, head-major (`attention.heads` of the cache rows), row
+   P-1 a placeholder the program overwrites (P >= 2).
+-- Outputs, in DMA order: x_out [288] (`quants[-1]['out']`), then per layer k' | v [576] (k' in the order SIGMA). The host appends
++- Outputs: ONE DMA from tile 0 (`out_bytes(L)` = 864 L rounded up to 64, then 288 bytes): per layer q' | k' | v [864] (k' in the order
++  SIGMA; q' is dead once its layer's attention is done), then x_out [288] (`quants[-1]['out']`). `model_outputs` also reads an
++  older program's buffer (seven DMAs: x_out, then k' | v a layer) when its length says so. The host appends
+   them to its cache; it never interprets k' (the permutation is inside every head, section 4.1).
+ - Parameters: `model_params(Ws, quants)` through `model_caching(plan)`, once (6.42 MB). One placement for every P, so the 256
+   execution programs share the cached weights.
+@@ -122,8 +124,9 @@ the attention block's two duplicate FCs (187 KB per layer), without which six la
+ ## 5. Memory
+ 
+ - **Narrow** (`narrow_sizes`, every tile, 64-byte aligned, nothing live at the same time shares memory): the attention core's
+-  buffers (attention.narrow_sizes), Q_l of every layer, the 1-D vectors at their whole size (tile 0 holds the gathered vector), the
+-  FC inputs XN / HN / O at 384 bytes (a streamed FC's op walks its input in fills of 32 words). An ADD's operand 2 sits above
++  buffers (attention.narrow_sizes), the 1-D vectors at their whole size (tile 0 holds the gathered vector), Q of every layer right
++  before XR (the output block is one),
++  the FC inputs XN / HN / O at 384 bytes (a streamed FC's op walks its input in fills of 32 words). An ADD's operand 2 sits above
+   operand 1.
+ - **Wide** (`model_alloc`, from the top): the identity row (8316), the output FIFO, the attention block's FIFOs and relay block
+   (attention_block.block_alloc's order), the L2 norm's FIFOs (8288 / 8280, eltops'), the FFN broadcast FIFOs (8044 / 8048, the FFN FC
+@@ -175,7 +178,7 @@ device; the USB firmware kept answering and the chip came back without a replug.
  **7.4 The softmax's exp2 / reciprocal are not exactly float32.** In generation 6 of 205 calls differed from the bit model. Replaying
  the first one (P = 5) through prefix programs: layers 0..2 and layer 3's q', k', v exact, layer 3's attention output 1 of 288 bytes
  off by one, in the head whose softmax value is 36.49991 (9e-5 below a 1/256 rounding tie; the model rounds it to 36, the device to
@@ -499,6 +549,14 @@ index f8be8c0..2d06c88 100644
  operation matched bit for bit. (`eltops.gen_scalar_probe` at 2048 words returned zeros on the device: the 16-tile path; not pursued.)
  
  **7.5** Grouped instructions (one op for several tiles) and FIFOs of the earlier allocation were not the cause of any fault; my first
+@@ -212,3 +215,7 @@ girl named Lily. She loved to play outside and pick flowers. One day, she saw a
+   the latter; fewer instructions per stage (e.g. the RoPE MULs' per-tile feeds of cos / sin') the former.
+ - **Host:** 1.27 ms per token (the classifier in float32 numpy).
+ - P = 256 is the last position; the programs are generated per P (~0.25 s each, 6 s for 205 in 8 processes).
++- **Outputs and inputs** (5 December 2026): seven output DMAs (288, then 576 a layer) took 0.41 ms on the stick and the same
++  bytes in one DMA 0.18; each USB transfer costs about 40 us whatever its size (minimal programs, one input and 1, 2, 4 or 7
++  outputs). So Q sits right before XR and the program answers with one block. The three input DMAs (x, cos, sin) still cost
++  0.13 ms more than one would: no verified way was found to bring all three onto tile 0 in one transfer.
 diff --git a/examples/stories_chip.py b/examples/stories_chip.py
 index 28dd262..eade463 100644
 --- a/examples/stories_chip.py
@@ -1025,6 +1083,40 @@ index 0000000..cf98a86
 +def test_codegen_fused_layer(): assert main(["--quick"]) == 0        # pytest entry point
 +
 +if __name__ == "__main__": sys.exit(main())
+diff --git a/test/test_codegen_layer.py b/test/test_codegen_layer.py
+index 3301d8e..4ed4046 100644
+--- a/test/test_codegen_layer.py
++++ b/test/test_codegen_layer.py
+@@ -132,10 +132,16 @@ def check_program(P:int, L:int, quants:list[dict], stop:tuple|None=None, pl:list
+   try: LY.model_executables(pc, bss, io)
+   except AssertionError as ex: return f"host contract: {ex}"
+   ffn_stop = stop is not None and stop[1] in LY.FFN_STOPS        # those output a 768-byte vector from tiles 0..11 (fc.output_block)
+-  if any(n not in ((768,) if ffn_stop else (288, 384, 576)) for _, n in io["outputs"]):
++  # a whole model answers with ONE DMA: the block of every layer's q' | k' | v, then x_out (the stop programs: 288, 384 or 576)
++  ran = (768,) if ffn_stop else (288, 384, 576) if stop is not None else (LY.out_bytes(L),)
++  if any(n not in ran for _, n in io["outputs"]):
+     return f"an output DMA of a size that never ran: {io['outputs']}"
+-  # narrow: inside one buffer
+-  bufs = sorted((a[n], a[n] + sz) for n, sz in LY.narrow_sizes(g, L).items())
++  # narrow: inside one buffer (the whole model's output block: Q's block and XR behind it, the one DMA reading both)
++  sizes = LY.narrow_sizes(g, L)
++  bufs = sorted((a[n], a[n] + sz) for n, sz in sizes.items())
++  if stop is None:
++    if a["Q"] + (sizes["Q"] + 63) // 64 * 64 != a["XR"]: return f"Q ({a['Q']}) does not end where XR begins ({a['XR']}): the output block is not one"
++    bufs.append((a["Q"], a["XR"] + LY.DM))
+   for k, what, tiles, (lo, hi) in accesses(streamed_exact(prog)):
+     if not any(b0 <= lo and hi <= b1 for b0, b1 in bufs): return f"#{k} {what} tiles {tiles:#06x}: [{lo}, {hi}) outside every buffer"
+   # wide: FC ops / bias loads / parameter streams inside their matmul's regions, everything else at or above the limit
+@@ -169,7 +175,8 @@ def check_program(P:int, L:int, quants:list[dict], stop:tuple|None=None, pl:list
+   # ops are issued before the input DMA that fills their staging)
+   stg = (a["Stg"], a["Stg"] + LY.narrow_sizes(g, L)["Stg"])
+   prob, st = dataflow(streamed_exact(prog), allow_overread=lambda k, d: (opcode(ins[k][1][0]) == 0x13 and d.get("tail_f799") == 1) or
+-                      (opcode(ins[k][1][0]) == 1 and stg[0] <= d["in_base"] < stg[1]))
++                      (opcode(ins[k][1][0]) == 1 and stg[0] <= d["in_base"] < stg[1]) or
++                      (stop is None and L % 2 == 1 and opcode(ins[k][1][0]) == 0x13 and d.get("narrow_addr") == a["Q"] // 4))   # the block's 32 padding bytes
+   if prob: return prob
+   # the swap-read MULs: step 1 reading q (k) from base + 8 in SWAPS order
+   starts = {a[b] + 64 * t + 8: t for b in ("Yq", "Yk") for t in range(5)}
 diff --git a/test/test_hw_attention.py b/test/test_hw_attention.py
 index c7c4be6..1c7cf67 100644
 --- a/test/test_hw_attention.py

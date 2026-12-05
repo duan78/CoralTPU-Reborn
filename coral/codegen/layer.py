@@ -591,15 +591,21 @@ def ident(e:Emitter, a:dict):
 def narrow_sizes(g:A.Geom, L:int) -> dict:
   """narrow buffers (bytes, every tile), in address order. 1-D-layout vectors take the whole vector (tile t uses [64t, 64t + 64);
   tile 0 holds it all once gathered, every tile once broadcast). XG / Xc / Xs: the three inputs; Q: q' | k' | v of every layer (they
-  stay until the outputs); XR: the residual stream between layers; an ADD's operand 2 sits above its operand 1 (Yo < XG, XR;
-  Y2 < H); QC / KC hold the RoPE products qc | qs 288 bytes apart (add_1d's distance); the 288-byte FC inputs XN, HN, O take 384
-  bytes: a streamed FC's op walks its input in fills of 32 words (the last one partial)"""
+  stay until the outputs), right before XR so that ONE output DMA (out_bytes) reads the block and x_out behind it; XR: the residual
+  stream between layers; an ADD's operand 2 sits above its operand 1 (Yo < XG, XR; Y2 < H); QC / KC hold the RoPE products qc | qs
+  288 bytes apart (add_1d's distance); the 288-byte FC inputs XN, HN, O take 384 bytes: a streamed FC's op walks its input in fills of
+  32 words (the last one partial)"""
   core = A.narrow_sizes(g)
   if (A.FIXED is not None):                                    # the KV cache stays on the chip: one block per layer, and no staging for it
     core = core | dict(Stg=64, XK=core["XK"] * L, XV=core["XV"] * L)
   return dict(Stg=core["Stg"], C=16, Yo=320, Y2=320, Xc=320, Xs=320, R=192, Z=16, XN=384, HN=384, Yq=320, Yk=320, Mr=256, QC=2 * DM,
-              KC=2 * DM, Wm=64, Q=3 * DM * L, **{k: core[k] for k in ("XK", "XV", "Ms", "Ys", "S", "Pn", "Mv", "Yv")}, O=384, H1=HD,
-              G=HD, Af=HD, H3=HD, Mm=HD, H=320, XG=320, XR=320)
+              KC=2 * DM, Wm=64, **{k: core[k] for k in ("XK", "XV", "Ms", "Ys", "S", "Pn", "Mv", "Yv")}, O=384, H1=HD,
+              G=HD, Af=HD, H3=HD, Mm=HD, H=320, XG=320, Q=3 * DM * L, XR=320)
+
+def out_bytes(L:int) -> int:
+  """the one output DMA of a whole-model program: from Q to the end of x_out on tile 0, every layer's q' | k' | v (q' is dead after
+  its attention and goes for nothing; an odd number of layers leaves 32 never-written bytes of padding behind them), then x_out"""
+  return round_up(3 * DM * L, 64) + DM
 
 KV_STRIDE = 96 * 64               # bytes per layer's K block (and V block) when the KV cache is kept (attention.FIXED = 64)
 
@@ -895,9 +901,11 @@ def gen_model(P:int, quants:list[dict], pl:list[dict]|None=None, stop:tuple|None
   st = {"dirty": False}                      # the identity row needs loading again (layer_stages)
   try:
     for l in range(L): layer_stages(e, l, g, a, quants[l], pl[l], stop, reload_ident, st, local)
-    # outputs: x_out (gathered onto tile 0), then every layer's k' | v (576 bytes from its Q): DMAs of sizes that ran before (288, 576)
+    # outputs: x_out (gathered onto tile 0), then ONE DMA from Q to the end of XR: every layer's q' | k' | v, then x_out. Seven
+    # DMAs (288, then 576 a layer) took 0.41 ms on the stick and this block 0.18 (5 December 2026: minimal programs, each output
+    # transfer about 40 us whatever its size)
     gather(e, DM, a["XR"], a["R"], local)
-    outs = [(a["XR"], DM)] + [(a["Q"] + 3 * DM * l + DM, 2 * DM) for l in range(L)]
+    outs = [(a["Q"], out_bytes(L))]
   except Stop: outs = stop_outputs(stop[1], a, stop[0])
   e.sync(SC.sync_reset17)
   if stop is not None and stop[1] in FFN_STOPS:
@@ -912,11 +920,11 @@ def gen_model(P:int, quants:list[dict], pl:list[dict]|None=None, stop:tuple|None
 # ***** host contract *****
 def model_io(P:int, L:int, stop:tuple|None=None) -> dict:
   """inputs in DMA order: x [288] (the quantized embedding, quants[0]['res']), cos, sin' [288] (rope_inputs: the order SIGMA), then per
-  layer K, V [6][P][48] (P >= 2; rows 0..P-2 the cache, row P-1 a placeholder); outputs in DMA order: x_out [288] (quants[-1]['out']),
-  then per layer kv = k' | v [576] (k' in the order SIGMA). A stop program returns stop_outputs instead."""
+  layer K, V [6][P][48] (P >= 2; rows 0..P-2 the cache, row P-1 a placeholder); outputs: ONE DMA (out_bytes), per layer q' | k' | v
+  [864] (k' in the order SIGMA) then x_out [288] (quants[-1]['out']), all from tile 0. A stop program returns stop_outputs instead."""
   kv_layers = L if stop is None else stop[0] + (stop[1] not in ("x", "xn"))   # a prefix program ends before the later layers' K / V inputs
   ins = [("x", DM), ("cos", DM), ("sin", DM)] + ([] if (A.FIXED is not None) else [(f"{kv}{l}", DM * P) for l in range(kv_layers) for kv in "kv"] if P > 1 else [])
-  if stop is None: outs = [("out", DM)] + [(f"kv{l}", 2 * DM) for l in range(L)]
+  if stop is None: outs = [("out", out_bytes(L))]
   else: outs = [(f"{stop[1]}{i}", n) for i, (_, n) in enumerate(stop_outputs(stop[1], model_alloc(P, L), stop[0]))]
   return dict(inputs=ins, outputs=outs, param_bytes=L * sum(GEOM[m].param_bytes for m in MATS))
 
@@ -945,10 +953,14 @@ def model_inputs(x:np.ndarray, cos:np.ndarray, sin:np.ndarray, Ks:list|None=None
   return b"".join(parts)
 
 def model_outputs(buf:bytes, L:int, stop:tuple|None=None):
-  """the execution's output bytes -> (x_out [288], kv [L][576]); a stop program's -> its vector (the stage's whole vector)"""
+  """the execution's output bytes -> (x_out [288], kv [L][576]); a stop program's -> its vector (the stage's whole vector). A whole
+  model's output is one block: per layer q' | k' | v, then x_out (out_bytes); q' is dropped. An older program's buffer (seven DMAs:
+  x_out, then k' | v a layer) is still read as such when its length says so"""
   b = np.frombuffer(buf, np.uint8)
   if stop is not None: return b.copy()
-  return b[:DM].copy(), b[DM:DM + 2 * DM * L].reshape(L, 2 * DM).copy()
+  if len(b) == DM + 2 * DM * L: return b[:DM].copy(), b[DM:].reshape(L, 2 * DM).copy()
+  assert len(b) == out_bytes(L), f"{len(b)} bytes came, a block of {out_bytes(L)} (or {DM + 2 * DM * L}) was expected"
+  return b[round_up(3 * DM * L, 64):].copy(), b[:3 * DM * L].reshape(L, 3 * DM)[:, DM:].copy()
 
 def stop_ref(parts:dict, name:str) -> np.ndarray:
   """the bit model's vector of a stop program (layer_ref's parts)"""
