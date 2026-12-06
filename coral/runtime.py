@@ -72,6 +72,14 @@ def _async_plan(exe:Executable):
   exe._rt_plan = (exe.hints, res)
   return res
 
+def prepare(exe:Executable) -> None:
+  """what every run of this program needs and the runtime keeps on it: its plan (async or not) and its instruction chunks with
+  their headers. run_executable and prefetch do it at a program's first call; a language model has one program a position, each
+  used once a story: done in the call, it cost 0.08 ms a token (5 December 2026, on the stick: 0.01 the plan, 0.07 the 311 KB
+  wrapped again at every position)"""
+  _async_plan(exe)
+  _prewrapped_bss(exe)
+
 def prefetch(tpu:EdgeTPU, exe:Executable) -> int:
   """sends a program's first instruction chunk ahead of its input: the chunk does not depend on the input, and the stick is idle
   while the host works the previous outputs out (a language model's classifier and sampling). The request is submitted here and

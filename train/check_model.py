@@ -150,6 +150,12 @@ if __name__ == "__main__":
   born = [t.name for t in threading.enumerate() if t.ident not in t0]
   check("the chunks sent ahead are submitted by the caller, no thread is started however many (coral.runtime.prefetch)",
         not born and not RT.pending(tpu6) and chip6.log == ([inst(eb)] + in_b) * 6 and not RT._AHEAD, f"{born} {chip6.log[:2]}")
+  ec, dc = program(3)
+  RT.prepare(ec)
+  check("a program's plan and its wrapped instruction chunks are computed once, before its first call (coral.runtime.prepare)",
+        getattr(ec, "_rt_plan", None) is not None and getattr(ec, "_rt_bss", None) is not None and RT._async_plan(ec) is RT._async_plan(ec)
+        and RT._prewrapped_bss(ec) is RT._prewrapped_bss(ec) and [len(b) for b in RT._prewrapped_bss(ec)] == [8 + len(b.data) for b in ec.bitstreams]
+        and RT._prewrapped_bss(ec)[0][:8] == struct.pack("<II", len(ec.bitstreams[0].data), TAG_INSTRUCTIONS), f"{ec.hints}")
   # the USB lot itself (coral.usbwin.AsyncBatch), Windows only, behind a WinUSB that answers at once: begin() submits (the INs first)
   # and returns, end() gives what run() gave; a short read goes on behind the others of its pipe; a request that fails is said by
   # end(), one that never comes is said at its deadline and the others are cancelled; then the model's path on the real lot
