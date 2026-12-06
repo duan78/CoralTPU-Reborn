@@ -66,7 +66,7 @@ if __name__ == "__main__":
   from coral.codegen import attention as A
   class FakeChip:
     """what the chip sees: a program begun by its first chunk and not completed (its interrupt not read) hangs on any other chunk"""
-    def __init__(self): self.log, self.begun = [], None
+    def __init__(self): self.log, self.begun, self.abandons = [], None, 0
     def takes(self, op) -> None:
       ep, data = op
       if ep != EP_OUT: return
@@ -79,8 +79,9 @@ if __name__ == "__main__":
       self.log.append((kind, n))
   class FakeBatch:
     def __init__(self, chip, n=0): self.chip = chip
-    def begin(self, ops): self.run(ops); return ops          # submitted here: the fake chip takes it at once
-    def end(self, ops): return [None] * len(ops)
+    def begin(self, ops): return self.run(ops)               # submitted here: the fake chip takes it at once, the reads are answered
+    def end(self, p): return p
+    def abandon(self, p): self.chip.abandons += 1
     def close(self): pass
     def run(self, ops):
       for op in ops:
@@ -120,6 +121,36 @@ if __name__ == "__main__":
   RT._AHEAD[id(tpu8)] = (FailedBatch(tpu8.usb, 1), None, None, eb, ref)
   check("a request sent ahead that failed is said once, to the call that waited for it (coral.runtime._take); the entry of a stick since freed is dropped",
         said and id(tpu7) not in RT._AHEAD and not RT.flush(tpu8) and not RT._AHEAD, f"{said} {RT._AHEAD}")
+  # the call queues its own transfers behind the chunk sent ahead without waiting for it (coral.runtime._take, _executer): on one
+  # pipe first in is first out, so the lot is submitted, then the chunk waited for, then the lot; a failed write abandons the lot
+  # and is said once; nothing sent ahead: the chunk goes with the call
+  SUIVI = []
+  class LotSuivi(FakeBatch):
+    def __init__(self, chip, n=0): super().__init__(chip, n); self.role = "avance" if n == 1 else "appel"
+    def begin(self, ops): SUIVI.append((self.role, "soumis")); return super().begin(ops)
+    def end(self, p): SUIVI.append((self.role, "attendu")); return super().end(p)
+    def abandon(self, p): SUIVI.append((self.role, "abandonné")); super().abandon(p)
+  chip10 = FakeChip(); tpu10 = type("Tpu", (), {})(); tpu10.usb, tpu10.batch = chip10, LotSuivi(chip10)
+  RT.prefetch(tpu10, eb); SUIVI.clear()
+  out10 = RT.run_executable(tpu10, eb, db, prefetched=True)
+  ordre = list(SUIVI); SUIVI.clear()
+  RT.run_executable(tpu10, eb, db, prefetched=True)          # nothing sent ahead: the chunk goes with the call, nothing is waited for
+  sans = list(SUIVI)
+  class LotRompu(LotSuivi):
+    def end(self, p):
+      r = super().end(p)
+      if self.role == "avance": raise RuntimeError("transfer on ep 0x1 failed: said in testing")
+      return r
+  chip11 = FakeChip(); tpu11 = type("Tpu", (), {})(); tpu11.usb, tpu11.batch = chip11, LotRompu(chip11)
+  RT.prefetch(tpu11, eb); SUIVI.clear(); dit = False
+  try: RT.run_executable(tpu11, eb, db, prefetched=True)
+  except RuntimeError as e: dit = "said in testing" in str(e)
+  check("the call's transfers are queued behind the chunk sent ahead without waiting for it, then the chunk is waited for, then the lot; "
+        "a failed write abandons the lot and is said once; nothing sent ahead: the chunk goes with the call (coral.runtime._executer)",
+        ordre == [("appel", "soumis"), ("avance", "attendu"), ("appel", "attendu")] and len(out10) == 288
+        and sans == [] and chip10.log == lb + lb            # nothing sent ahead: one run(), nothing waited for
+        and dit and SUIVI == [("appel", "soumis"), ("avance", "attendu"), ("appel", "abandonné")] and chip11.abandons == 1 and not RT._AHEAD,
+        f"{ordre} {sans} {SUIVI} {chip10.log} {dit}")
   # inputs go in ONE packet only when their hints follow each other and their offsets are contiguous (coral.runtime._async_plan; the
   # chip's input path is a byte ring, a packet costs 40 to 50 us): a hole in the host buffer, an instruction or an output between two,
   # or two input tensors (their hints all say offset 0: a list on the host) keep them apart
@@ -200,7 +231,10 @@ if __name__ == "__main__":
       try: lot.end(lot.begin([(EP_OUT, b"\x00" * 8), (EP_DATA_IN, 8)], 150)); jamais = ""
       except RuntimeError as e: jamais = str(e)
       ETAT["jamais"] = False
-      attente = time.perf_counter() - t0
+      attente = time.perf_counter() - t0; annule_end = list(ANNULE)
+      ANNULE.clear(); t1 = time.perf_counter(); ETAT["jamais"] = True
+      lot.abandon(lot.begin([(EP_OUT, b"\x00" * 8)], 150)); ETAT["jamais"] = False    # nobody waits for that lot: said at its deadline, nothing raised
+      ok4 = EP_OUT in ANNULE and time.perf_counter() - t1 < 1.5
       # the model's path: the chunk sent ahead is written at prefetch(), the input packet and the reads follow in the call
       VU.clear()
       tpu9 = type("Tpu", (), {})(); tpu9.usb, tpu9.batch = dev, UW.AsyncBatch(dev, 8)
@@ -214,9 +248,10 @@ if __name__ == "__main__":
       UW._Write, UW._Read = vrai_write, vrai_read
       lot.close()
     check("the USB lot split into begin() and end(): submitted at begin(), a short read asked again behind, a failed request and one past its "
-          "deadline said by end() (the others cancelled), the model's chunk sent ahead written at prefetch() (coral.usbwin.AsyncBatch, Windows)",
-          ok1 and ok2 and "ep 0x1" in echec and "no such device" in echec and "timed out" in jamais and attente >= 0.14 and ANNULE == [EP_OUT]
-          and ok3, f"{ok1} {ok2} {echec!r} {jamais!r} {attente * 1e3:.0f} ms {ANNULE} {avant} {suite}")
+          "deadline said by end() (the others cancelled), a lot abandoned without a word, the model's chunk sent ahead written at prefetch() "
+          "(coral.usbwin.AsyncBatch, Windows)",
+          ok1 and ok2 and "ep 0x1" in echec and "no such device" in echec and "timed out" in jamais and attente >= 0.14 and annule_end == [EP_OUT]
+          and ok4 and ok3, f"{ok1} {ok2} {echec!r} {jamais!r} {attente * 1e3:.0f} ms {annule_end} abandon {ok4} {avant} {suite}")
   else: print("INFO  the USB lot (coral.usbwin) is Windows only: not checked here")
   # the host's tables (stories_chip.Chip.inputs): the formulas' bytes, at every position, for either quantization
   try:

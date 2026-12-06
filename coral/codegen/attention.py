@@ -658,7 +658,11 @@ def gen_attention(P:int, quant:dict|None=None, debug_smem:bool=False) -> tuple[b
   inputs q [288], K and V [6][P][48] (head-major); quant: (scale, zero point) of q, k, qk (the q*K products), s (the scores), p (the
   probabilities), v, pv (the p*V products), o; beta (default 1/sqrt(48)). -> (program, host contract attention_io(P)).
   debug_smem: stop after the softmax and send the scalar memory's score and p words (12P words) to the host instead, with
-  eltops.gen_softmax's ending (smem_to_host)."""
+  eltops.gen_softmax's ending (smem_to_host).
+  The layout is FIXED's at the time of the call. On the device this composition was checked with FIXED None (P = 1, 7, 64, 256,
+  bit-exact) and, with the K and V kept (FIXED 64, which loading a language model on the chip sets for its whole process,
+  stories_chip), at 256 positions only: below, in that layout, its output is not attention_ref's and depends on what ran before
+  (6 December 2026: the scores and the probabilities exact, the p.V stage reading memory the program does not write)."""
   if not 1 <= P <= 256: raise NotImplementedError("P must be 1..256 (the scalar memory holds 2 x 6 x 256 words)")
   q = DEFAULT_ATTN | (quant or {})
   g = Geom(P)
