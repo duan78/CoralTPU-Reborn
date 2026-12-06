@@ -367,6 +367,12 @@ class AsyncBatch:
         for i in idx: p.out[i], pos = stream[pos:pos + ops[i][1]], pos + ops[i][1]
     p.keep.clear()
     return p.out
+  def abandon(self, p:_Pending) -> None:
+    """a lot begun with begin() that nobody will wait for any more: its requests still pending are cancelled (each one is waited
+    for by the device: no buffer is freed under a live request), all of them reaped, nothing said"""
+    for i in list(p.inflight): self.dev._cancel(self.xfers[i], p.ops[i][0])
+    try: self.end(p)
+    except RuntimeError: pass
   def _wait(self, inflight:list[int], ops:list[tuple[int, bytes|int]]):
     """wait for any of the in-flight requests; the first one past its deadline raises. Up to SPIN_US, by polling: a fused block
     of the language model answers in 175 us, and a thread that sleeps meanwhile loses time to its wake-ups and to the core it

@@ -98,18 +98,26 @@ def prefetch(tpu:EdgeTPU, exe:Executable) -> int:
   TRAFFIC["to_device"] += len(buf)
   return len(buf)
 
-_AHEAD: dict[int, tuple] = {}     # id(tpu) -> (the batch of the request, what end() waits for, nothing, the executable begun, the stick)
+_AHEAD: dict[int, tuple] = {}     # id(tpu) -> (the lot of the request, what end() waits for, nothing, the executable begun, the stick)
 
-def _take(tpu:EdgeTPU):
-  """what was kept of the program sent ahead on this stick, its chunk written by now (None: nothing was); an entry left by another
-  device object, since freed, at the same id is dropped: a new EdgeTPU() resets the chip"""
-  ahead = _AHEAD.pop(id(tpu), None)
-  if ahead is None: return None
+def _attendre(ahead:tuple, tpu:EdgeTPU):
+  """the request submitted by prefetch(): waited for here, once, and its lot closed; a failed write is said to the stick that
+  began it, not to the object found later at the same id"""
   batch, pending = ahead[0], ahead[1]
-  try: batch.end(pending)                                # the request submitted by prefetch(): waited for here, once
+  try: batch.end(pending)
   except RuntimeError:
     if ahead[4]() is tpu: raise                          # this stick's own write failed: said to the caller
   finally: batch.close()
+
+def _take(tpu:EdgeTPU, attend:bool=True):
+  """what was kept of the program sent ahead on this stick (None: nothing was); an entry left by another device object, since
+  freed, at the same id is dropped: a new EdgeTPU() resets the chip. attend: the chunk is written by now. Not attend: the entry
+  is given back while its chunk may still be on its way, for the call to queue its own transfers behind it on the same pipe, then
+  to wait for it (_executer; 6 December 2026, on the stick: a call waited 0.17 to 0.42 ms a token for the chunk, then 0.12 ms
+  more before its inputs were accepted)"""
+  ahead = _AHEAD.pop(id(tpu), None)
+  if ahead is None: return None
+  if attend or ahead[4]() is not tpu: _attendre(ahead, tpu)
   return ahead if ahead[4]() is tpu else None
 
 def pending(tpu:EdgeTPU, exe:Executable|None=None) -> bool:
@@ -124,22 +132,30 @@ def flush(tpu:EdgeTPU) -> bool:
   to be completed before any other word reaches the stick, or the chip reads the next program's words as the end of that one
   and stops answering (4 December 2026: a story, then another benchmark, in one process; the model finishes its own,
   stories_chip.Chip._flush). run_executable calls it. -> whether there was one"""
-  ahead = _take(tpu)
+  ahead = _take(tpu, attend=False)
   if ahead is None: return False
-  run_executable(tpu, ahead[3], _zeros(ahead[3]), prefetched=True)
+  _executer(tpu, ahead[3], _zeros(ahead[3]), ahead[3].parameters, None, ahead)
   return True
 
 def run_executable(tpu:EdgeTPU, exe:Executable, inputs:bytes=b"", parameters:bytes|None=None, bitstreams:list[bytes]|None=None,
                    prefetched:bool=False) -> bytes:
-  """prefetched: the first instruction chunk was already sent (prefetch()) and is not sent again. A program sent ahead that is
-  not this one is finished first (flush)"""
-  params = exe.parameters if parameters is None else parameters
+  """prefetched: the first instruction chunk was already sent (prefetch()) and is not sent again; it may still be on its way: the
+  call's own transfers are queued behind it (_executer). A program sent ahead that is not this one is finished first, on zeros"""
+  en_avant = None
   if prefetched:
-    ahead = _take(tpu)
+    ahead = _take(tpu, attend=False)
     if ahead is not None and ahead[3] is not exe:       # another program was begun: finished first, and this one's chunk sent
-      run_executable(tpu, ahead[3], _zeros(ahead[3]), prefetched=True)
-      prefetched = False
+      _executer(tpu, ahead[3], _zeros(ahead[3]), ahead[3].parameters, None, ahead)
+    else: en_avant = ahead                               # this program's chunk (None: nothing was sent ahead: it goes with the call)
   elif _AHEAD.get(id(tpu)) is not None: flush(tpu)
+  return _executer(tpu, exe, inputs, exe.parameters if parameters is None else parameters, bitstreams, en_avant)
+
+def _executer(tpu:EdgeTPU, exe:Executable, inputs:bytes, params:bytes|None, bitstreams:list[bytes]|None, en_avant:tuple|None) -> bytes:
+  """the program on the stick, its hints followed. en_avant: what was kept of the chunk sent ahead (_take, not attended), maybe
+  still on its way: the call's first lot is submitted behind it on the same pipe (first in, first out: the lot's inputs and next
+  chunk cannot reach the chip before it), then the chunk is waited for, then the lot: the chip gets its inputs as soon as it has
+  the chunk, whoever is awake"""
+  prefetched = en_avant is not None
   plan = _async_plan(exe) if ASYNC else False
   if plan:
     # the hints in segments: OUTs (instructions, inputs, parameters), then the INs (outputs, events) due before the next OUT.
@@ -169,11 +185,26 @@ def run_executable(tpu:EdgeTPU, exe:Executable, inputs:bytes=b"", parameters:byt
           buf = wparams[(a, sz)]
           outs.append((EP_OUT, buf))
           out_bytes += len(buf)
-      try: res = tpu.batch.run(ins + outs)
-      except RuntimeError as e:
-        from coral.device import mark_hung
-        mark_hung(f"{exe.type} {exe.name!r}: {e}")
-        raise
+      if en_avant is not None:
+        lot = None
+        try:
+          lot = tpu.batch.begin(ins + outs)                  # behind the chunk: one pipe, first in first out
+          _attendre(en_avant, tpu)                           # the chunk's write: over before this lot's first OUT can go
+        except BaseException:
+          if lot is not None: tpu.batch.abandon(lot)         # nobody will wait for this lot: its requests are cancelled
+          raise
+        en_avant = None
+        try: res = tpu.batch.end(lot)
+        except RuntimeError as e:
+          from coral.device import mark_hung
+          mark_hung(f"{exe.type} {exe.name!r}: {e}")
+          raise
+      else:
+        try: res = tpu.batch.run(ins + outs)
+        except RuntimeError as e:
+          from coral.device import mark_hung
+          mark_hung(f"{exe.type} {exe.name!r}: {e}")
+          raise
       for (ep, _), want_tag, r in zip(ins, ev_tags, res):
         if ep == EP_DATA_IN: out.append(r)
         elif len(r) != 16 or (r[12] & 0xF) != want_tag:
@@ -184,6 +215,7 @@ def run_executable(tpu:EdgeTPU, exe:Executable, inputs:bytes=b"", parameters:byt
       TRAFFIC["to_device"] += out_bytes
       TRAFFIC["from_device"] += in_bytes
     return out[0] if len(out) == 1 else b"".join(out)
+  if en_avant is not None: _attendre(en_avant, tpu)           # a program of the other path: its chunk is waited for first
   bss = [b.data for b in exe.bitstreams] if bitstreams is None else bitstreams
   out, st = bytearray(), time.perf_counter()
   k, scratch = 0, bytearray(exe.scratch_size)     # a streamed program's activations that come back and go in again (no tag of their own)
