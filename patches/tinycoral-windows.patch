@@ -487,7 +487,7 @@ index 0000000..0e0480f
 +- **Residence.** All six layers of a plan share the wide memory; a program of another set (another Mp = 1 plan, the matmul runner)
 +  overwrites them. The limit must be the minimum over every program that runs while they are resident.
 diff --git a/docs/isa/codegen_layer.md b/docs/isa/codegen_layer.md
-index f8be8c0..c827bd2 100644
+index f8be8c0..b199ae3 100644
 --- a/docs/isa/codegen_layer.md
 +++ b/docs/isa/codegen_layer.md
 @@ -11,7 +11,7 @@ x (uint8 residual)  -> L2_NORMALIZATION (RMSNorm: its weight and sqrt(288) folde
@@ -549,8 +549,37 @@ index f8be8c0..c827bd2 100644
  operation matched bit for bit. (`eltops.gen_scalar_probe` at 2048 words returned zeros on the device: the 16-tile path; not pursued.)
  
  **7.5** Grouped instructions (one op for several tiles) and FIFOs of the earlier allocation were not the cause of any fault; my first
-@@ -212,3 +215,7 @@ girl named Lily. She loved to play outside and pick flowers. One day, she saw a
-   the latter; fewer instructions per stage (e.g. the RoPE MULs' per-tile feeds of cos / sin') the former.
+@@ -207,8 +210,33 @@ girl named Lily. She loved to play outside and pick flowers. One day, she saw a
+ 
+ - **The softmax model** (7.4): measure EXP2 / RECIP (a working probe: the 4-tile softmax data path) and tabulate them per
+   quantization, or accept rare 1-LSB differences at rounding ties.
+-- **Instruction stream:** 306-388 KB per call is now the largest per-token cost below P = 128 (~1.2 ms at 320 MB/s); the K / V
+-  inputs above (886 KB at P = 256). Keeping the KV cache on the chip (narrow memory surviving between calls, untested) would remove
+-  the latter; fewer instructions per stage (e.g. the RoPE MULs' per-tile feeds of cos / sin') the former.
++- **Instruction stream** (6 December 2026: the KV cache kept on the chip, the whole model in one program): 19,424 words at P = 64
++  and below (311 KB: 0.81 ms on the link at 382 MB/s, and 0.49 ms of the core from its inputs to its outputs at the 10th position
++  of a story), 20,492 at P = 128, 22,484 at P = 256. What they are, the whole model at P = 64 (two scripts of mine, not in the
++  repository: the words by opcode, and by the function that emits them):
++
++  | | per call | a layer | |
++  |---|---|---|---|
++  | tile operations (opcodes 0x01 and 0x03, 17 words each) | 474, 8,058 words (41 %) | 79 | `layer.mul_stage` 20 (RoPE, the norms' weights, the FFN's gate), `layer.fc_streamed` 16, `attention.mul_stage` 12 (the scores, p.V), `layer.add_stage` 8.5, `attention_block.slot_copies` 8, `layer.fc_spread` 5.7, the two L2 norms 4, `attention.chansum_stage` 2, `attention.possum_stage` 2, `layer.logistic_stage` 1 |
++  | mesh (opcodes 0x15 to 0x18) | 840, 5,040 words (26 %) | 140 | `layer.gather_local` 450 words a layer (the vectors gathered onto tile 0, the two norms above all), `layer.add_stage` 240 (an operand brought next to the other), `layer.ident` 68 (the identity row), `attention_block.gather_north` 48 |
++  | narrow to wide, wide to narrow | 411, 2,877 words (15 %) | 68 | the FIFO feeds of the MULs (`layer.mul_stage` 154 words a layer), of the norms and of the ADDs |
++  | fences | 1,092 sync, 151 scsync: 1,394 words (7 %) | 182, 25 | eight a `mul_stage`; 404 of the barriers repeat the kind just before them |
++  | the ring | 299, 1,196 words (6 %) | 50 | the streamed FCs' parameters, the broadcasts |
++  | the rest | 851 words (4 %) | | 491 scalar words, the 18 NLU splines, 12 infeeds, 25 outfeeds |
++
++  The vectors' movements cost more than their arithmetic: the mesh, the feeds, the fences and the ring are 54 % of a call, the
++  tile operations 41 %, and 48 of these 474 are copies (`slot_copies`). Ideas not tried, largest first: (1) the two L2 norms
++  gather every vector onto tile 0 and scatter it again (`layer.gather_local` and `fc.broadcast`: 3,756 words, 19 % of the call):
++  a sum of squares reduced around the ring mesh, or the norm's scale had another way, would take a sixth off a call; (2) RoPE in
++  one operation on a 4-row image [q; swap(q); k; swap(k)] against [cos; sin'; cos; sin'], the swapped rows produced by the FC
++  itself (a second copy of the q and k weights with their rows permuted), then the rows summed in pairs: eight MUL operations,
++  their feeds and their fences would become two operations; (3) the norms' weights folded into the FCs that follow them (4
++  operations, about 100 words a layer: the weights requantized, the outputs moved by roundings); (4) the residual brought in by
++  the FC's `psum` input instead of an ADD stage and its 240 mesh words a layer (the psum flags' meaning is not known); (5) the
++  fences met twice at a stage's boundary (404 a call, 2 %).
  - **Host:** 1.27 ms per token (the classifier in float32 numpy).
  - P = 256 is the last position; the programs are generated per P (~0.25 s each, 6 s for 205 in 8 processes).
 +- **Outputs and inputs** (5 December 2026): seven output DMAs (288, then 576 a layer) took 0.41 ms on the stick and the same
