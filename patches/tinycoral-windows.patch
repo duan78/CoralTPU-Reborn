@@ -487,7 +487,7 @@ index 0000000..0e0480f
 +- **Residence.** All six layers of a plan share the wide memory; a program of another set (another Mp = 1 plan, the matmul runner)
 +  overwrites them. The limit must be the minimum over every program that runs while they are resident.
 diff --git a/docs/isa/codegen_layer.md b/docs/isa/codegen_layer.md
-index f8be8c0..b199ae3 100644
+index f8be8c0..1a5c091 100644
 --- a/docs/isa/codegen_layer.md
 +++ b/docs/isa/codegen_layer.md
 @@ -11,7 +11,7 @@ x (uint8 residual)  -> L2_NORMALIZATION (RMSNorm: its weight and sqrt(288) folde
@@ -549,7 +549,7 @@ index f8be8c0..b199ae3 100644
  operation matched bit for bit. (`eltops.gen_scalar_probe` at 2048 words returned zeros on the device: the 16-tile path; not pursued.)
  
  **7.5** Grouped instructions (one op for several tiles) and FIFOs of the earlier allocation were not the cause of any fault; my first
-@@ -207,8 +210,33 @@ girl named Lily. She loved to play outside and pick flowers. One day, she saw a
+@@ -207,8 +210,43 @@ girl named Lily. She loved to play outside and pick flowers. One day, she saw a
  
  - **The softmax model** (7.4): measure EXP2 / RECIP (a working probe: the 4-tile softmax data path) and tabulate them per
    quantization, or accept rare 1-LSB differences at rounding ties.
@@ -580,6 +580,16 @@ index f8be8c0..b199ae3 100644
 +  operations, about 100 words a layer: the weights requantized, the outputs moved by roundings); (4) the residual brought in by
 +  the FC's `psum` input instead of an ADD stage and its 240 mesh words a layer (the psum flags' meaning is not known); (5) the
 +  fences met twice at a stage's boundary (404 a call, 2 %).
++  Idea (5) was tried on 6 and 7 December 2026: 137 of the 404 are the same fence with the same arguments, nothing between
++  (`layer.gen_model` leaves them out; the rule fails for Google's own pieces, which write the same fence twice in a row in
++  sequences reproduced word for word): 19,424 words become 19,287 at P = 64. The outputs over 96 positions and the story
++  texts are the same, and three pairs of stories a model are within 0.4 % of each other: no gain, a fence with nothing to
++  drain costing 13 ns beyond a NOP. The branch was dropped. A token waits for something else: the write of its first chunk
++  (a median of 0.59 ms on FR-11M, 0.17 ms on the 15M, the host taking 0.34 and 0.61 ms between two calls) and the core's
++  work after the inputs, which grows about 10 us a position (0.22 ms at the 10th of a story, 0.84 at the 60th, 1.13 at the
++  120th on FR-11M). The words of the next program cannot be sent while the chip works: the single endpoint forbids it
++  (libedgetpu's usb_driver.cc, ProcessIo), and on the multi-endpoint firmware the device takes a 255 KiB chunk only once
++  the program running is consumed (docs/results.md, 7 December 2026).
  - **Host:** 1.27 ms per token (the classifier in float32 numpy).
  - P = 256 is the last position; the programs are generated per P (~0.25 s each, 6 s for 205 in 8 processes).
 +- **Outputs and inputs** (5 December 2026): seven output DMAs (288, then 576 a layer) took 0.41 ms on the stick and the same
