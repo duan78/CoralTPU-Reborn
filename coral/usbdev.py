@@ -32,6 +32,16 @@ class USBDevice:
     self.claimed: set[int] = set()
 
   def speed(self) -> int: return libusb.libusb_get_device_speed(libusb.libusb_get_device(self.handle))
+  def endpoints(self) -> list[int]:
+    """the endpoint addresses of the firmware's configuration (one standard request to the bridge: a single-endpoint firmware
+    declares one bulk OUT (0x01), a multi-endpoint one three (0x01 instructions, 0x02 inputs, 0x03 parameters))"""
+    if getattr(self, "eps", None) is None:
+      cfg, i, eps = self.ctrl_in(0x80, 6, 0x0200, 0, 1024), 0, []
+      while i + 1 < len(cfg) and cfg[i]:
+        if cfg[i + 1] == 5: eps.append(cfg[i + 2])
+        i += cfg[i]
+      self.eps = eps
+    return self.eps
   def claim(self, iface:int):
     _claim(self.handle, iface)
     self.claimed.add(iface)

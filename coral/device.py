@@ -1,4 +1,5 @@
-# Edge TPU (Coral USB, "beagle") driver in pure python, mirrors libedgetpu driver/usb/usb_driver.cc DoOpen() in single-endpoint mode
+# Edge TPU (Coral USB, "beagle") driver in pure python, mirrors libedgetpu driver/usb/usb_driver.cc DoOpen(), in the single-endpoint
+# mode of its firmware and in the multi-endpoint one (the endpoints the running firmware declares tell which: EdgeTPU.multi)
 from __future__ import annotations
 import struct, time, os, pathlib
 try: import fcntl
@@ -11,6 +12,24 @@ from coral.debug import DEBUG
 
 TAG_INSTRUCTIONS, TAG_INPUT, TAG_PARAMETERS, TAG_OUTPUT, TAG_INT0 = 0, 1, 2, 3, 4
 EP_OUT, EP_DATA_IN, EP_EVENT_IN = 0x01, 0x81, 0x82
+# The bridge runs one of Google's two firmwares, and which one is said by the one who loaded it (EdgeTPU(mode=...), else
+# CORAL_USB_MODE, else the single-endpoint one: what the boot tool loads at every plug): their descriptors are the same.
+# The single-endpoint firmware (apex_latest_single_ep.bin) takes every stream on EP_OUT, each packet behind an 8-byte header
+# (length, tag), and a bulk OUT must never start while a bulk IN is pending: the driver's own words are that it could hog the
+# internal data path and prevent the bulk-in from completing, till deadlock. The multi-endpoint one (apex_latest_multi_ep.bin)
+# gives a stream its own bulk OUT endpoint, with no header, and lets any request be queued: the next program's words can go
+# while the chip still runs the current one (coral.runtime.run_executable, suivant).
+EP_INSTRUCTIONS, EP_INPUT, EP_PARAMETERS = 0x01, 0x02, 0x03
+EP_OF_TAG = {TAG_INSTRUCTIONS: EP_INSTRUCTIONS, TAG_INPUT: EP_INPUT, TAG_PARAMETERS: EP_PARAMETERS}
+
+def ep_out(tpu, tag:int) -> int:
+  """the bulk OUT endpoint of a stream: EP_OUT for all of them in single-endpoint mode, its own in multi-endpoint mode"""
+  return EP_OF_TAG.get(tag, EP_INSTRUCTIONS) if getattr(tpu, "multi", False) else EP_OUT
+
+def packet(tpu, tag:int, data:bytes) -> bytes:
+  """what goes on the wire for `data` of the stream `tag`: its header (length, tag) then the data in single-endpoint mode, where
+  one endpoint carries every stream; the data alone in multi-endpoint mode, where the endpoint tells them apart"""
+  return data if getattr(tpu, "multi", False) else struct.pack("<II", len(data), tag) + data
 TILE_RUN_CONTROLS = ["opRunControl", "narrowToWideRunControl", "wideToNarrowRunControl", "meshBus0RunControl", "meshBus1RunControl",
                      "meshBus2RunControl", "meshBus3RunControl", "ringBusConsumer0RunControl", "ringBusConsumer1RunControl",
                      "ringBusProducerRunControl"]
@@ -30,13 +49,16 @@ def mark_hung(why:str):
   HUNG.write_text(f"{time.strftime('%Y-%m-%d %H:%M:%S')} pid {os.getpid()}: {why}\n")
 
 class EdgeTPU:
-  def __init__(self, clock:str|None=None):
+  def __init__(self, clock:str|None=None, mode:str|None=None):
     # one process at a time: two drivers on the same endpoints hang it. After a failed transfer: no USB port reset (it makes a
     # wedged stick vanish until it is replugged), only a chip re-initialization that a canary program has to confirm
     self.lock = self.usb = self.batch = None
     self.cached_token = None
     if clock is None: clock = os.getenv("CORAL_CLOCK", "high")
     if clock not in CLOCKS: raise ValueError(f"unknown clock {clock!r}: expected one of {sorted(CLOCKS)}")
+    # the firmware the bridge runs is said, not read: both of Google's declare the same six endpoints (7 December 2026, on the
+    # stick: the single-endpoint one answers a descriptor request with 0x01, 0x02, 0x03, 0x81, 0x82 and 0x83 too)
+    self.multi = (mode or os.getenv("CORAL_USB_MODE", "single")).lower() == "multi"
     self.lock = open(LOCK, "a+")
     try:
       try:
@@ -65,6 +87,7 @@ class EdgeTPU:
         except RuntimeError:
           if attempt == 49: raise
           time.sleep(0.1)
+      self.usb.endpoints()                                  # read once here: close() aborts every pipe the firmware declares
       try: self.usb.ctrl_in(0xC0, 1, REGS["scu_ctrl_0"] & 0xffff, REGS["scu_ctrl_0"] >> 16, 4, timeout=500)
       except RuntimeError:
         mark_hung("no answer to a control transfer at open")
@@ -139,7 +162,7 @@ class EdgeTPU:
     # InitializeChip
     self.efuse_rev = bits(self.read32("omc0_00"), 24, 8)
     self.write64("descr_ep", 0xF0)                      # only sc host interrupt descriptors on the event endpoint
-    self.write64("multi_bo_ep", 0)                      # single bulk-out endpoint mode
+    self.write64("multi_bo_ep", 1 if self.multi else 0) # one bulk OUT endpoint a stream (multi-endpoint firmware), or the single one
     spd = self.usb.speed()
     self.write64("outfeed_chunk_length", 0x80 if spd >= 4 or spd == 0 else 0x20)   # 1KB superspeed, 256B USB 2.0 (b/73181174)
     # RunControl::kMoveToRun
@@ -155,13 +178,15 @@ class EdgeTPU:
     self.write32("scu_ctr_7", 0x3f)
     for r, v in [("slv_abm_en", 1), ("mst_abm_en", 1), ("slv_err_resp_isr_mask", 3), ("mst_err_resp_isr_mask", 3)]: self.write32(r, v)
     self.write32("omc0_d8", self.read32("omc0_d8") | 0x80000000)
-    if DEBUG >= 1: print(f"edgetpu: opened, efuse rev {self.efuse_rev}, clock {clock}, usb speed {spd}")
+    if DEBUG >= 1: print(f"edgetpu: opened, efuse rev {self.efuse_rev}, clock {clock}, usb speed {spd}, "
+                         f"{'multi' if self.multi else 'single'}-endpoint firmware")
 
-  # *** data movement: single bulk-out endpoint, every transfer is prefixed by an 8 byte header (u32 length, u8 tag) ***
+  # *** data movement: every transfer goes to its stream's bulk OUT endpoint, headed by 8 bytes (u32 length, u8 tag) where the firmware has a single one ***
   def send(self, tag:int, data:bytes|memoryview, chunk:int=1<<20, timeout:int=6000):
     # header and payload in one bulk transfer (one dma per transfer, two dmas in one transfer is misparsed by the firmware)
-    self.usb.bulk_out(EP_OUT, struct.pack("<II", len(data), tag) + bytes(data[:chunk]), timeout)
-    for i in range(chunk, len(data), chunk): self.usb.bulk_out(EP_OUT, data[i:i+chunk], timeout)
+    ep = ep_out(self, tag)
+    self.usb.bulk_out(ep, packet(self, tag, bytes(data[:chunk])), timeout)
+    for i in range(chunk, len(data), chunk): self.usb.bulk_out(ep, bytes(data[i:i+chunk]), timeout)
 
   def read_output(self, n:int, timeout:int=6000) -> bytes:
     out = bytearray()

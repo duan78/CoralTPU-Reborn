@@ -9,7 +9,7 @@
 #   --eval N     quality offline: teacher-forced perplexity and top-1 agreement with the float model on N stories it wrote
 # In CoralTPU-Reborn since 3 December 2026 (tinycoral's examples/stories_chip.py, MIT, with `keep`: the conversation's memory
 # stays on the chip): llm_reborn's TinyLM builds its chip path on this module's Chip.
-import collections, sys, json, time, hashlib, pathlib, argparse
+import collections, sys, json, time, hashlib, pathlib, argparse, os
 import numpy as np
 ROOT = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
@@ -81,7 +81,8 @@ class Chip:
     from coral.codegen import attention as A
     A.keep_kv(keep)
     self.keep = keep
-    self._prefetched = None                      # the P whose first instruction chunk was sent ahead (prefetch)
+    self._prefetched = None                      # the P whose words were sent ahead (prefetch, or the whole program queued behind the call before)
+    self.queue = False                           # with the multi-endpoint firmware: the next position's whole program goes while this one runs
     self.w, self.qm, self.qb, self.mock, self.L, self.check, self.bad = w, qm, qb, mock, len(qm), check, []
     self.Ws = LY.quant_weights(w, qm)
     self.Kh = np.zeros((self.L, 6, 256, 48), np.uint8); self.Vh = np.zeros_like(self.Kh)   # the KV cache, head-major (k' in SIGMA order)
@@ -102,6 +103,7 @@ class Chip:
     for exe in self.exes.values(): prepare(exe)       # each program serves one position, once a story: its plan and its wrapped chunks
     for pos in range(max_pos): self._rope[pos] = LY.rope_inputs(pos, qb[0] if pos == 0 else qm[0])   # and every position is new in a first story
     self.tpu = EdgeTPU() if tpu is None else tpu     # (examples/server.py shares coral.tpu's device)
+    self.queue = bool(getattr(self.tpu, "multi", False)) and os.getenv("CORAL_QUEUE", "1") != "0"   # CORAL_QUEUE=0: the first chunk only, as with a single endpoint
     self.upload()
   def upload(self):
     """the parameters into the tiles' wide memory (6 x 1.07 MB): once, or again after other programs used that memory"""
@@ -131,10 +133,15 @@ class Chip:
     """the program for P positions on its input buffer, then the next position's first chunk sent ahead. A program sent ahead
     that is not this one is finished first, on zeros: a program begun has to be completed (its outputs are dropped; the rows it
     writes are written again before anyone reads them). The runtime holds what is begun on the stick (coral.runtime.pending):
-    another user of the same stick may have finished it since"""
+    another user of the same stick may have finished it since. With the multi-endpoint firmware (queue) the next position's
+    whole program goes behind this call's transfers, while the chip works: the next call has only its input to send"""
     from coral.runtime import run_executable, pending
     run = getattr(self, "_run_exe", run_executable)
     if self._prefetched is not None and self._prefetched != P: self._flush()
+    if self.queue and P + 1 in self.exes:
+      out = run(self.tpu, self.exes[P], buf, prefetched=pending(self.tpu, self.exes[P]), suivant=self.exes[P + 1])
+      self._prefetched = P + 1
+      return out
     out = run(self.tpu, self.exes[P], buf, prefetched=pending(self.tpu, self.exes[P]))
     if P + 1 in self.exes: self.prefetch(P + 1)
     return out

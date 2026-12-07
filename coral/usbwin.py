@@ -155,6 +155,7 @@ class _Xfer:
 class USBDevice:
   def __init__(self, vid:int, pid:int):
     self.instance = self.file = self.winusb = None
+    self.eps: list[int]|None = None       # the endpoints the firmware's configuration declares (endpoints())
     found, error = instances(vid, pid), None
     for instance in found:
       for cls in CLASSES:
@@ -184,6 +185,16 @@ class USBDevice:
     size, speed = wt.ULONG(1), ctypes.c_ubyte(0)
     if _DeviceInformation(self.winusb, 1, ctypes.byref(size), ctypes.byref(speed)) and speed.value in SPEED: return SPEED[speed.value]
     return 0
+  def endpoints(self) -> list[int]:
+    """the endpoint addresses of the firmware's configuration (one standard request to the bridge: a single-endpoint firmware
+    declares one bulk OUT (0x01), a multi-endpoint one three (0x01 instructions, 0x02 inputs, 0x03 parameters))"""
+    if self.eps is None:
+      cfg, i, eps = self.ctrl_in(0x80, 6, 0x0200, 0, 1024), 0, []
+      while i + 1 < len(cfg) and cfg[i]:
+        if cfg[i + 1] == 5: eps.append(cfg[i + 2])
+        i += cfg[i]
+      self.eps = eps
+    return self.eps
   def claim(self, iface:int): self.claimed.add(iface)   # a WinUSB interface is opened, not claimed
 
   def _cancel(self, x:_Xfer, pipe:int):
@@ -237,7 +248,9 @@ class USBDevice:
                        f"`pnputil /restart-device \"{self.instance}\"`, then start again")
   def close(self):
     if getattr(self, "winusb", None) is not None:
-      for ep in (0x01, 0x81, 0x82): _Abort(self.winusb, ep)
+      try: eps = self.endpoints()
+      except Exception: eps = [0x01, 0x81, 0x82]   # the firmware no longer answers a descriptor request: the usual three
+      for ep in eps: _Abort(self.winusb, ep)
       _Free(self.winusb)
       _CloseHandle(self.file)
       self.file = self.winusb = self.handle = None

@@ -185,8 +185,39 @@ if __name__ == "__main__":
   RT.prepare(ec)
   check("a program's plan and its wrapped instruction chunks are computed once, before its first call (coral.runtime.prepare)",
         getattr(ec, "_rt_plan", None) is not None and getattr(ec, "_rt_bss", None) is not None and RT._async_plan(ec) is RT._async_plan(ec)
-        and RT._prewrapped_bss(ec) is RT._prewrapped_bss(ec) and [len(b) for b in RT._prewrapped_bss(ec)] == [8 + len(b.data) for b in ec.bitstreams]
-        and RT._prewrapped_bss(ec)[0][:8] == struct.pack("<II", len(ec.bitstreams[0].data), TAG_INSTRUCTIONS), f"{ec.hints}")
+        and RT._prewrapped_bss(None, ec) is RT._prewrapped_bss(None, ec)
+        and [len(b) for b in RT._prewrapped_bss(None, ec)] == [8 + len(b.data) for b in ec.bitstreams]
+        and RT._prewrapped_bss(None, ec)[0][:8] == struct.pack("<II", len(ec.bitstreams[0].data), TAG_INSTRUCTIONS), f"{ec.hints}")
+  # the multi-endpoint firmware (coral.device.ep_out and packet, coral.runtime._queue): a stream has its own bulk OUT endpoint and
+  # no header; the whole program of the call that follows goes behind the lot of the call running, and that call sends its input
+  # alone; refused with a single endpoint (a bulk OUT must not start while the call's bulk INs are pending: the device deadlocks);
+  # a program queued that nobody calls is finished on zeros, its words not sent again
+  from coral.device import EP_INSTRUCTIONS, EP_INPUT, EP_PARAMETERS
+  class FakeMulti(FakeBatch):
+    def run(self, ops):
+      for ep, data in ops:
+        if ep & 0x80: continue
+        kind = {EP_INSTRUCTIONS: "inst", EP_INPUT: "input", EP_PARAMETERS: "param"}[ep]
+        assert isinstance(data, bytes), "a header where the endpoint tells the streams apart"
+        self.chip.log.append((kind, ep, len(data)))
+      return [bytes(n) if ep == EP_DATA_IN else bytes(12) + bytes([TAG_INT0 & 0xF]) + bytes(3) for ep, n in ops if ep & 0x80]
+  chip12 = FakeChip(); tpu12 = type("Tpu", (), {"multi": True})(); tpu12.usb, tpu12.batch = chip12, FakeMulti(chip12)
+  mots = lambda e: [("inst", EP_INSTRUCTIONS, len(b.data)) for b in e.bitstreams]
+  entrees = lambda e: [("input", EP_INPUT, sum(h.size for h in e.hints if h.kind == "dma" and h.desc == "INPUT"))]
+  RT.run_executable(tpu12, ea, da, suivant=eb)            # A runs, B's whole program goes behind its lot
+  apres_a = list(chip12.log)
+  RT.run_executable(tpu12, eb, db, prefetched=True)       # B: its input alone, its words are on the stick
+  apres_b = list(chip12.log)
+  tpu13 = type("Tpu", (), {})(); tpu13.usb, tpu13.batch = FakeChip(), FakeBatch
+  refuse = False
+  try: RT.run_executable(tpu13, ea, da, suivant=eb)
+  except ValueError: refuse = True
+  RT.run_executable(tpu12, ea, da, suivant=eb); RT.flush(tpu12)
+  check("the multi-endpoint firmware: its own bulk OUT endpoint a stream and no header, the next call's whole program behind the running "
+        "call's lot and that call sending its input alone, the program queued and never called finished on zeros, all of it refused "
+        "with a single endpoint (coral.device.ep_out, packet; coral.runtime._queue)",
+        apres_a == mots(ea) + entrees(ea) + mots(eb) and apres_b == apres_a + entrees(eb) and refuse
+        and chip12.log == apres_b + mots(ea) + entrees(ea) + mots(eb) + entrees(eb) and not RT._AHEAD, f"{apres_a} {apres_b} {refuse} {chip12.log}")
   # the USB lot itself (coral.usbwin.AsyncBatch), Windows only, behind a WinUSB that answers at once: begin() submits (the INs first)
   # and returns, end() gives what run() gave; a short read goes on behind the others of its pipe; a request that fails is said by
   # end(), one that never comes is said at its deadline and the others are cancelled; then the model's path on the real lot
