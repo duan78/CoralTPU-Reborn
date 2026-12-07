@@ -525,3 +525,34 @@ The call's transfers behind the chunk sent ahead, 6 December 2026, in the aftern
 | 8 prompts, one program a layer and its list of tokens | 1,306 and 1,053 | 1,354 and 1,066 |
 
 One prompt gains 1 to 2 % here where the stories gain 2.5 and 4 %: the card's generations are shorter and sampled, and the host, with more to do between two calls, more often finds the chunk already written (not measured). A check on the way: in one process, a story A of 172 tokens, another B of 160, then A and B again, then A once more: the same text every time, both models and both codes; the rows a story leaves in the kept K and V do not reach the next one. A trap, met first: the attention block generated in a process where a model was loaded on the chip comes in the layout of the kept K and V (`coral.codegen.attention.keep_kv`, set for the whole process at loading), and below 256 positions that composition had never run on the device in this layout: its output there is not its bit model's and changes with what ran before (the scores and the probabilities exact, the p.V stage reading memory the program does not write). At 256 positions the two layouts give the same program. What remains: the chip's own work at the large positions, and the instruction stream, 311 KB that the link carries 0.81 ms at every call, which the host now waits for 0.06 to 0.38 ms a token.
+The fences met twice, 6 and 7 December 2026. Of the 1,394 fences a call carries, 404 repeat the kind just before them, and 137 are the very same fence with the same arguments, nothing between: the second waits for nothing more. The model's composition leaves them out (`Emitter.dedup_fences`, set by `layer.gen_model` only: the rule is wrong for Google's own pieces, which write the same fence twice in a row in sequences reproduced word for word): 19,424 words become 19,287 at 64 positions, 22,484 become 22,353 at 256. On the stick, the outputs of the whole model are the same over 96 positions (both models) and the stories have the same texts. Three pairs of stories a model, alternating, a process a run:
+
+| 172 and 122 tokens | `main` | the 137 fences left out |
+|---|---|---|
+| TinyStories-15M, tokens/s | 489, 488, 486 | 484, 486, 490 |
+| the same, words/s | 354, 353, 352 | 350, 353, 355 |
+| TinyStories-FR-11M, tokens/s | 526, 531, 529 | 535, 531, 529 |
+| the same, words/s | 399, 404, 402 | 407, 403, 402 |
+
+No gain: the medians are within 0.4 % of each other, and a fence with nothing to drain costs 13 ns beyond a NOP (the table above), so 137 of them are worth 2 µs. The branch was dropped. The variant meant to price them the other way, every fence written twice, left the stick without an answer at its first call: it changed a program without the smallest program's step, which no variant skips.
+
+The link's rule, 7 December 2026. A token cannot receive its program while the chip works the token before, and the reason is written in Google's driver (`libedgetpu`, `driver\usb\usb_driver.cc`, `ProcessIo`): in single-endpoint mode "Prevent any queuing of bulk-out after bulk-in", because "the bulk-out could hog the internal data path and prevent bulk-in from completion", and "Due to hardware limitation, bulk-out could delay completion of bulk-in till deadlock occurs". That is what the hang of 4 December was (the next chunk sent from within a call, behind the call's words). Google's other firmware for the stick (`apex_latest_multi_ep.bin`, `usb_operating_mode` 0: one endpoint a stream, instructions, inputs and parameters) has no such rule ("In multiple ep mode, the internal data path cannot be occupied for long time, and hence it's safe to queue any request") and was driven end to end (a branch kept as a record, pull request #21): the mode cannot be detected, both firmwares declaring the same descriptors, so the caller says it; the whole program of the call that follows was queued behind the lot of the call running. It is exact: 12 smallest programs without a difference, the outputs of the whole model over 96 positions identical to `main` for both models, the stories with the same texts. It gains nothing:
+
+| One prompt, tokens/s and words/s | `main` | multi-endpoint, nothing queued | the next program queued behind the lot of the call |
+|---|---|---|---|
+| TinyStories-FR-11M | 529 and 402 | 458 to 464 and 348 to 352 | 514 and 391 |
+| TinyStories-15M | 492 and 356 | 414 to 435 and 300 to 315 | 457 to 478 and 331 to 346 |
+
+Three stories a column and a model where a range is given. `main`, before and after the multi-endpoint part of the sessions, gives 524 to 529 and 398 to 402 on FR-11M, 483 to 494 and 350 to 357 on the 15M. Queued after the wait for the call's own words: 509 to 511 and 387 to 388 on FR-11M, 474 to 479 and 343 to 347 on the 15M. Queued in pieces of 32 KB: 457 to 467 and 347 to 354, 420 to 437 and 304 to 316.
+
+What a token is, request by request, 7 December 2026. Every USB request of a story dated at its submission and at its end (a thread asleep on the request's event; scripts of mine, not in the repository), 141 and 195 tokens, from the fourth to the antepenultimate:
+
+| On `main`, the single-endpoint firmware | TinyStories-FR-11M | TinyStories-15M |
+|---|---|---|
+| The host, from one call to the next (mean) | 0.34 ms | 0.61 ms |
+| The call (mean) | 1.49 ms | 1.39 ms |
+| The call waits for the end of its first chunk's write (median; it is submitted when the call before ends) | 0.59 ms | 0.17 ms |
+| From the end of that write to the outputs read (median) | 1.05 ms | 1.38 ms |
+| From the end of the second chunk's write to the outputs (median) | 0.10 ms | 0.01 ms |
+
+A token: 1.83 and 2.00 ms. The first chunk is 16,384 words at most (259,976 to 262,152 bytes: it grows with the position), the second 38 to 99 KB, and the link takes them at 300 to 350 MB/s. The second chunk's write lasts as long as the core takes to consume the program: the device takes its words only as its instruction queue empties. The inputs are accepted when the first chunk's write ends. The chip's work after its inputs grows about 10 µs a position: 0.22 ms at the 10th of a story, 0.84 at the 60th, 1.13 at the 120th on FR-11M. On the multi-endpoint firmware the link is slower (about 240 MB/s), the inputs wait for the instruction transfer in progress, and the next program's first chunk, sent 1.8 ms before the call that needs it, is taken only once the program running is consumed: the call still waits 0.8 ms for it. The first chunk cannot enter the chip while it works, on either firmware; what remains on the story path is the chip's own work at the large positions.
