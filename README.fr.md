@@ -56,6 +56,27 @@ Le dépôt est aussi un paquet, `coraltpu-reborn` (`pyproject.toml`) : `coral` (
 
 Aussi : `examples\classify.py image.jpg` dit ce que montre une image ; `examples\llm_server.py` sert une API au format OpenAI sur http://127.0.0.1:8462/v1 (il suit la clé lui aussi) ; `examples\web.py` sert une page pour essayer le modèle dans un navigateur, http://127.0.0.1:8463 (sous Windows la page suit la clé : débranchée, elle le dit ; rebranchée, la clé démarre toute seule en moins d'une minute et la page revient d'elle-même ; `--api-port 8462` fait servir l'api par le même processus : un modèle, une clé, pas de conflit entre deux serveurs) ; [docs\llm.fr.md](docs/llm.fr.md) contient tout sur les modèles de langage ; `MOCKCORAL=1` remplace la clé par son modèle numpy pour le modèle de langage, pour l'essayer sans le matériel (les modèles de vision ouvrent la clé quoi que dise cette variable).
 
+### Linux
+
+**Vérifié sur Ubuntu 24.04 (noyau 7.0, Python 3.12)**, sans pilote gasket ni apex installé (`/dev/apex_0` absent) : la clé reste dans son chargeur (`1a6e:089a`) tant que le firmware n'est pas envoyé par libusb ; `python -m coral.dfu` le fait en 0,08 s, puis la clé redémarre en mode application (`18d1:9302`) ; `boot_coral.py` n'est pas utilisé. Les liaisons libusb du pilote passent par tinygrad : installer l'extra `[tinygrad]`.
+
+```
+git clone https://github.com/duan78/CoralTPU-Reborn reborn
+cd reborn
+bash setup.sh
+```
+
+`setup.sh` est l'équivalent POSIX de `setup.cmd` : il crée `.venv`, installe ce dépôt avec tinygrad à son commit, installe le greffon CORAL, copie `udev/99-coral.rules` dans `/etc/udev/rules.d` (les deux identités, `0666`) et récupère TinyStories-15M.
+
+```
+. .venv/bin/activate
+python -m coral.dfu
+python examples/classify.py image.jpg
+python examples/chat.py "Once upon a time, there was a dragon"
+```
+
+Mesuré sur cette machine : MobileNet V2 a nommé l'image en 2,35 ms, le détecteur COCO en 23,8 ms, TinyStories-15M a écrit 60 tokens en 0,23 s (431 tok/s). Après chaque mise sous tension le firmware a disparu de la RAM : relancer `python -m coral.dfu`, ou installer [`udev/coral-boot.service`](udev/coral-boot.service), une unité oneshot qui le fait au démarrage.
+
 ## Ce qui marche
 
 Mesuré le 28 novembre 2026, sur une clé et un PC (Windows 11, Ryzen AI, USB 3). Le détail, les tableaux et les journaux bruts : [docs\results.fr.md](docs/results.fr.md).
@@ -164,7 +185,7 @@ En français, partez de `fr-base-16k` et de son vocabulaire (`get_models.py --fr
 
 | Fichier | Rôle |
 |---|---|
-| `README.md`, `README.fr.md`, `setup.cmd`, `env.cmd`, `env.sh` | ce document en deux langues, l'installation, l'environnement de travail |
+| `README.md`, `README.fr.md`, `setup.cmd`, `setup.sh`, `env.cmd`, `env.sh`, `udev\` | ce document en deux langues, les installations (Windows, Linux), l'environnement de travail, la règle udev et le service de démarrage |
 | `boot_coral.py` | démarrer la clé : envoi et relecture du firmware, redémarrage du port |
 | `coral_reborn.py` | utiliser un modèle compilé : `Detector`, `Classifier`, remise en ordre des sorties |
 | `examples\detect.py`, `examples\classify.py` | objets et visages sur une image ; ce qu'elle montre |
