@@ -6,6 +6,9 @@ from coral.device import EdgeTPU, TAG_INSTRUCTIONS, TAG_INPUT, TAG_PARAMETERS, T
 from coral.executable import Executable
 
 ASYNC = int(os.getenv("CORAL_ASYNC", "1"))     # 0: one blocking transfer at a time, the path of programs with other hints (fences)
+ASYNC_OUT_MAX = 12 << 20                       # a segment's OUTs beyond this overflow the host controller's ring on Linux (ENOMEM
+                                               # from xhci: 18.6 MB for Inception v3, 38.2 MB for v4; 8-9 MB models pass):
+                                               # those programs take the synchronous path, one chunk at a time (Ubuntu 24.04, 17 December 2026)
 TRAFFIC = {"to_device": 0, "from_device": 0}   # bytes over usb, for the stats
 
 def _prewrapped_bss(exe:Executable) -> list[bytes]:
@@ -69,6 +72,10 @@ def _async_plan(exe:Executable):
       segs[-1][1].append((EP_EVENT_IN, 16))
       segs[-1][2].append(TAG_INT0 + h.interrupt)
   res = tuple((tuple(o), list(i), tuple(e), sum(n for ep, n in i if ep == EP_DATA_IN)) for o, i, e in segs)
+  out_of = lambda o: sum(len(exe.bitstreams[a].data) if kind == "inst" and a < len(exe.bitstreams) else sz for kind, a, sz, _ in o)
+  if max(map(out_of, (seg[0] for seg in res)), default=0) > ASYNC_OUT_MAX:
+    exe._rt_plan = (exe.hints, False)
+    return False
   exe._rt_plan = (exe.hints, res)
   return res
 
@@ -150,6 +157,13 @@ def run_executable(tpu:EdgeTPU, exe:Executable, inputs:bytes=b"", parameters:byt
   elif _AHEAD.get(id(tpu)) is not None: flush(tpu)
   return _executer(tpu, exe, inputs, exe.parameters if parameters is None else parameters, bitstreams, en_avant)
 
+OUT_CHUNK = 1 << 20                      # a bulk OUT above this can fail under libusb/usbfs (LIBUSB_ERROR_NO_MEM at 14.7 MB,
+                                         # Ubuntu 24.04, 17 December 2026); a message is a stream, so it is cut like EdgeTPU.send does
+
+def _out_ops(buf:bytes|memoryview) -> list[tuple[int, bytes|memoryview]]:
+  if len(buf) <= OUT_CHUNK: return [(EP_OUT, buf)]
+  return [(EP_OUT, buf[off:off + OUT_CHUNK]) for off in range(0, len(buf), OUT_CHUNK)]
+
 def _executer(tpu:EdgeTPU, exe:Executable, inputs:bytes, params:bytes|None, bitstreams:list[bytes]|None, en_avant:tuple|None) -> bytes:
   """the program on the stick, its hints followed. en_avant: what was kept of the chunk sent ahead (_take, not attended), maybe
   still on its way: the call's first lot is submitted behind it on the same pipe (first in, first out: the lot's inputs and next
@@ -175,7 +189,7 @@ def _executer(tpu:EdgeTPU, exe:Executable, inputs:bytes, params:bytes|None, bits
             prefetched = False                                # the chunk sent ahead: not sent again
           else:
             buf = wbss[a] if wbss is not None else struct.pack("<II", len(bitstreams[a]), TAG_INSTRUCTIONS) + bitstreams[a]
-            outs.append((EP_OUT, buf))
+            outs += _out_ops(buf)
             out_bytes += len(buf)
         elif kind == "in":
           data = _input_data(inputs, k, a, sz); k += 1
@@ -183,7 +197,7 @@ def _executer(tpu:EdgeTPU, exe:Executable, inputs:bytes, params:bytes|None, bits
           out_bytes += 8 + sz
         else:
           buf = wparams[(a, sz)]
-          outs.append((EP_OUT, buf))
+          outs += _out_ops(buf)
           out_bytes += len(buf)
       if en_avant is not None:
         lot = None

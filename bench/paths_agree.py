@@ -6,7 +6,7 @@
 import os, pathlib, sys
 if not os.getenv("MOCKCORAL"): os.environ["MOCKCORAL"] = "1"
 HERE = pathlib.Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(HERE)); sys.path.insert(0, str(HERE / "tinycoral" / "tinygrad-src"))
+sys.path.insert(0, str(HERE)); sys.path.append(str(HERE / "tinycoral" / "tinygrad-src"))   # last: an installed tinygrad carries ops_coral (coral.install)
 import numpy as np
 
 if __name__ == "__main__":

@@ -63,7 +63,11 @@ def use_compiler():
     if (llvm / "clang.exe").is_file(): os.environ["PATH"] = str(llvm) + os.pathsep + os.environ["PATH"]
   os.environ.setdefault("CC", "clang")
   for p in (TINYCORAL / "tinygrad-src",):
-    if str(p) not in sys.path: sys.path.insert(0, str(p))
+    # last, not first: a tinygrad installed by pip (or editable) already carries the CORAL device (coral.install put
+    # ops_coral.py next to it); only extra.models.llama exists in the source tree alone. First, the worker processes tinygrad
+    # spawns imported that copy without ops_coral.py and died before answering: the pool waited forever
+    # (Ubuntu 24.04, tinygrad pip-installed, 17 December 2026)
+    if str(p) not in sys.path: sys.path.append(str(p))
 
 def use_stick(clock:str):
   """the stick as tinygrad's device, at `clock`, with a compiler for the kernels that stay on the PC. coral.device reads

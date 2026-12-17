@@ -1,0 +1,32 @@
+clock max, 100 timed inferences per model: first (weights uploaded), then median and min, in ms
+model                                                                         Mo ops    first   median      min  output
+deeplabv3_mnv2_dm05_pascal_quant_edgetpu.tflite                              1.1   1     11.4    9.144    9.116  2 outputs, 279040 B out 592b199ef100 x b1bfdd823c27
+deeplabv3_mnv2_pascal_quant_edgetpu.tflite                                   2.9   1     21.2   15.053   15.026  2 outputs, 279040 B out c4b12ac98627 x b1bfdd823c27
+efficientnet-edgetpu-L_quant_edgetpu.tflite                                 13.3   1  feeds 7.8 MB per inference (weights streamed): not run
+efficientnet-edgetpu-L_quant_embedding_extractor_edgetpu.tflite             11.7   1  feeds 6.2 MB per inference (weights streamed): not run
+efficientnet-edgetpu-M_quant_edgetpu.tflite                                  9.0   1     27.4    8.452    8.396  1 output, 1001 B out 05126a94d5a1 x d8507f4ced62
+efficientnet-edgetpu-M_quant_embedding_extractor_edgetpu.tflite              7.6   1     24.7    6.565    6.510  1 output, 1280 B out ac4c772dfe7f x d8507f4ced62
+efficientnet-edgetpu-S_quant_edgetpu.tflite                                  7.0   1     22.1    4.799    4.771  1 output, 1001 B out bdd909cb8580 x b17db608d2f8
+efficientnet-edgetpu-S_quant_embedding_extractor_edgetpu.tflite              5.7   1     18.7    4.670    4.603  1 output, 1280 B out f42547e3e8d9 x b17db608d2f8
+inception_v1_224_quant_edgetpu.tflite                                        7.2   1     20.2    2.971    2.908  1 output, 1001 B out 93dbb7c4b543 x b17db608d2f8
+inception_v2_224_quant_edgetpu.tflite                                       12.5   1  feeds 5.4 MB per inference (weights streamed): not run
+inception_v3_299_quant_edgetpu.tflite                                       25.0   1  feeds 18.9 MB per inference (weights streamed): not run
+inception_v4_299_quant_edgetpu.tflite                                       44.9   1  feeds 38.3 MB per inference (weights streamed): not run
+keras_post_training_unet_mv2_128_quant_edgetpu.tflite                        7.2   1     21.7    2.672    2.613  1 output, 49152 B out 4b02b01e4cb2 x 1cdca5c92c6f
+mobilenet_edgetpu_0.75_224_post_training_quant_edgetpu.tflite                3.9   1     11.9    2.240    2.162  1 output, 1001 B out 52b51a2790f4 x b17db608d2f8
+mobilenet_edgetpu_1.0_224_post_training_quant_edgetpu.tflite                 5.1   1     15.0    2.551    2.504  1 output, 1001 B out 447402ee81f2 x b17db608d2f8
+mobilenet_v1_0.25_128_quant_edgetpu.tflite                                   0.6   1      2.0    0.556    0.527  1 output, 1001 B out 4c100a99efb3 x 1cdca5c92c6f
+mobilenet_v1_0.5_160_quant_edgetpu.tflite                                    1.5   1      4.7    0.940    0.882  1 output, 1001 B out 6d5970110646 x 2ae0bccacf31
+mobilenet_v1_0.75_192_quant_edgetpu.tflite                                   2.8   1      8.4    1.236    1.215  1 output, 1001 B out 6894705ee868 x 5ef9a66a1231
+mobilenet_v1_1.0_224_l2norm_quant_edgetpu.tflite                             5.5   1     10.5    1.954    1.896  1 output, 1024 B out 4723bae44dce x b17db608d2f8
+mobilenet_v1_1.0_224_ptq_float_io_edgetpu.tflite                             4.6   1     13.6    2.129    2.069  1 output, 1001 B out e8f19e36fe6a x b17db608d2f8
+mobilenet_v1_1.0_224_quant_edgetpu.tflite                                    4.5   1     13.5    2.103    2.041  1 output, 1001 B out c328d340d7d4 x b17db608d2f8
+mobilenet_v1_1.0_224_quant_embedding_extractor_edgetpu.tflite                3.5   1     10.6    1.953    1.892  1 output, 1024 B out 0b1474648825 x b17db608d2f8
+mobilenet_v2_1.0_224_inat_bird_quant_edgetpu.tflite                          4.1   1     12.4    2.369    2.231  1 output, 965 B out a0af39f3fc60 x b17db608d2f8
+mobilenet_v2_1.0_224_inat_insect_quant_edgetpu.tflite                        4.1   1     12.2    2.349    2.241  1 output, 1022 B out 9c6004756ed6 x b17db608d2f8
+mobilenet_v2_1.0_224_inat_plant_quant_edgetpu.tflite                         5.5   1     15.9    2.425    2.392  1 output, 2102 B out 3bf407a75441 x b17db608d2f8
+mobilenet_v2_1.0_224_quant_edgetpu.tflite                                    4.1   1     12.3    2.348    2.234  1 output, 1001 B out a5af7bf713aa x b17db608d2f8
+ssd_mobilenet_v1_coco_quant_postprocess_edgetpu.tflite                       7.4   1     24.4    6.249    6.163  2 outputs, 182115 B out a08294151c21 x 2bfa7475337b
+ssd_mobilenet_v1_fine_tuned_pet_edgetpu.tflite                               6.7   1     21.4    4.751    4.716  2 outputs, 80514 B out a4df70edd719 x 2bfa7475337b
+ssd_mobilenet_v2_coco_quant_postprocess_edgetpu.tflite                       6.9   1     24.9    6.498    6.434  2 outputs, 182115 B out ba03ba737719 x 2bfa7475337b
+ssd_mobilenet_v2_face_quant_postprocess_edgetpu.tflite                       6.7   1     20.8    4.629    4.591  2 outputs, 12204 B out ae20f9e637a2 x 8ee14bcd4d62

@@ -1,0 +1,72 @@
+PASS  the TinyStories checkpoint, read by this code, goes on like TinyStories: after ' loved' it proposes ' to'
+PASS  against tinygrad on the same weights: the same logits: largest gap 0.0000 over 17 tokens
+PASS  the stick's tokenizer against Hugging Face's Llama-2, on English and French: 9 of 9 texts give the same tokens, 232 tokens
+PASS  decoded again, the same texts: 9 of 9
+PASS  a program sent ahead is finished before any other word reaches the stick (coral.runtime.flush): 3 ways, on a chip that hangs otherwise: [('inst', 15680), ('input', 864), ('inst', 20320), ('input', 1440), ('inst', 15680), ('input', 864), ('inst', 20320), ('input', 1440)]
+PASS  a request sent ahead that failed is said once, to the call that waited for it (coral.runtime._take); the entry of a stick since freed is dropped: True {}
+PASS  the call's transfers are queued behind the chunk sent ahead without waiting for it, then the chunk is waited for, then the lot; a failed write abandons the lot and is said once; nothing sent ahead: the chunk goes with the call (coral.runtime._executer): [('appel', 'soumis'), ('avance', 'attendu'), ('appel', 'attendu')] [] [('appel', 'soumis'), ('avance', 'attendu'), ('appel', 'abandonné')] [('inst', 20320), ('input', 1440), ('inst', 20320), ('input', 1440)] True
+PASS  inputs in one packet when their hints follow each other at contiguous offsets, apart otherwise (coral.runtime._async_plan): [[('in', 0, 1440)]] ['a005000001000000'] [[('in', 0, 864), ('in', 1000, 288)]] [[('in', 0, 288), ('inst', 1, 0), ('in', 288, 288)]] [[('in', 0, 288), ('in', 0, 576)]] [[('in', 0, 288)], [('in', 288, 288)]]
+PASS  the chunks sent ahead are submitted by the caller, no thread is started however many (coral.runtime.prefetch): [] [('inst', 20320), ('input', 1440)]
+PASS  a program's plan and its wrapped instruction chunks are computed once, before its first call (coral.runtime.prepare): [<instr in  chunk=0>, <dma in  INPUT:q off=0x0 size=0x120>, <dma in  INPUT:k off=0x120 size=0x360>, <dma in  INPUT:v off=0x480 size=0x360>, <dma out OUTPUT:o off=0x0 size=0x120>, <interrupt out sc_int_0>]
+INFO  the USB lot (coral.usbwin) is Windows only: not checked here
+PASS  the host's tables (stories_chip.Chip.inputs): the quantized embedding and the rope of a position are the formulas' bytes: 25 (token, position) pairs
+PASS  export has the size of the checkpoint it came from: 60816028 bytes
+PASS  written, read again: the same logits
+PASS  the average of a checkpoint with itself: the same logits
+INFO  no stories15M.pt next to the repository or in tinycoral\models: the .pt path not tried
+PASS  no file next to the checkpoint: tinycoral's TinyStories text, as it is
+PASS  a file of passages: blank lines or | between them, a new line kept inside one: 'First passage.|Second, on\ntwo lines.|Third.'
+PASS  the file next to the checkpoint is read when nothing is given, its BOM dropped
+PASS  the file given wins over the one next to the checkpoint
+PASS  a file without a passage is refused
+PASS  the list of a checkpoint's tokens is read next to it: ids sorted, each once, its BOM dropped: [np.int64(7), np.int64(13), np.int64(29934)]
+PASS  the cache of the chip programs follows the generator's sources: a file's digest changes with its bytes, the generator's is stable
+PASS  ... and the softmax the attention is given: another softmax function, another key, the same one again the same key
+PASS  the trainer draws its passages among the documents of 64 tokens or more, in their text: 2 passages of 311 characters or more
+PASS  what the trainer wrote is read back as it is, next to model.bin
+PASS  the float twin of the stick's arithmetic, nothing on a grid: the model's logits: largest gap 0.00003 over 17 tokens
+PASS  the guide of examples\guide_basic.py: a word after itself and a sentence already written are forbidden: after 'The cat saw the': [-inf, 0.0, 0.0], after 'The cat sat. The cat sat': [0.0, -inf, 0.0]
+PASS  without a guide: without top-k the same token as the formula on the whole vocabulary; with top-k 40 every draw is one of the 40 best; at temperature 0 the most likely: 19 distinct tokens drawn among the 40 best in 300 draws
+INFO  not Windows: the probe of the boot tasks not tried
+PASS  per-row UTF-8 byte fallback does not leak between batch rows: '\u20ac' / '\U0001f389'
+PASS  coral_reborn.load_image takes (H, W) and returns shape (H, W, 3): (20, 40, 3)
+PASS  coral_reborn.tensor vectorized gather matches tiled layout
+PASS  coral_reborn.suppress measures the overlaps on unbounded boxes, keeps equal scores in order, bounds what it reports: kept [0.9, 0.9], bounded first [0.9, 0.9, 0.8]
+PASS  coral_reborn.decode_corners rounds as the tflite kernel does (double, then float32 corners), and bounds them only when asked: 2140 of 8000 corners differ from float32 all along
+PASS  coral_reborn.Program.payload gives a model's other inputs their zero point unless they are given
+PASS  _batch_stream respects exact steps budget per row on heterogeneous prompts: [4, 4]
+PASS  _batch_stream truncates to top_k after guide before sampling: {'a', 'c', 'b'} <= {'a', 'c', 'b'}
+PASS  UTF-8 byte fallback recovers from invalid byte without dropping following ASCII: '\ufffda'
+PASS  average_models.py averages distinct checkpoints accurately: max_diff=0.00e+00
+PASS  train_model GQA + untied head (vocab < 0) export/load round-trip
+PASS  quant_twin fused GQA forward + STE backward finite gradients
+PASS  quant_twin chip active grids + BOS qb + STE backward gradients
+PASS  build_tokens + used_tokens atomic output always keeps BOS=1: [1]
+PASS  train_model smoke run + --resume does not duplicate step 0 in val.tsv: [0, 2, 4]
+PASS  residual_ranges.py produces valid per-layer bounds
+PASS  train_tokenizer custom 512 BPE agrees bit-for-bit with llm_reborn.Tokenizer: enc=6/6 dec=6/6
+PASS  tokenizer_next_to returns None when absent and finds <stem>.tokenizer.bin when present
+PASS  prepare_hf_corpus writes custom-vocab train.bin, val.bin and val_passages.txt: vocab=512 n=2380
+PASS  distill_kl exact KL loss is zero on identical logits and produces finite gradients: same=0.00e+00 diff=1.0610
+PASS  the lean batch path (numpy) and tinygrad's steps give the same logits, MOCKCORAL=1: batch of 4, 23 positions (all 4 distinct rows): largest gap of the logits 0.0000 (median 0.0000), same most likely token 100 %
+PASS  the driver, the runtime and the modules import without tinygrad (what `pip install .` alone installs; elsewhere the libusb bindings still come through tinygrad)
+PASS  the manifest knows the checkpoint and the vocabulary these checks read: size and SHA-256: [] differ
+PASS  the USB firmware travels with the package (a clone or a wheel boots the stick after a replug): 10,783 bytes, libedgetpu's SHA-256: /home/mini/CoralTPU-Reborn/coral/firmware/apex_latest_single_ep.bin: 10783 bytes
+PASS  where the models are looked for: CORALTPU_MODELS, else a checkout's tinycoral\models (its folder there or not yet), else a folder of the user's (made when needed): /tmp/tmpnxppq9kn/elsewhere ; /tmp/tmpnxppq9kn/user/models ; /tmp/tmpnxppq9kn/checkout/tinycoral/models
+PASS  the lock and the hung marker: the package's folder when it can be written: /tmp/tmpnxppq9kn/state
+PASS  ... and a folder of the user's when it cannot (an installation for every account): /tmp/tmpnxppq9kn/user/state
+PASS  a model the package knows is fetched the first time it is asked for (size and SHA-256 checked), and left alone after; an unknown name fetches nothing: ['stories260K.bin', 'tok512.bin'] ; tinystories260k: 2 of its 2 files to fetch into /tmp/tmpnxppq9kn/first use
+fetching stories260K.bin (1.1 MB) from huggingface.co ...
+  kept in /tmp/tmpnxppq9kn/first use/stories260K.bin
+fetching tok51
+PASS  a file that differs from what the manifest knows is fetched again
+PASS  get_models.py is the same from a console (what is there is left alone): done
+PASS  a vision file the package knows is fetched the first time it is asked for, without a clone (test_data under the models folder): /tmp/tmpnxppq9kn/first use/test_data/imagenet_labels.txt ; fetching imagenet_labels.txt (28 KB) from raw.githubusercontent.com ...
+  kept in /tmp/tmpnxppq9kn/first use/test_data/imagenet_labels.txt
+PASS  ... a vision file that differs is refused and fetched again
+PASS  the manifest knows mobilenet_v2_1.0_224_quant_edgetpu.tflite (the clone's file): size and SHA-256: 4067888 bytes
+PASS  the manifest knows imagenet_labels.txt (the clone's file): size and SHA-256: 27691 bytes
+PASS  the manifest knows ssd_mobilenet_v2_coco_quant_postprocess_edgetpu.tflite (the clone's file): size and SHA-256: 6927320 bytes
+PASS  the manifest knows ssd_mobilenet_v2_face_quant_postprocess_edgetpu.tflite (the clone's file): size and SHA-256: 6677928 bytes
+PASS  in a checkout, the examples' vision models are those of the clone: nothing is fetched: /home/mini/CoralTPU-Reborn/tinycoral/ref/edgetpu/test_data/mobilenet_v2_1.0_224_quant_edgetpu.tflite
+ALL PASS

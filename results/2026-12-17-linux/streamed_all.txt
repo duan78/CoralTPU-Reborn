@@ -1,0 +1,35 @@
+=== inception_v2_224_quant_edgetpu
+inception_v2_224_quant_edgetpu.tflite: 2 instruction chunks (347040 bytes), 0 fence(s), 224x224x3 input; DMAs: ['in  INPUT 150528', 'in  PARAMETER 4290944', 'in  PARAMETER 921088', 'out OUTPUT 1008']
+  InceptionV2/Predictions/Reshape_1                                 1008 bytes 0..53
+inference 0: 32.2 ms, 12.58 MB to the stick, 0.00 MB back, 1008 output bytes
+inference 1: 14.1 ms, 5.71 MB to the stick, 0.00 MB back, 1008 output bytes
+inference 2: 14.1 ms, 5.71 MB to the stick, 0.00 MB back, 1008 output bytes
+the stick answers after the program (5 ms)
+=== efficientnet-edgetpu-L_quant_edgetpu
+efficientnet-edgetpu-L_quant_edgetpu.tflite: 2 instruction chunks (368544 bytes), 0 fence(s), 300x300x3 input; DMAs: ['in  INPUT 141304', 'in  INPUT 138600', 'in  PARAMETER 2820224', 'in  PARAMETER 4655360', 'out OUTPUT 1008']
+  Softmax                                                           1008 bytes 0..71
+inference 0: 41.8 ms, 13.54 MB to the stick, 0.00 MB back, 1008 output bytes
+inference 1: 26.9 ms, 8.12 MB to the stick, 0.00 MB back, 1008 output bytes
+inference 2: 26.8 ms, 8.12 MB to the stick, 0.00 MB back, 1008 output bytes
+the stick answers after the program (7 ms)
+=== efficientnet-edgetpu-L_quant_embedding_extractor_edgetpu
+efficientnet-edgetpu-L_quant_embedding_extractor_edgetpu.tflite: 2 instruction chunks (356480 bytes), 0 fence(s), 300x300x3 input; DMAs: ['in  INPUT 141304', 'in  INPUT 138600', 'in  PARAMETER 2686848', 'in  PARAMETER 3191552', 'out OUTPUT 1536']
+  efficientnet-edgetpu-L/model/head/global_average_pooling2d/M      1536 bytes 0..139
+inference 0: 38.0 ms, 11.95 MB to the stick, 0.00 MB back, 1536 output bytes
+inference 1: 23.2 ms, 6.51 MB to the stick, 0.00 MB back, 1536 output bytes
+inference 2: 23.3 ms, 6.51 MB to the stick, 0.00 MB back, 1536 output bytes
+the stick answers after the program (8 ms)
+=== inception_v3_299_quant_edgetpu
+inception_v3_299_quant_edgetpu.tflite: 2 instruction chunks (454640 bytes), 0 fence(s), 299x299x3 input; DMAs: ['in  INPUT 268208', 'in  PARAMETER 3896640', 'in  PARAMETER 14703872', 'out OUTPUT 1008']
+  InceptionV3/Predictions/Reshape_1                                 1008 bytes 0..48
+inference 0: 67.5 ms, 25.23 MB to the stick, 0.00 MB back, 1008 output bytes
+inference 1: 51.9 ms, 19.32 MB to the stick, 0.00 MB back, 1008 output bytes
+inference 2: 51.2 ms, 19.32 MB to the stick, 0.00 MB back, 1008 output bytes
+the stick answers after the program (8 ms)
+=== inception_v4_299_quant_edgetpu
+inception_v4_299_quant_edgetpu.tflite: 3 instruction chunks (670352 bytes), 0 fence(s), 299x299x3 input; DMAs: ['in  INPUT 268208', 'in  PARAMETER 2361728', 'in  PARAMETER 19424768', 'in  PARAMETER 16217344', 'out OUTPUT 1008']
+  InceptionV4/Logits/Predictions                                    1008 bytes 0..52
+inference 0: 139.3 ms, 45.15 MB to the stick, 0.00 MB back, 1008 output bytes
+inference 1: 104.2 ms, 38.94 MB to the stick, 0.00 MB back, 1008 output bytes
+inference 2: 103.0 ms, 38.94 MB to the stick, 0.00 MB back, 1008 output bytes
+the stick answers after the program (8 ms)

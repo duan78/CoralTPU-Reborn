@@ -77,6 +77,8 @@ python examples/chat.py "Once upon a time, there was a dragon"
 
 Measured on that machine: MobileNet V2 named the image in 2.35 ms, the COCO detector ran in 23.8 ms, TinyStories-15M wrote 60 tokens in 0.23 s (431 tok/s). After each power-up the firmware is gone from RAM: run `python -m coral.dfu` again, or install [`udev/coral-boot.service`](udev/coral-boot.service), a oneshot unit that does it at boot.
 
+The whole pass — the 30 models of Google's `test_data` at both clocks, the five that stream their weights, six checkpoints — and the fixes it brought are in [docs/results-linux.md](docs/results-linux.md): Inception v3 and v4 run again, the calibration pool no longer waits forever.
+
 ## What works
 
 Measured on 28 November 2026, on one stick and one PC (Windows 11, Ryzen AI, USB 3). Detail, tables and raw logs: [docs\results.md](docs/results.md).
