@@ -66,7 +66,7 @@ cd reborn
 bash setup.sh
 ```
 
-`setup.sh` est l'équivalent POSIX de `setup.cmd` : il crée `.venv`, installe ce dépôt avec tinygrad à son commit, installe le greffon CORAL, copie `udev/99-coral.rules` dans `/etc/udev/rules.d` (les deux identités, `0666`) et récupère TinyStories-15M.
+`setup.sh` est l'équivalent POSIX de `setup.cmd` : il crée `.venv`, installe ce dépôt avec tinygrad à son commit, installe le greffon CORAL, copie `udev/99-coral.rules` dans `/etc/udev/rules.d` (les deux identités, `0666`), installe et active `coral-boot.service` pour ce dépôt, et récupère TinyStories-15M.
 
 ```
 . .venv/bin/activate
