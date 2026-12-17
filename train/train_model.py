@@ -289,6 +289,7 @@ if __name__ == "__main__":
   if a.tokenizer:
     from tokenizers import Tokenizer
     tok = Tokenizer.from_file(str(a.tokenizer))
+    if not hasattr(tok, "encode_batch"): tok = tok.compile()   # tokenizers 1.0: Tokenizer builds, CompiledTokenizer encodes
     tok_bin = a.tokenizer.with_suffix(".bin")
     if tok_bin.is_file() and vocab != 32000 and not (a.out / "model.tokenizer.bin").exists():
       shutil.copyfile(tok_bin, a.out / "model.tokenizer.bin")

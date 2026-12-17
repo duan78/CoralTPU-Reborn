@@ -181,6 +181,7 @@ def main():
     if hasattr(s, "reconfigure"): s.reconfigure(encoding="utf-8", errors="replace")
   st = time.perf_counter()
   tok = Tokenizer.from_file(str(a.tokenizer))
+  if not hasattr(tok, "encode_batch"): tok = tok.compile()   # tokenizers 1.0: Tokenizer builds, CompiledTokenizer encodes
   vocab = tok.get_vocab_size()
   if not (1 <= vocab <= MAX_VOCAB): sys.exit(f"vocab {vocab} out of uint16 range")
   a.out.mkdir(parents=True, exist_ok=True)
