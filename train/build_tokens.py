@@ -71,6 +71,7 @@ if __name__ == "__main__":
   ap.add_argument("--max-tokens", type=int, default=250, help="the most tokens a document may have (the context, minus a few)")
   a = ap.parse_args()
   st, tok = time.perf_counter(), Tokenizer.from_file(str(a.tokenizer))
+  if not hasattr(tok, "encode_batch"): tok = tok.compile()   # tokenizers 1.0: Tokenizer builds, CompiledTokenizer encodes
   vocab = tok.get_vocab_size()
   if not (1 <= vocab <= MAX_VOCAB): sys.exit(f"{a.tokenizer} has {vocab} tokens, must be in 1..{MAX_VOCAB} (uint16)")
   a.out.mkdir(parents=True, exist_ok=True)

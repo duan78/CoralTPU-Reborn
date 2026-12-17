@@ -31,7 +31,7 @@ dependencies = [
 # A reference to a repository goes into a wheel installed from a file or an address (pip clones it); an index like PyPI
 # refuses it, so these extras would change the day the package went there
 tinygrad = ["tinygrad @ git+https://github.com/tinygrad/tinygrad@d2892164e20e9c53350abaa7e7a8cc7b7376f8d4"]
-train = ["torch", "tokenizers"]
+train = ["torch", "tokenizers<1"]
 
 [project.scripts]
 coraltpu-models = "get_models:main"

@@ -53,6 +53,7 @@ if __name__ == "__main__":
   if tjs.exists():
     from tokenizers import Tokenizer
     ht = Tokenizer.from_file(str(tjs))
+    if not hasattr(ht, "encode"): ht = ht.compile()   # tokenizers 1.0: Tokenizer builds, CompiledTokenizer encodes
     memes = sum(tok.encode(t) == [1] + ht.encode(t, add_special_tokens=False).ids for t in textes)
     recoures = sum("".join(tok.decode(a, b) for a, b in zip(tok.encode(t)[:-1], tok.encode(t)[1:])) == t for t in textes)
     check("the stick's tokenizer against Hugging Face's Llama-2, on English and French", memes == len(textes),
@@ -330,6 +331,7 @@ if __name__ == "__main__":
     if tjs.exists():
       from tokenizers import Tokenizer
       ht = Tokenizer.from_file(str(tjs))
+      if not hasattr(ht, "encode"): ht = ht.compile()   # tokenizers 1.0: Tokenizer builds, CompiledTokenizer encodes
       long1, court, long2 = " ".join(["The sun was warm and the sky was blue."] * 8), "Tom had a red ball.", " ".join(["The little dog ran to the gate and barked twice."] * 8)
       jetons = np.concatenate([[1] + ht.encode(t, add_special_tokens=False).ids for t in (long1, court, long2)]).astype(np.uint16)
       sortie = d / "entraine" / "model.calib.txt"; sortie.parent.mkdir()
