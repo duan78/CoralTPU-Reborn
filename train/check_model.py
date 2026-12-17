@@ -170,6 +170,10 @@ if __name__ == "__main__":
         pa == [[("in", 0, 1440)]] and ha == [struct.pack("<II", 1440, TAG_INPUT).hex()]
         and pb == [[("in", 0, 864), ("in", 1000, 288)]] and pc == [[("in", 0, 288), ("inst", 1, 0), ("in", 288, 288)]]
         and pd == [[("in", 0, 288), ("in", 0, 576)]] and pe == [[("in", 0, 288)], [("in", 288, 288)]], f"{pa} {ha} {pb} {pc} {pd} {pe}")
+  # a segment whose OUTs add up past ASYNC_OUT_MAX (Inception v3 18.6 MB, v4 38.2 MB) would overflow the xhci ring of the host
+  # controller on Linux (ENOMEM from submit, 17 December 2026): those programs take the synchronous path, one chunk at a time
+  big = copy.copy(ea); big.hints = [Hint("instruction", "INFEED", chunk=0), Hint("dma", "INFEED", "PARAMETER", "w", 0, RT.ASYNC_OUT_MAX + 1)]
+  check("a segment feeding more than ASYNC_OUT_MAX takes the synchronous path (coral.runtime._async_plan)", RT._async_plan(big) is False)
   # the chunks sent ahead are submitted by the caller and go on by themselves: no thread is started, however many (one woken to write
   # it began 0.19 ms after the call, 5 December 2026 on the stick)
   import threading
