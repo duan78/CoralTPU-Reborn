@@ -37,7 +37,7 @@ if not exist "tinycoral\ref\edgetpu\.git" git clone -q --depth 1 https://github.
 
 :packages
 echo [5/7] installation des paquets Python : ce depot (coral, coral_reborn, llm_reborn), tinygrad, tokenizers, torch
-python -m pip install -q -e tinycoral\tinygrad-src -e . tokenizers || exit /b 1
+python -m pip install -q -e tinycoral\tinygrad-src -e . "tokenizers<1" || exit /b 1
 python -m pip install -q torch --index-url https://download.pytorch.org/whl/cpu || python -m pip install -q torch || exit /b 1
 
 echo [6/7] greffon CORAL dans tinygrad
