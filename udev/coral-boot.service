@@ -1,9 +1,11 @@
-# Coral USB Accelerator: send the firmware at boot.
+# Coral USB Accelerator: send the firmware at boot, and whenever the stick is plugged in.
 # The firmware lives in RAM: after each power-up the stick is back in its bootloader (1a6e:089a)
 # and only a reset after the upload puts it in application mode (18d1:9302).
 # setup.sh leaves the interpreter in <checkout>/.venv/bin/python: adjust the path below, then
 #   sudo cp udev/coral-boot.service /etc/systemd/system/coral-boot.service
 #   sudo systemctl daemon-reload && sudo systemctl enable --now coral-boot.service
+# udev/99-coral.rules asks for this unit when the bootloader appears (ENV{SYSTEMD_WANTS}), so the unit
+# must not stay active after its run (no RemainAfterExit) or a later replug would be a no-op.
 # The loop retries while the USB device is being enumerated.
 [Unit]
 Description=Coral USB Accelerator: upload the firmware (the stick comes back in its bootloader at power-up)
@@ -11,7 +13,6 @@ After=local-fs.target systemd-udevd.service
 
 [Service]
 Type=oneshot
-RemainAfterExit=yes
 ExecStart=/bin/sh -c 'for i in 1 2 3 4 5 6 7 8 9 10; do /home/you/reborn/.venv/bin/python -m coral.dfu && exit 0; sleep 2; done; exit 1'
 TimeoutStartSec=90
 
