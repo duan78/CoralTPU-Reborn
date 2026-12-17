@@ -14,7 +14,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "coraltpu-reborn"
 version = "0.5.0"
-description = "Give a Google Coral USB Accelerator a second life: vision models compiled for the Edge TPU, a language model on the stick, training, from Python 3.12 on Windows"
+description = "Give a Google Coral USB Accelerator a second life: vision models compiled for the Edge TPU, a language model on the stick, training, from Python 3.12 on Windows and Linux"
 readme = "README.md"
 requires-python = ">=3.12"
 license = {file = "LICENSE"}
