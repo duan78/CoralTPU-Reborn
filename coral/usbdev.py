@@ -98,8 +98,21 @@ if not WIN:
   _lib.libusb_cancel_transfer.argtypes = [ctypes.POINTER(_Transfer)]
   _lib.libusb_handle_events_completed.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_int)]
 
+class _Pending:
+  """a batch begun with AsyncBatch.begin(): its requests are submitted and go on by themselves; end() waits for them"""
+  __slots__ = ("ops", "got", "expected", "counted", "active", "deadline", "keep")
+  def __init__(self, ops:list[tuple[int, bytes|int]], timeout:int):
+    n = len(ops)
+    self.ops = ops
+    self.got, self.expected, self.counted = [0] * n, [0] * n, [False] * n
+    self.active: set[int] = set()
+    self.deadline = time.perf_counter() + timeout / 1000
+    self.keep: list = []
+
 class AsyncBatch:
-  """reusable set of transfer structs; run([(ep, data_or_len), ...]) -> list of received bytes (None for OUTs)"""
+  """reusable set of transfer structs; run([(ep, data_or_len), ...]) -> list of received bytes (None for OUTs).
+  begin() submits a batch and returns at once: its requests go on by themselves, with no thread, until end() waits for them
+  (the chunk a language model sends ahead of its input)"""
   def __init__(self, dev:USBDevice, n:int=8):
     self.dev, self.pending = dev, ctypes.c_int(0)
     self.xfers = [_lib.libusb_alloc_transfer(0) for _ in range(n)]
@@ -121,100 +134,122 @@ class AsyncBatch:
     try: self.close()
     except Exception: pass
   def _finished(self, i:int) -> bool: return self.done_flags[i]
-
-  def run(self, ops:list[tuple[int, bytes|int]], timeout:int=6000) -> list[bytes|None]:
-    assert len(ops) <= len(self.xfers)
-    n_ops = len(ops)
-    ins = [i for i, (ep, _) in enumerate(ops) if ep & 0x80]
-    outs = [i for i, (ep, _) in enumerate(ops) if not (ep & 0x80)]
-    got, expected, counted, active = [0] * n_ops, [0] * n_ops, [False] * n_ops, set()
-    keep: list = []
-    batch_deadline = time.perf_counter() + timeout / 1000
-    def prep_and_submit(i:int):
-      ep, d = ops[i]
-      if isinstance(d, int):
-        n = d
-        if self.bufs[i] is None or len(self.bufs[i]) < n: self.bufs[i] = (ctypes.c_ubyte * max(n, 1024))()
-        buf_ptr = ctypes.cast(ctypes.byref(self.bufs[i], got[i]), ctypes.c_void_p)
-        length = n - got[i]
-        expected[i] = n
-      elif isinstance(d, bytes):
-        n = len(d)
-        expected[i] = n
-        if n:
-          keep.append(d)
-          buf_ptr, length = ctypes.cast(ctypes.c_char_p(d), ctypes.c_void_p), n
-        else:
-          if self.bufs[i] is None: self.bufs[i] = (ctypes.c_ubyte * 1024)()
-          buf_ptr, length = ctypes.cast(self.bufs[i], ctypes.c_void_p), 0
-      elif isinstance(d, tuple):
-        hdr, payload = d
-        hlen, plen = len(hdr), len(payload)
-        n = hlen + plen
-        expected[i] = n
-        if self.bufs[i] is None or len(self.bufs[i]) < n: self.bufs[i] = (ctypes.c_ubyte * max(n, 1024))()
-        mv = memoryview(self.bufs[i]).cast("B")
-        mv[:hlen] = hdr
-        if plen: mv[hlen:n] = payload
-        buf_ptr, length = ctypes.cast(self.bufs[i], ctypes.c_void_p), n
-      else:
-        n = len(d)
-        expected[i] = n
-        if self.bufs[i] is None or len(self.bufs[i]) < n: self.bufs[i] = (ctypes.c_ubyte * max(n, 1024))()
-        if n:
-          if isinstance(d, ctypes.Array): ctypes.memmove(self.bufs[i], d, n)
-          else: memoryview(self.bufs[i]).cast("B")[:n] = d
-        buf_ptr, length = ctypes.cast(self.bufs[i], ctypes.c_void_p), n
-      rem_ms = max(1, round((batch_deadline - time.perf_counter()) * 1000))
-      t = self.xfers[i].contents
-      t.dev_handle, t.endpoint, t.type, t.timeout, t.length = ctypes.cast(self.dev.handle, ctypes.c_void_p), ep, 2, rem_ms, length
-      t.flags, t.status, t.actual_length, t.num_iso_packets = 0, 0, 0, 0
-      t.buffer, t.callback = buf_ptr, ctypes.cast(self.cb, ctypes.c_void_p)
-      self.done_flags[i], counted[i] = False, False
-      self.pending.value += 1
-      if (rc:=_lib.libusb_submit_transfer(self.xfers[i])) < 0:
-        self.pending.value -= 1
-        raise RuntimeError(f"submit failed {rc}")
-      active.add(i)
+  def _reap(self):
     done = ctypes.c_int(0)
+    while self.pending.value > 0: _lib.libusb_handle_events_completed(self.ctx, ctypes.byref(done))
+  def _cancel(self, p:_Pending):
+    for i in list(p.active): _lib.libusb_cancel_transfer(self.xfers[i])
+    self._reap()
+
+  def _submit(self, p:_Pending, i:int):
+    ep, d = p.ops[i]
+    if isinstance(d, int):
+      n = d
+      if self.bufs[i] is None or len(self.bufs[i]) < n: self.bufs[i] = (ctypes.c_ubyte * max(n, 1024))()
+      buf_ptr = ctypes.cast(ctypes.byref(self.bufs[i], p.got[i]), ctypes.c_void_p)
+      length = n - p.got[i]
+      p.expected[i] = n
+    elif isinstance(d, bytes):
+      n = len(d)
+      p.expected[i] = n
+      if n:
+        p.keep.append(d)
+        buf_ptr, length = ctypes.cast(ctypes.c_char_p(d), ctypes.c_void_p), n
+      else:
+        if self.bufs[i] is None: self.bufs[i] = (ctypes.c_ubyte * 1024)()
+        buf_ptr, length = ctypes.cast(self.bufs[i], ctypes.c_void_p), 0
+    elif isinstance(d, tuple):
+      hdr, payload = d
+      hlen, plen = len(hdr), len(payload)
+      n = hlen + plen
+      p.expected[i] = n
+      if self.bufs[i] is None or len(self.bufs[i]) < n: self.bufs[i] = (ctypes.c_ubyte * max(n, 1024))()
+      mv = memoryview(self.bufs[i]).cast("B")
+      mv[:hlen] = hdr
+      if plen: mv[hlen:n] = payload
+      buf_ptr, length = ctypes.cast(self.bufs[i], ctypes.c_void_p), n
+    else:
+      n = len(d)
+      p.expected[i] = n
+      if self.bufs[i] is None or len(self.bufs[i]) < n: self.bufs[i] = (ctypes.c_ubyte * max(n, 1024))()
+      if n:
+        if isinstance(d, ctypes.Array): ctypes.memmove(self.bufs[i], d, n)
+        else: memoryview(self.bufs[i]).cast("B")[:n] = d
+      buf_ptr, length = ctypes.cast(self.bufs[i], ctypes.c_void_p), n
+    rem_ms = max(1, round((p.deadline - time.perf_counter()) * 1000))
+    t = self.xfers[i].contents
+    t.dev_handle, t.endpoint, t.type, t.timeout, t.length = ctypes.cast(self.dev.handle, ctypes.c_void_p), ep, 2, rem_ms, length
+    t.flags, t.status, t.actual_length, t.num_iso_packets = 0, 0, 0, 0
+    t.buffer, t.callback = buf_ptr, ctypes.cast(self.cb, ctypes.c_void_p)
+    self.done_flags[i], p.counted[i] = False, False
+    self.pending.value += 1
+    if (rc:=_lib.libusb_submit_transfer(self.xfers[i])) < 0:
+      self.pending.value -= 1
+      raise RuntimeError(f"submit failed {rc}")
+    p.active.add(i)
+
+  def begin(self, ops:list[tuple[int, bytes|int]], timeout:int=6000) -> _Pending:
+    """submits a batch (its INs first, then its OUTs) and returns at once: the requests go on by themselves until end()"""
+    assert len(ops) <= len(self.xfers), f"{len(ops)} transfers for {len(self.xfers)} requests"
+    p = _Pending(ops, timeout)
     self.pending.value = 0
-    for i in range(n_ops): self.done_flags[i] = False
+    for i in range(len(ops)): self.done_flags[i] = False
     try:
-      for i in ins: prep_and_submit(i)
-      for i in outs: prep_and_submit(i)
+      for i, (ep, _) in enumerate(ops):
+        if ep & 0x80: self._submit(p, i)
+      for i, (ep, _) in enumerate(ops):
+        if not ep & 0x80: self._submit(p, i)
+    except BaseException:
+      self._cancel(p)
+      raise
+    return p
+
+  def end(self, p:_Pending) -> list[bytes|None]:
+    """waits for a batch begun with begin(): what run() returns; the one who began it calls this once"""
+    ops, done = p.ops, ctypes.c_int(0)
+    try:
       while self.pending.value > 0:
         if (rc:=_lib.libusb_handle_events_completed(self.ctx, ctypes.byref(done))) < 0:
           raise RuntimeError(f"libusb_handle_events_completed failed {rc}")
         # one transfer failed (e.g. timed out): cancel everything still in flight before anybody touches the device again
-        if any(self.xfers[i].contents.status != 0 for i in active if self._finished(i)):
-          for i in list(active): _lib.libusb_cancel_transfer(self.xfers[i])
-          while self.pending.value > 0: _lib.libusb_handle_events_completed(self.ctx, ctypes.byref(done))
+        if any(self.xfers[i].contents.status != 0 for i in p.active if self._finished(i)):
+          for i in list(p.active): _lib.libusb_cancel_transfer(self.xfers[i])
+          self._reap()
           break
-        for i in list(active):
-          if not self._finished(i) or counted[i]: continue
+        for i in list(p.active):
+          if not self._finished(i) or p.counted[i]: continue
           ep, d = ops[i]
-          t, counted[i] = self.xfers[i].contents, True
-          active.discard(i)
+          t, p.counted[i] = self.xfers[i].contents, True
+          p.active.discard(i)
           if not (ep & 0x80):
-            if t.actual_length != expected[i]: raise RuntimeError(f"transfer on ep {ep:#x} short write {t.actual_length}/{expected[i]}")
+            if t.actual_length != p.expected[i]: raise RuntimeError(f"transfer on ep {ep:#x} short write {t.actual_length}/{p.expected[i]}")
             continue
-          got[i] += t.actual_length
-          if got[i] < d:
-            if t.actual_length == 0: raise RuntimeError(f"transfer on ep {ep:#x} received zero-length packet ({got[i]}/{d})")
-            if any(ops[j][0] == ep for j in active):
-              raise RuntimeError(f"transfer on ep {ep:#x} ended short ({got[i]}/{d}) while another IN on the same pipe is queued")
-            if time.perf_counter() >= batch_deadline: raise RuntimeError(f"transfer on ep {ep:#x} failed: timed out")
-            prep_and_submit(i)
+          p.got[i] += t.actual_length
+          if p.got[i] < d:
+            if t.actual_length == 0: raise RuntimeError(f"transfer on ep {ep:#x} received zero-length packet ({p.got[i]}/{d})")
+            if any(ops[j][0] == ep for j in p.active):
+              raise RuntimeError(f"transfer on ep {ep:#x} ended short ({p.got[i]}/{d}) while another IN on the same pipe is queued")
+            if time.perf_counter() >= p.deadline: raise RuntimeError(f"transfer on ep {ep:#x} failed: timed out")
+            self._submit(p, i)
             continue
     except BaseException:
-      for i in list(active): _lib.libusb_cancel_transfer(self.xfers[i])
-      while self.pending.value > 0: _lib.libusb_handle_events_completed(self.ctx, ctypes.byref(done))
+      self._cancel(p)
       raise
     out = []
     for i, (ep, d) in enumerate(ops):
       t = self.xfers[i].contents
       if t.status != 0: raise RuntimeError(f"transfer on ep {ep:#x} failed with status {t.status}")
-      out.append(ctypes.string_at(self.bufs[i], got[i]) if ep & 0x80 else None)
+      out.append(ctypes.string_at(self.bufs[i], p.got[i]) if ep & 0x80 else None)
+    p.keep.clear()
     return out
+
+  def run(self, ops:list[tuple[int, bytes|int]], timeout:int=6000) -> list[bytes|None]:
+    return self.end(self.begin(ops, timeout))
+
+  def abandon(self, p:_Pending) -> None:
+    """a batch begun with begin() that nobody will wait for any more: its requests still pending are cancelled, all reaped, nothing said"""
+    for i in list(p.active): _lib.libusb_cancel_transfer(self.xfers[i])
+    self._reap()
+    p.keep.clear()
 
 if WIN: from coral.usbwin import find, wait_for, USBDevice, AsyncBatch   # noqa: E402  (same names, same rules)
