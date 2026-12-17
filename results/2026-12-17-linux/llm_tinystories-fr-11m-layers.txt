@@ -1,0 +1,16 @@
+calibration on 8 float stories: 16.2 s (cached in calib_chip_824881613ea5.json)
+256 programs (P = 1..256) generated in 34.1 s (kept in chip_programs_0867b40ea865.pickle)
+parameters cached on the chip: 6.42 MB in 0.03 s
+tinystories-fr-11m-layers: {'dim': 288, 'hidden_dim': 768, 'n_layers': 6, 'n_heads': 6, 'n_kv_heads': 6, 'vocab_size': 16384, 'max_context': 256}; 5.97 MB of layer weights; path auto; ready in 55.4 s
+chip, greedy: 617 tok/s over 80 tokens
+   3. Elle a dit que si once a compris et a accepté de faire attention, on peut faire de grandes choses. Elle a dit que si once un peu de soi, once peut faire de grandes choses. Elle a fait de grandes choses comme des oiseaux, des fleurs et des oiseaux. Elle a fait de grandes choses pour les oiseaux e
+PASS  chip: two greedy runs give the same text: 618 tok/s the second time
+PASS  chip: a seed gives the same sampled text, another seed another one: 
+  seed 3:  de tous les matins et est venu. Tu veux si bonnes amies ? " énergie alors, un petit garçon du nom de Tim est entré dans la pièce. Il a demandé au garçon s'il pouvait vou
+  seed 4:  3. En allant au lapin, ils ont vu une branche suspendue à un arbre. Ils se cachaient sous l'arbre et se brisèrent autour. Ils pensaient que c'était fou et pensaient qu'i
+tinystories-fr-11m-layers: one program a layer (coral.codegen.fused_layer), prepared in 0.2 s
+batch of 16: 3122 tok/s together, 5.1 ms per step (0.7 s incl. the build)
+  Once upon a time, there was a little girl named Lily. Elle était étonnée. Fluffy était un bon garçon, mais elle aimait suivre les autres enfants qui y vivaient. Un jour, Lily a trouvé une vieille dame gentille dans le parc. Elle voulait voir si elle pou
+PASS  batch: every prompt got a non-empty continuation: 283..364 characters
+PASS  chip again after the batch (its weights were overwritten on the chip): the same text: 617 tok/s
+ALL PASS

@@ -1,0 +1,12 @@
+stories260K: {'dim': 64, 'hidden_dim': 172, 'n_layers': 5, 'n_heads': 8, 'n_kv_heads': 4, 'vocab_size': 512, 'max_context': 512}; 0.23 MB of layer weights; path matmuls; ready in 0.1 s
+calibration of stories260K.bin on 187 characters, in float on the PC: 8 s (kept in calib_reborn_a0c0b91fb97b.json)
+matmuls, greedy: 100.2 tok/s
+  , there was a little girl named Lily. She loved to play outside in the park. One day, she saw a big, red ball. She wanted to play with it, but it was too high.
+Lily's mom said, "Let's go to the park!" They
+PASS  one prompt: two greedy runs give the same text
+INFO  float reference skipped (--no-float)
+batch of 16: 1359 tok/s together, 11.8 ms per step (6.7 s incl. the build)
+  Once upon a time, there was a little girl named Lily. She loved to play with her toys and cool. One day, she went to the kitchen to sleep. She saw a big, fox who was hopping and asked her mommy looked at the different cookies.
+"Mom
+PASS  batch: every prompt got a non-empty continuation: 137..222 characters
+ALL PASS
