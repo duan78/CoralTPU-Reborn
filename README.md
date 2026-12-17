@@ -66,7 +66,7 @@ cd reborn
 bash setup.sh
 ```
 
-`setup.sh` is the POSIX counterpart of `setup.cmd`: it creates `.venv`, installs this repository with tinygrad at its commit, links the CORAL plugin, copies `udev/99-coral.rules` to `/etc/udev/rules.d` (both identities, `0666`) and fetches TinyStories-15M.
+`setup.sh` is the POSIX counterpart of `setup.cmd`: it creates `.venv`, installs this repository with tinygrad at its commit, links the CORAL plugin, copies `udev/99-coral.rules` to `/etc/udev/rules.d` (both identities, `0666`), installs and enables `coral-boot.service` for this checkout, and fetches TinyStories-15M.
 
 ```
 . .venv/bin/activate
