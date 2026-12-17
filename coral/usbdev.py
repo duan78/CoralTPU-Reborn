@@ -185,7 +185,7 @@ class AsyncBatch:
     self.pending.value += 1
     if (rc:=_lib.libusb_submit_transfer(self.xfers[i])) < 0:
       self.pending.value -= 1
-      raise RuntimeError(f"submit failed {rc}")
+      raise RuntimeError(f"submit failed {rc} at op {i}/{len(p.ops)} ep {ep:#x} len {length}")
     p.active.add(i)
 
   def begin(self, ops:list[tuple[int, bytes|int]], timeout:int=6000) -> _Pending:
