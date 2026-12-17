@@ -56,6 +56,27 @@ Each time the stick powers up it comes back in its bootloader: `boot_coral.py` u
 
 More: `examples\classify.py image.jpg` says what a picture shows; `examples\llm_server.py` serves an OpenAI-compatible API on http://127.0.0.1:8462/v1 (it follows the stick too); `examples\web.py` serves a page to try the model in a browser, http://127.0.0.1:8463 (on Windows the page follows the stick: unplugged, it says so; plugged in again, the stick boots by itself within a minute and the page comes back by itself; `--api-port 8462` has the same process serve the api too: one model, one stick, no contention between two servers); [docs\llm.md](docs/llm.md) holds everything about language models; `MOCKCORAL=1` replaces the stick by its numpy model for the language model, to try it without the hardware (the vision models open the stick whatever this variable says).
 
+### Linux
+
+**Verified on Ubuntu 24.04 (kernel 7.0, Python 3.12)** with no gasket or apex driver installed (`/dev/apex_0` absent): the stick stays in its bootloader (`1a6e:089a`) until the firmware is sent over libusb, and [`python -m coral.dfu`](coral/dfu.py) does it in 0.08 s, after which the device resets into application mode (`18d1:9302`); `boot_coral.py` is not used. The driver's libusb bindings come through tinygrad: install the `[tinygrad]` extra.
+
+```
+git clone https://github.com/duan78/CoralTPU-Reborn reborn
+cd reborn
+bash setup.sh
+```
+
+`setup.sh` is the POSIX counterpart of `setup.cmd`: it creates `.venv`, installs this repository with tinygrad at its commit, links the CORAL plugin, copies `udev/99-coral.rules` to `/etc/udev/rules.d` (both identities, `0666`) and fetches TinyStories-15M.
+
+```
+. .venv/bin/activate
+python -m coral.dfu
+python examples/classify.py image.jpg
+python examples/chat.py "Once upon a time, there was a dragon"
+```
+
+Measured on that machine: MobileNet V2 named the image in 2.35 ms, the COCO detector ran in 23.8 ms, TinyStories-15M wrote 60 tokens in 0.23 s (431 tok/s). After each power-up the firmware is gone from RAM: run `python -m coral.dfu` again, or install [`udev/coral-boot.service`](udev/coral-boot.service), a oneshot unit that does it at boot.
+
 ## What works
 
 Measured on 28 November 2026, on one stick and one PC (Windows 11, Ryzen AI, USB 3). Detail, tables and raw logs: [docs\results.md](docs/results.md).
@@ -164,7 +185,7 @@ In French, start from `fr-base-16k` and its vocabulary (`get_models.py --fr`): L
 
 | File | Role |
 |---|---|
-| `README.md`, `README.fr.md`, `setup.cmd`, `env.cmd`, `env.sh` | this document in two languages, the installation, the working environment |
+| `README.md`, `README.fr.md`, `setup.cmd`, `setup.sh`, `env.cmd`, `env.sh`, `udev\` | this document in two languages, the installations (Windows, Linux), the working environment, the udev rule and the boot service |
 | `boot_coral.py` | boot the stick: firmware sent and read back, port restarted |
 | `coral_reborn.py` | use a compiled model: `Detector`, `Classifier`, outputs put back in order |
 | `examples\detect.py`, `examples\classify.py` | objects and faces on a picture; what it shows |
