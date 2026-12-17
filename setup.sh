@@ -27,7 +27,7 @@ if [ ! -f tinycoral/tinygrad-src/tinygrad/__init__.py ]; then
 fi
 
 echo "[3/6] this repository, tinygrad, tokenizers and torch (CPU)"
-python -m pip install -q -e tinycoral/tinygrad-src -e . tokenizers
+python -m pip install -q -e tinycoral/tinygrad-src -e . "tokenizers<1"
 python -m pip install -q torch --index-url https://download.pytorch.org/whl/cpu || python -m pip install -q torch
 
 echo "[4/6] CORAL plugin in tinygrad"
