@@ -208,9 +208,13 @@ class AsyncBatch:
     """waits for a batch begun with begin(): what run() returns; the one who began it calls this once"""
     ops, done = p.ops, ctypes.c_int(0)
     try:
-      while self.pending.value > 0:
-        if (rc:=_lib.libusb_handle_events_completed(self.ctx, ctypes.byref(done))) < 0:
-          raise RuntimeError(f"libusb_handle_events_completed failed {rc}")
+      # every submitted request, until accounted for: a completion may have been reaped by another handle_events() (the chunk
+      # sent ahead is waited for between begin() and end()), so pending can be 0 while p.active still holds completions to read
+      # — a loop on pending alone then returned empty INs (17 December 2026, Ubuntu, the language model's chip path)
+      while p.active:
+        if not any(self._finished(i) for i in p.active):
+          if (rc:=_lib.libusb_handle_events_completed(self.ctx, ctypes.byref(done))) < 0:
+            raise RuntimeError(f"libusb_handle_events_completed failed {rc}")
         # one transfer failed (e.g. timed out): cancel everything still in flight before anybody touches the device again
         if any(self.xfers[i].contents.status != 0 for i in p.active if self._finished(i)):
           for i in list(p.active): _lib.libusb_cancel_transfer(self.xfers[i])
