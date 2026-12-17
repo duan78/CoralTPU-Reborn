@@ -81,6 +81,13 @@ Ready times on first load: 0.1 s (260k, 42M), 5.1 s (15M), 55-58 s for the Frenc
 4. **`bench/paths_agree.py`** — same `sys.path` order as `use_compiler()` (the check was failing with the same `ModuleNotFoundError`).
 5. **`env.sh`** — activates `.venv/bin/activate` on Linux/macOS and `.venv/Scripts/activate` under Git Bash.
 6. **`setup.sh`** — clones `tinycoral/tinygrad-src` at the tinygrad commit and installs it editable, as `setup.cmd` and the CI do.
+7. **`coral/usbdev.py`** — `AsyncBatch.end()` loops on `p.active` instead of `pending.value > 0`: when the chunk sent ahead is waited for between `begin()` and `end()`, the completions may already have been reaped by that `handle_events`; pending is 0, the loop was skipped and the IN results came back empty (`expected interrupt tag 4, got`). `bench/llm_endurance.py 60 0` failed within a minute before (3 of 3); after, 2 x 60 s and 120 s + 3 batches of 128 pass.
+
+## Sustained load
+
+`bench/llm_endurance.py 120 20 tinystories15m`: 209 stories (36,720 tokens) in 120 s on the chip — 306 tok/s on average, per-20 s windows 298..308; then 3 rounds of 128 prompts (52,608 tokens in 24 s): 2,166 to 2,201 tok/s, 58-59 ms per step; the calibration story comes back unchanged afterwards — ALL PASS.
+
+`bench/endurance.py max deeplabv3_mnv2_pascal_quant_edgetpu.tflite 30 5`: median per 5 s window 15.046 ms to 15.058 ms over 30 s (332 inferences a window), outputs identical from the first inference — no drift.
 
 ## Reproduce
 
@@ -93,4 +100,4 @@ cd ~/CoralTPU-Reborn
 ../coralvenv/bin/python bench/streamed.py tinycoral/ref/edgetpu/test_data/inception_v3_299_quant_edgetpu.tflite
 ```
 
-Raw logs: `results/2026-12-17-linux/` (catalog outputs at both clocks, anatomy, the six `llm_check` runs, the five `streamed` runs, and `check_model.py`).
+Raw logs: `results/2026-12-17-linux/` (catalog outputs at both clocks, anatomy, the six `llm_check` runs, the five `streamed` runs, the two endurance runs, and `check_model.py`).

@@ -1,0 +1,8 @@
+max clock, deeplabv3_mnv2_pascal_quant_edgetpu.tflite: median ms per 5 s window
+    5.0 s   15.046 ms  (min  15.022, 333 inferences)
+   10.0 s   15.048 ms  (min  15.019, 332 inferences)
+   15.0 s   15.056 ms  (min  15.022, 332 inferences)
+   20.0 s   15.059 ms  (min  15.025, 331 inferences)
+   25.0 s   15.055 ms  (min  15.030, 332 inferences)
+   30.0 s   15.058 ms  (min  15.019, 332 inferences)
+all identical from the first inference on: True
