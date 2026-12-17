@@ -89,6 +89,8 @@ Ready times on first load: 0.1 s (260k, 42M), 5.1 s (15M), 55-58 s for the Frenc
 
 `bench/endurance.py max deeplabv3_mnv2_pascal_quant_edgetpu.tflite 30 5`: median per 5 s window 15.046 ms to 15.058 ms over 30 s (332 inferences a window), outputs identical from the first inference — no drift.
 
+`bench/server_check.py` and `bench/web_check.py` run against the examples on the stick: ALL PASS. The OpenAI-compatible server answers the official `openai` client (models.list, completions, chat, streaming, two prompts, four requests at once), refuses an empty prompt (400) and an unknown route (404); the web page and its api, the page writer and the chat tab answer as their checks expect.
+
 ## Reproduce
 
 ```bash
