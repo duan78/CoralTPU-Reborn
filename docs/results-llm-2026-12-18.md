@@ -23,6 +23,13 @@
 - `tinystories42m` (25,3 Mo de poids traversant l'USB à chaque pas) : 10 tok/s solo, 104 en batch 16, 265 en batch 128 (483 ms par pas).
 - Tous les contrôles `llm_check` sont PASS : déterminisme glouton, reproductibilité du seed, cohérence après le batch (les poids ont été réécrits sur la puce), et pour `stories15M` le texte de `stories_chip.py` de tinycoral.
 
+## Limite de taille pour tenir entièrement sur la puce
+
+- Budget du runtime : `ON_CHIP = 7 400 000` octets de **poids de couches** (16 tuiles de 496 640 B ; embeddings, normes et classifieur restent sur le PC).
+- Architecture du 15M (dim 288, hidden 768, 6 têtes) : **une couche = 995 328 paramètres de poids** ; 6 couches = 5 971 968 B (15M actuel) ; **7 couches = 6 967 296 B → tient** ; 8 couches = 7 962 624 B → ne tient pas.
+- En paramètres totaux (vocab 32 000, embeddings 9 216 000 partagés) : 6 couches ≈ **15,19 M** ; 7 couches ≈ **16,19 M** ; 8 couches ≈ 17,18 M (hors limite).
+- Le code actuel (`shape_ok`, ligne 741 de `llm_reborn.py`) impose `n_layers <= 6` et `stories_chip` code `plan(6)` en dur : le maximum **réellement exécutable aujourd'hui** par le chemin `chip` est donc le 15M (6 couches). Pour atteindre 7 couches (~16,2 M paramètres), il faut généraliser le générateur (`plan(6)` → `plan(n_layers)`) puis valider sur la clé.
+
 ## Commandes de reproduction
 
 ```bash
