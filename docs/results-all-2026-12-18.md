@@ -128,3 +128,23 @@ CORAL_ITERS=1 CORAL_XFER_TIMEOUT=60000 ../coralvenv/bin/python bench/catalog_all
 ```
 
 Logs : `results/2026-12-17-linux/catalog_all_high.txt` et `catalog_all_max.txt` (51 lignes chacun).
+
+
+## Répétabilité (500 MHz, 100 itérations)
+
+6 modèles représentatifs rejoués dans une nouvelle session (mêmes conditions, même `bench/catalog_all.py`) : **hashes d'entrée et de sortie identiques aux 6**, médianes dans ±5 %.
+
+| Modèle | 1re passe (ms) | 2e passe (ms) | Écart |
+|---|---:|---:|---:|
+| deeplabv3_mnv2_pascal_quant | 15.049 | 15.079 | +0.2 % |
+| efficientdet_lite0_320_ptq | 25.505 | 25.430 | −0.3 % |
+| efficientnet-edgetpu-L_quant | 28.071 | 28.001 | −0.2 % |
+| inception_v3_299_quant | 52.788 | 51.090 | −3.2 % |
+| mobilenet_v1_0.25_128_quant | 0.568 | 0.542 | −4.6 % |
+| ssd_mobilenet_v2_coco_quant_postprocess | 6.502 | 6.536 | +0.5 % |
+
+## Modèle multi-entrées `traffic_model` (repris de la roadmap #5)
+
+`bench/multi.py high` / `max` : `traffic_model_edgetpu.tflite` (conduite, entrées multiples + état LSTM) tourne à
+**10.4 ms médian à 250 MHz** (19.6 ms premier) et **6.8 ms médian à 500 MHz** (16.0 ms premier), sorties `lstm_c/lstm_h/convert_scores/concat`.
+Ce modèle est rangé hors du corpus top-level ; il a été téléchargé dans `~/pycoral/test_data/` pour ce test.

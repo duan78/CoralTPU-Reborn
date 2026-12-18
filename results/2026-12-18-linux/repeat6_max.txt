@@ -1,0 +1,8 @@
+clock max, 100 timed inferences per model: first (weights uploaded), then median and min, in ms
+model                                                                         Mo ops    first   median      min  output
+deeplabv3_mnv2_pascal_quant_edgetpu.tflite                                   2.9   1     21.4   15.079   15.030  2 outputs, 279040 B out c4b12ac98627 x b1bfdd823c27
+efficientdet_lite0_320_ptq_edgetpu.tflite                                    6.0   1     37.6   25.430   25.317  6 outputs, 1805364 B out 45de5193bd1f x 8ee14bcd4d62
+efficientnet-edgetpu-L_quant_edgetpu.tflite                                 13.3   1     42.7   28.001   27.844  1 output, 1001 B out c18ff1606f6d x 2bfa7475337b
+inception_v3_299_quant_edgetpu.tflite                                       25.0   1     67.4   51.090   50.739  1 output, 1001 B out 54ca0a065a8d x 36a87f610d20
+mobilenet_v1_0.25_128_quant_edgetpu.tflite                                   0.6   1      2.1    0.542    0.530  1 output, 1001 B out 4c100a99efb3 x 1cdca5c92c6f
+ssd_mobilenet_v2_coco_quant_postprocess_edgetpu.tflite                       6.9   1     23.2    6.536    6.420  2 outputs, 182115 B out ba03ba737719 x 2bfa7475337b

@@ -1,0 +1,18 @@
+parameters cached on the chip: 6.42 MB in 0.04 s
+stories15M, max clock: stories until 120 s have gone by, then batches of 128 until 20 s more
+    20 s:   306 tok/s over the last window
+    40 s:   302 tok/s over the last window
+    61 s:   309 tok/s over the last window
+    81 s:   307 tok/s over the last window
+   101 s:   307 tok/s over the last window
+chip: 210 stories in 120 s, 36908 words: 307 tok/s on average over stories of up to 220 words; per 20 s window 302..309, first 306, last 307; every story has text: True
+  first:  She loved playing with her toys, especially her doll. Her doll was her favorite toy and she took it everywhere she went.
+One day, Lily's friend Timmy
+  last:   She was a daughter who loved to play with her toys. One day, Mia decided to build a big tower with her blocks. She was very happy with her tower.
+But
+  batch 1: 2179 tok/s together, 59 ms per step, every row has text: True
+  batch 2: 2195 tok/s together, 58 ms per step, every row has text: True
+  batch 3: 2185 tok/s together, 59 ms per step, every row has text: True
+batches: 3 rounds of 128 stories, 52608 words in 23 s
+after the run, the chip gives the usual story again: True
+ALL PASS
