@@ -1,0 +1,13 @@
+parameters cached on the chip: 6.42 MB in 0.04 s
+tinystories-fr-11m: {'dim': 288, 'hidden_dim': 768, 'n_layers': 6, 'n_heads': 6, 'n_kv_heads': 6, 'vocab_size': 16384, 'max_context': 256}; 5.97 MB of layer weights; path auto; ready in 5.2 s
+chip, greedy: 618 tok/s over 80 tokens
+   de la. Elle a dit à ses amis: "Nous sommes tous amis. Nous pouvons faire de grandes choses. " Les autres animaux ont donc accepté et ils ont tous commencé à construire un grand château de sable. Ils ont travaillé dur et travaillé ensemble. Quand ils ont fini, tous les animaux étaient très heureux e
+PASS  chip: two greedy runs give the same text: 618 tok/s the second time
+PASS  chip: a seed gives the same sampled text, another seed another one: 
+  seed 3:  de tous les trois. Les enfants venaient au parc si souvent. Ils s'étaient tellement amusés ensemble. Un jour, un grand groupe d'amis est venu. Ils venaient jouer dehors.
+  seed 4:  3. Elle était une fois une fille qui avait une dent Rhythm. Hope était une dent magique. Elle avait plein de dents, de jouets et de jeux. Mais un jour, Ollie et ses amis
+batch of 16: 2135 tok/s together, 7.5 ms per step (1.0 s incl. the build)
+  Once upon a time, there was a little girl named Lily. Quand onon était déterminé, il avait une grosse pierre au sommet d'un arbre. Lily voulait être le meilleur maître du monde. Elle est allée au bureau de poste qui lui a dit de se comporter. Lily était
+PASS  batch: every prompt got a non-empty continuation: 272..366 characters
+PASS  chip again after the batch (its weights were overwritten on the chip): the same text: 620 tok/s
+ALL PASS

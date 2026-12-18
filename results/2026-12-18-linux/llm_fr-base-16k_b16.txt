@@ -1,0 +1,17 @@
+parameters cached on the chip: 6.42 MB in 0.04 s
+fr-base-16k: {'dim': 288, 'hidden_dim': 768, 'n_layers': 6, 'n_heads': 6, 'n_kv_heads': 6, 'vocab_size': 16384, 'max_context': 256}; 5.97 MB of layer weights; path auto; ready in 5.2 s
+chip, greedy: 619 tok/s over 80 tokens
+   to the way to the way to the way to the way to the way to the way to the way to the way to the way to the way to the way to the way to the way to the way to the way to the way to the way to the way to the way to the way
+PASS  chip: two greedy runs give the same text: 619 tok/s the second time
+PASS  chip: a seed gives the same sampled text, another seed another one: 
+  seed 3:  him nowasa
+bia poche nia hike a world equi
+  seed 4:  night pictures basly ^^
+Description
+Il y a 475 pages
+Comme je vous l'ai dit, j'ai découvert qu'elle était presque dans sa boite noire (j'ai pas à peu de choses à me parl
+batch of 16: 1780 tok/s together, 9.0 ms per step (1.0 s incl. the build)
+  Once upon a time, there was a little girl named Lily. Sehr huisline speak, when someam keep it must be ingordanten um using here often abich, everests, and a lame everest, but we have a lot of the new named and war behaviour. From a little block. To kee
+PASS  batch: every prompt got a non-empty continuation: 155..263 characters
+PASS  chip again after the batch (its weights were overwritten on the chip): the same text: 619 tok/s
+ALL PASS

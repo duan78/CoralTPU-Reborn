@@ -1,0 +1,18 @@
+parameters cached on the chip: 6.42 MB in 0.04 s
+fr-base-16k: {'dim': 288, 'hidden_dim': 768, 'n_layers': 6, 'n_heads': 6, 'n_kv_heads': 6, 'vocab_size': 16384, 'max_context': 256}; 5.97 MB of layer weights; path auto; ready in 5.1 s
+chip, greedy: 618 tok/s over 80 tokens
+   to the way to the way to the way to the way to the way to the way to the way to the way to the way to the way to the way to the way to the way to the way to the way to the way to the way to the way to the way to the way
+PASS  chip: two greedy runs give the same text: 619 tok/s the second time
+PASS  chip: a seed gives the same sampled text, another seed another one: 
+  seed 3:  him nowasa
+bia poche nia hike a world equi
+  seed 4:  night pictures basly ^^
+Description
+Il y a 475 pages
+Comme je vous l'ai dit, j'ai découvert qu'elle était presque dans sa boite noire (j'ai pas à peu de choses à me parl
+batch of 128: 3386 tok/s together, 37.8 ms per step (3.8 s incl. the build)
+  Once upon a time, there was a little girl named Lily. See in the 2th, 10 and 119, Stay.
+Fondé en 1997, le groupe se classe au sein de différents aires de jeux de casino du 1er au 31, avec du 1er au 4 février 2001, maintenant en ligne avec le Dyadmin Cit
+PASS  batch: every prompt got a non-empty continuation: 84..357 characters
+PASS  chip again after the batch (its weights were overwritten on the chip): the same text: 617 tok/s
+ALL PASS
