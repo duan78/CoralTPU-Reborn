@@ -37,3 +37,25 @@ cd ~/CoralTPU-Reborn
 ../coralvenv/bin/python bench/llm_check.py tinystories-fr-11m-layers --no-upstream --no-float --batch 128
 # logs : results/2026-12-18-linux/llm_*_b16.txt et llm_*_b128.txt
 ```
+
+
+## 250 MHz (`--clock high`)
+
+Même protocole `bench/llm_check.py ... --clock high`. 6 modèles, batch 16 et 128 : **ALL PASS**.
+
+| Modèle | Solo (tok/s) | Batch 16 (tok/s) | ms/pas @16 | Batch 128 (tok/s) | ms/pas @128 |
+|---|---:|---:|---:|---:|---:|
+| tinystories260k | 99.3 | 1 336 | 12.0 | 5 349 | 23.9 |
+| tinystories15m | 369 | 1 412 | 11.3 | 2 541 | 50.4 |
+| tinystories-fr-11m | 420 | 1 981 | 8.1 | 3 581 | 35.7 |
+| tinystories-fr-11m-layers | 417 | 2 863 | 5.6 | 4 385 | 29.2 |
+| fr-base-16k | 419 | 1 667 | 9.6 | 3 182 | 40.2 |
+| tinystories42m | 9.9 | 102 | 156.9 | 259 | 493.8 |
+
+Le passage 250 → 500 MHz donne ×1.39 pour `tinystories15m` solo (369 → 512 tok/s), ×1.47–1.48 pour les français (417–420 → 616–619), ×1.02 pour `260k` et ×1.01 pour `42m` (ces deux-là sont limités par le chemin `matmuls`, pas par la puce).
+
+## Endurance, serveur, page web
+
+- `bench/llm_endurance.py 120 20 tinystories15m` : **210 histoires, 36 908 mots en 120 s**, 307 tok/s en moyenne (fenêtres 20 s : 302–309) ; puis 3 tours de 128 prompts à 2 179–2 195 tok/s (58–59 ms/pas) ; la même histoire après le run → **ALL PASS**.
+- `bench/server_check.py` : **ALL PASS** (client OpenAI, 4 requêtes simultanées, prompt vide refusé 400, route inconnue 404, même histoire après tout).
+- `bench/web_check.py` : **ALL PASS**.

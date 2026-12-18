@@ -1,0 +1,22 @@
+server started: the page on 54297, the api on 59723; log /tmp/coral_web_check.log
+PASS  the page's server answers /health: {"model": "stories15M", "path": "auto", "api_port": 59723}
+PASS  /health says which port serves the api: 59723
+PASS  /health says whether there is a page writer: True
+PASS  the page is served: 24409 bytes, text/html; charset=utf-8
+PASS  the api answers /health on its port: {"status": "ok", "model": "check-model", "path": "auto"}
+PASS  /v1/models names the model: {"object": "list", "data": [{"id": "check-model", "object": "model", "created": 1797587383, "owned_by": "coral-reborn", 
+PASS  /v1/completions answers a text and its usage: ', there was a little girl named L', usage {'prompt_tokens': 5, 'completion_tokens': 8, 'total_tokens': 13}
+PASS  a streamed chat answer ends with [DONE]: 8 events, ', there was a little girl'
+PASS  the page's port does not serve the api's routes
+PASS  the page streams a text, then says done: 12 events, ', there was a little girl named Lily.'
+PASS  variants: three rows in one stream: 38 events
+PASS  the page and the api at once: both answered (one generation at a time): {'api': 15, 'page': 'done'} in 101 ms
+PASS  an unknown api route answers 404
+PASS  an empty prompt is refused with 400
+PASS  a page without a keyword is refused with 400: {"error": {"message": "no keyword", "type": "invalid_request_error"}}
+PASS  the page writer streams its steps, then the page: 6 events, '# a little dog\n\n## Chapter 1\n\nIt was time to get ready for school.\nChi'
+PASS  a chat without messages is refused with 400: True
+PASS  the chat streams an answer, then says done: 12 events, ', there was a little girl named Lily.', length
+PASS  the chat stops at a stop string: , th
+PASS  a chat whose last message is the model's is refused with 400: {"error": {"message": "the last message must be the user's", "type": "invalid_re
+ALL PASS

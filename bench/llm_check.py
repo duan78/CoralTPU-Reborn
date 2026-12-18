@@ -27,6 +27,10 @@ if __name__ == "__main__":
   argv = sys.argv[1:]
   nb = int(argv[argv.index("--batch") + 1]) if "--batch" in argv else 128      # the batch to time
   skip = {"--batch", str(nb)} if "--batch" in argv else set()
+  clock = "max"
+  if "--clock" in argv:
+    clock = argv[argv.index("--clock") + 1]
+    skip |= {"--clock", clock}
   args = [a for a in argv if not a.startswith("--") and a not in skip]
   model = args[0] if args else "tinystories15m"
   tok = args[1] if len(args) > 1 else None
@@ -41,7 +45,7 @@ if __name__ == "__main__":
     theirs["batch"] = [l.split(": ", 1)[1] for l in out.splitlines() if l.startswith("--- story ")]
     print(f"tinycoral's stories_batch.py: {len(theirs['batch'])} stories of {B}; {[l for l in out.splitlines() if 'ms per step' in l][:1]}", flush=True)
   st = time.perf_counter()
-  lm = lr.TinyLM(model, tok, clock="max")
+  lm = lr.TinyLM(model, tok, clock=clock)
   print(f"{lm.name}: {lm.cfg}; {lr.layer_bytes(lm.cfg, lm.w) / 1e6:.2f} MB of layer weights; path {lm.path}; ready in {time.perf_counter() - st:.1f} s", flush=True)
 
   if lm.chip is not None:
