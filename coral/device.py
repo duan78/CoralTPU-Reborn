@@ -17,6 +17,7 @@ TILE_RUN_CONTROLS = ["opRunControl", "narrowToWideRunControl", "wideToNarrowRunC
 SC_RUN_CONTROLS = ["scalarCoreRunControl", "avDataPopRunControl", "parameterPopRunControl", "infeedRunControl", "outfeedRunControl"]
 # gcb clock divider (scu_ctrl_3[29:28]): 0=500MHz ("max"), 1=250MHz (libedgetpu "std"), axi clock bit 30: 1=125MHz
 CLOCKS = {"max": (0, 0), "high": (1, 1), "medium": (2, 1), "low": (3, 1)}
+XFER_TIMEOUT = int(os.getenv("CORAL_XFER_TIMEOUT", "6000"))   # per bulk transfer, ms
 
 def bits(v:int, lo:int, n:int) -> int: return (v >> lo) & ((1 << n) - 1)
 def setbits(v:int, lo:int, n:int, x:int) -> int: return (v & ~(((1 << n) - 1) << lo)) | ((x & ((1 << n) - 1)) << lo)
@@ -158,12 +159,12 @@ class EdgeTPU:
     if DEBUG >= 1: print(f"edgetpu: opened, efuse rev {self.efuse_rev}, clock {clock}, usb speed {spd}")
 
   # *** data movement: single bulk-out endpoint, every transfer is prefixed by an 8 byte header (u32 length, u8 tag) ***
-  def send(self, tag:int, data:bytes|memoryview, chunk:int=1<<20, timeout:int=6000):
+  def send(self, tag:int, data:bytes|memoryview, chunk:int=1<<20, timeout:int=XFER_TIMEOUT):
     # header and payload in one bulk transfer (one dma per transfer, two dmas in one transfer is misparsed by the firmware)
     self.usb.bulk_out(EP_OUT, struct.pack("<II", len(data), tag) + bytes(data[:chunk]), timeout)
     for i in range(chunk, len(data), chunk): self.usb.bulk_out(EP_OUT, data[i:i+chunk], timeout)
 
-  def read_output(self, n:int, timeout:int=6000) -> bytes:
+  def read_output(self, n:int, timeout:int=XFER_TIMEOUT) -> bytes:
     out = bytearray()
     while len(out) < n:
       chunk = self.usb.bulk_in(EP_DATA_IN, min(n - len(out), 1 << 20), timeout)
@@ -171,7 +172,7 @@ class EdgeTPU:
       out += chunk
     return bytes(out)
 
-  def read_event(self, timeout:int=6000) -> tuple[int, int, int]:
+  def read_event(self, timeout:int=XFER_TIMEOUT) -> tuple[int, int, int]:
     ev = self.usb.bulk_in(EP_EVENT_IN, 16, timeout)
     assert len(ev) == 16, f"short event {ev.hex()}"
     offset, length, tag = struct.unpack_from("<QIB", ev)

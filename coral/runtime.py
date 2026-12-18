@@ -72,6 +72,11 @@ def _async_plan(exe:Executable):
       segs[-1][1].append((EP_EVENT_IN, 16))
       segs[-1][2].append(TAG_INT0 + h.interrupt)
   res = tuple((tuple(o), list(i), tuple(e), sum(n for ep, n in i if ep == EP_DATA_IN)) for o, i, e in segs)
+  # more than two bulk INs for one segment (EfficientDet-Lite0: four outputs read together, 17 December 2026) came back
+  # short while another IN was queued: the sequential path reads them one by one, loops on short packets and is safe
+  if any(sum(1 for ep, _ in i if ep == EP_DATA_IN) > 2 for _, i, _, _ in res):
+    exe._rt_plan = (exe.hints, False)
+    return False
   out_of = lambda o: sum(len(exe.bitstreams[a].data) if kind == "inst" and a < len(exe.bitstreams) else sz for kind, a, sz, _ in o)
   if max(map(out_of, (seg[0] for seg in res)), default=0) > ASYNC_OUT_MAX:
     exe._rt_plan = (exe.hints, False)

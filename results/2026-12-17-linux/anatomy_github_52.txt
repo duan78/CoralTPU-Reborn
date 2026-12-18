@@ -1,0 +1,53 @@
+== tmp/all_github_models
+deeplab_mobilenet_edgetpu_slim_cityscapes_quant_edgetpu.tf   3.1 Mo  in  9153 KB  out 1416 KB  params  2.7 MB  feeds 9.2 MB per inference (weights streamed): not run
+deeplabv3_mnv2_dm05_pascal_quant_edgetpu.tflite              1.1 Mo  in   790 KB  out  279 KB  params  0.8 MB  run
+deeplabv3_mnv2_pascal_quant_edgetpu.tflite                   2.9 Mo  in   819 KB  out  279 KB  params  2.3 MB  run
+efficientdet_lite0_320_ptq_edgetpu.tflite                    6.0 Mo  in   307 KB  out 1812 KB  params  4.7 MB  run
+efficientdet_lite1_384_ptq_edgetpu.tflite                    8.0 Mo  in   525 KB  out 2688 KB  params  6.6 MB  run
+efficientdet_lite2_448_ptq_edgetpu.tflite                   10.7 Mo  in  2765 KB  out 4965 KB  params  8.2 MB  feeds 2.8 MB per inference (weights streamed): not run
+efficientdet_lite3_512_ptq_edgetpu.tflite                   15.1 Mo  in  6586 KB  out 4628 KB  params 13.1 MB  feeds 6.6 MB per inference (weights streamed): not run
+efficientdet_lite3x_640_ptq_edgetpu.tflite                  20.6 Mo  in 15572 KB  out 11992 KB  params 15.4 MB  feeds 15.6 MB per inference (weights streamed): not run
+efficientnet-edgetpu-L_quant_edgetpu.tflite                 13.3 Mo  in  7755 KB  out    1 KB  params 12.9 MB  feeds 7.8 MB per inference (weights streamed): not run
+efficientnet-edgetpu-L_quant_embedding_extractor_edgetpu.t  11.7 Mo  in  6158 KB  out    2 KB  params 11.3 MB  feeds 6.2 MB per inference (weights streamed): not run
+efficientnet-edgetpu-M_quant_edgetpu.tflite                  9.0 Mo  in  1844 KB  out    1 KB  params  8.7 MB  run
+efficientnet-edgetpu-M_quant_embedding_extractor_edgetpu.t   7.6 Mo  in   530 KB  out    1 KB  params  7.4 MB  run
+efficientnet-edgetpu-S_quant_edgetpu.tflite                  7.0 Mo  in   151 KB  out    1 KB  params  6.8 MB  run
+efficientnet-edgetpu-S_quant_embedding_extractor_edgetpu.t   5.7 Mo  in   151 KB  out    1 KB  params  5.5 MB  run
+inception_v1_224_quant_edgetpu.tflite                        7.2 Mo  in   337 KB  out    1 KB  params  6.9 MB  run
+inception_v2_224_quant_edgetpu.tflite                       12.5 Mo  in  5363 KB  out    1 KB  params 12.1 MB  feeds 5.4 MB per inference (weights streamed): not run
+inception_v3_299_quant_edgetpu.tflite                       25.0 Mo  in 18869 KB  out    1 KB  params 24.5 MB  feeds 18.9 MB per inference (weights streamed): not run
+inception_v4_299_quant_edgetpu.tflite                       44.9 Mo  in 38272 KB  out    1 KB  params 44.2 MB  feeds 38.3 MB per inference (weights streamed): not run
+keras_lstm_mnist_ptq_edgetpu.tflite                          0.1 Mo  in     1 KB  out    0 KB  params  0.0 MB  stateful program (no output, no interrupt): not run, it wedged the stick
+keras_post_training_unet_mv2_128_quant_edgetpu.tflite        7.2 Mo  in    80 KB  out   66 KB  params  7.0 MB  run
+keras_post_training_unet_mv2_256_quant_edgetpu.tflite        7.3 Mo  in  1813 KB  out 1860 KB  params  7.0 MB  run
+mobilenet_edgetpu_0.75_224_post_training_quant_edgetpu.tfl   3.9 Mo  in   151 KB  out    1 KB  params  3.7 MB  run
+mobilenet_edgetpu_1.0_224_post_training_quant_edgetpu.tfli   5.1 Mo  in   151 KB  out    1 KB  params  4.9 MB  run
+mobilenet_v1_0.25_128_quant_edgetpu.tflite                   0.6 Mo  in    49 KB  out    1 KB  params  0.5 MB  run
+mobilenet_v1_0.5_160_quant_edgetpu.tflite                    1.5 Mo  in    77 KB  out    1 KB  params  1.4 MB  run
+mobilenet_v1_0.75_192_quant_edgetpu.tflite                   2.8 Mo  in   111 KB  out    1 KB  params  2.7 MB  run
+mobilenet_v1_1.0_224_l2norm_quant_edgetpu.tflite             5.5 Mo  in   151 KB  out    1 KB  params  3.4 MB  run
+mobilenet_v1_1.0_224_ptq_float_io_edgetpu.tflite             4.6 Mo  in   151 KB  out    1 KB  params  4.5 MB  run
+mobilenet_v1_1.0_224_ptq_float_io_legacy_edgetpu.tflite      4.8 Mo  in   151 KB  out    1 KB  params  4.6 MB  run
+mobilenet_v1_1.0_224_quant_edgetpu.tflite                    4.5 Mo  in   151 KB  out    1 KB  params  4.4 MB  run
+mobilenet_v1_1.0_224_quant_embedding_extractor_edgetpu.tfl   3.5 Mo  in   151 KB  out    1 KB  params  3.4 MB  run
+mobilenet_v2_1.0_224_inat_bird_quant_edgetpu.tflite          4.1 Mo  in   151 KB  out    1 KB  params  3.9 MB  run
+mobilenet_v2_1.0_224_inat_insect_quant_edgetpu.tflite        4.1 Mo  in   151 KB  out    1 KB  params  3.9 MB  run
+mobilenet_v2_1.0_224_inat_plant_quant_edgetpu.tflite         5.5 Mo  in   151 KB  out    2 KB  params  5.3 MB  run
+mobilenet_v2_1.0_224_quant_edgetpu.tflite                    4.1 Mo  in   151 KB  out    1 KB  params  3.9 MB  run
+movenet_single_pose_lightning_ptq_edgetpu.tflite             3.1 Mo  in   113 KB  out  267 KB  params  2.9 MB  run
+movenet_single_pose_thunder_ptq_edgetpu.tflite               7.5 Mo  in   201 KB  out  475 KB  params  7.3 MB  run
+ssd_mobilenet_v1_coco_quant_no_nms_edgetpu.tflite            7.4 Mo  in   270 KB  out  184 KB  params  7.1 MB  run
+ssd_mobilenet_v1_coco_quant_postprocess_edgetpu.tflite       7.4 Mo  in   270 KB  out  184 KB  params  7.1 MB  run
+ssd_mobilenet_v1_fine_tuned_pet_edgetpu.tflite               6.7 Mo  in   270 KB  out   84 KB  params  6.3 MB  run
+ssd_mobilenet_v2_coco_quant_no_nms_edgetpu.tflite            6.9 Mo  in   270 KB  out  184 KB  params  6.6 MB  run
+ssd_mobilenet_v2_coco_quant_postprocess_edgetpu.tflite       6.9 Mo  in   270 KB  out  184 KB  params  6.6 MB  run
+ssd_mobilenet_v2_face_quant_postprocess_edgetpu.tflite       6.7 Mo  in   540 KB  out   16 KB  params  6.4 MB  run
+ssdlite_mobiledet_coco_qat_postprocess_edgetpu.tflite        5.4 Mo  in   307 KB  out  195 KB  params  5.0 MB  run
+tf2_mobilenet_v1_1.0_224_ptq_edgetpu.tflite                  4.8 Mo  in   151 KB  out    1 KB  params  4.6 MB  run
+tf2_mobilenet_v2_1.0_224_ptq_edgetpu.tflite                  4.4 Mo  in   151 KB  out    1 KB  params  4.1 MB  run
+tf2_mobilenet_v3_edgetpu_1.0_224_ptq_edgetpu.tflite          5.3 Mo  in   151 KB  out    1 KB  params  4.9 MB  run
+tf2_ssd_mobilenet_v1_fpn_640x640_coco17_ptq_edgetpu.tflite  39.5 Mo  in 37030 KB  out 7326 KB  params 37.4 MB  feeds 37.0 MB per inference (weights streamed): not run
+tf2_ssd_mobilenet_v2_coco17_ptq_edgetpu.tflite               7.1 Mo  in   270 KB  out  184 KB  params  6.7 MB  run
+tfhub_tf1_popular_us_products_ptq_edgetpu.tflite             9.7 Mo  in   155 KB  out    0 KB  params  3.1 MB  run
+tfhub_tf1_popular_us_products_ptq_fc_split_edgetpu.tflite    9.9 Mo  in  1575 KB  out  100 KB  params  9.5 MB  run
+tfhub_tf2_resnet_50_imagenet_ptq_edgetpu.tflite             26.3 Mo  in 19071 KB  out    1 KB  params 25.9 MB  feeds 19.1 MB per inference (weights streamed): not run
