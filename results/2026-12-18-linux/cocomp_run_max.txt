@@ -1,0 +1,2 @@
+clock max, 10 timed inferences per model: first (weights uploaded), then median and min, in ms
+model                                                                         Mo ops    first   median      min  output
