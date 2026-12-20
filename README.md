@@ -9,7 +9,7 @@
 [![built on tinycoral and tinygrad](https://img.shields.io/badge/built%20on-tinycoral%20%2B%20tinygrad-8A2BE2)](#credits-and-licenses)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-**Give a Google Coral USB Accelerator a second life.** Run a 15M-parameter language model at 490 tokens/s (355 words/s), serve it through an OpenAI-compatible API, train your own tiny model on a CPU, and run the models you compiled years ago — from Python 3.12 on Windows or Linux, on a fully open toolchain: WinUSB on Windows, libusb (no gasket) on Linux, no libusb DLL to hunt for, no 2021 driver.
+**Give a Google Coral USB Accelerator a second life.** Run a 15M-parameter language model at 517 tokens/s (370 words/s), serve it through an OpenAI-compatible API, train your own tiny model on a CPU, and run the models you compiled years ago — from Python 3.12 on Windows or Linux, on a fully open toolchain: WinUSB on Windows, libusb (no gasket) on Linux, no libusb DLL to hunt for, no 2021 driver.
 
 ![The chat on the stick, and the OpenAI-compatible server asked through the official openai client](docs/images/demo.png)
 
@@ -133,7 +133,7 @@ Measured on 28 November 2026, on one stick and one PC (Windows 11, Ryzen AI, USB
 | MobileNet v1 224, compiled by Google | 2.14 ms at 500 MHz (3.66 ms with Google's stack at 250 MHz) |
 | SSD COCO, end to end | 12 to 16 ms |
 | DeepLab v3, on the chip | 20 ms (796 ms with Google's stack) |
-| TinyStories-15M, one prompt, whole model on the chip | 490 tokens/s (355 words/s) |
+| TinyStories-15M, one prompt, whole model on the chip | 517 tokens/s (370 words/s) |
 | TinyStories-15M, 128 prompts in parallel | 1,910 to 1,980 tokens/s (1,427 to 1,479 words/s) |
 | TinyStories-42M (25 MB of layers, one matrix per program, its weights kept on the chip) | 10 tokens/s (8 words/s) alone, 114 to 125 tokens/s (85 to 93 words/s) for 32 in parallel |
 | TinyStories-FR-11M, one prompt, whole model on the chip | 525 tokens/s (399 words/s) |
