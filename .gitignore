@@ -19,6 +19,9 @@ detections/
 .coral.lock
 .coral.hung
 
+# temporary files from benchmarks and tests
+tmp/
+
 # this repository is public: nothing private goes in it. A private project's corpora, checkpoints and generated text
 # live outside the tree, and a local pre-commit hook refuses what looks private (not in the repository: recreate after a clone)
 private/
