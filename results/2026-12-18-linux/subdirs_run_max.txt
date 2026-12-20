@@ -1,0 +1,24 @@
+clock max, 10 timed inferences per model: first (weights uploaded), then median and min, in ms
+model                                                                         Mo ops    first   median      min  output
+bodypix_mobilenet_v1_075_512_512_16_quant_decoder_edgetpu.tflite             1.7   1     14.0    9.627    9.607  6 outputs, 189486 B out 66843f3a57bd x 93e86541d729
+inception_v3_299_quant_segment_0_of_2_edgetpu.tflite                        12.5   1     36.3   20.374   20.253  3 outputs, 122880 B out 2833658a1727 x 36a87f610d20
+inception_v3_299_quant_segment_0_of_3_edgetpu.tflite                         8.9   1     28.8   13.420   13.367  3 outputs, 332928 B out b3a3404f1a7c x 36a87f610d20
+inception_v3_299_quant_segment_0_of_4_edgetpu.tflite                         6.8   1     23.6    8.653    8.619  3 outputs, 323680 B out cb7e5e92261f x 36a87f610d20
+inception_v3_299_quant_segment_1_of_2_edgetpu.tflite                        12.7   1     33.6   13.792   13.541  1 output, 1001 B out 6808d16656ba x 823e8bc63550
+inception_v3_299_quant_segment_1_of_3_edgetpu.tflite                         7.9   1     24.4    4.438    4.421  2 outputs, 262144 B out 9c7f4ee38b0b x baadcfce5825
+inception_v3_299_quant_segment_1_of_4_edgetpu.tflite                         5.7   1     17.4    3.459    3.420  3 outputs, 122880 B out 3631167586c4 x baadcfce5825
+inception_v3_299_quant_segment_2_of_3_edgetpu.tflite                         8.4   1     22.5    2.555    2.500  1 output, 1001 B out e8909b17e9c4 x 96aa27865cec
+inception_v3_299_quant_segment_2_of_4_edgetpu.tflite                         5.6   1     16.5    2.433    2.398  3 outputs, 172032 B out 3cc85d46163f x 823e8bc63550
+inception_v3_299_quant_segment_3_of_4_edgetpu.tflite                         7.1   1      1.5    1.464    1.407  1 output, 1001 B out ec625e9a58ed x 96aa27865cec
+inception_v4_299_quant_segment_0_of_2_edgetpu.tflite                        22.9   1     66.8   52.180   52.012  4 outputs, 471648 B out e15cedf46487 x 36a87f610d20
+inception_v4_299_quant_segment_0_of_3_edgetpu.tflite                        15.3   1     46.9   31.851   31.610  3 outputs, 397664 B out 6fafc39870a1 x 36a87f610d20
+inception_v4_299_quant_segment_0_of_4_edgetpu.tflite                        11.8   1     38.2   22.619   22.518  3 outputs, 388416 B out e35f0e635654 x 36a87f610d20
+inception_v4_299_quant_segment_1_of_2_edgetpu.tflite                        22.3   1     59.4   39.696   39.420  1 output, 1001 B out 8adc9396bb2c x 9f03d2a954ca
+inception_v4_299_quant_segment_1_of_3_edgetpu.tflite                        14.7   1     41.4   22.588   22.349  2 outputs, 114688 B out 4187cec4c5fb x 9f03d2a954ca
+inception_v4_299_quant_segment_1_of_4_edgetpu.tflite                        11.1   1     36.1   17.097   17.036  4 outputs, 471648 B out 1140b6b5dbcf x 9f03d2a954ca
+inception_v4_299_quant_segment_2_of_3_edgetpu.tflite                        15.2   1     40.1   18.987   18.908  1 output, 1001 B out dfc46f1bf3c7 x 92b7e422b6a0
+inception_v4_299_quant_segment_2_of_4_edgetpu.tflite                        10.9   1     32.2   12.596   12.518  4 outputs, 180224 B out 79bbf197d08b x 9f03d2a954ca
+inception_v4_299_quant_segment_3_of_4_edgetpu.tflite                        11.4   1      9.8    9.473    9.174  1 output, 1001 B out 4288607b291d x 92b7e422b6a0
+mobilenet_quant_v1_224_feature_layers_edgetpu.tflite                         3.5   1     11.2    2.066    2.008  1 output, 1024 B out f05ab302e226 x b17db608d2f8
+split_concat_edgetpu.tflite                                                  0.1   1      0.6    0.406    0.406  5 outputs, 384 B out 3083d000ed9d x 814768db18a5
+traffic_model_edgetpu.tflite                                                 4.5   1     15.7    6.821    6.785  4 outputs, 256000 B out d6d7ef6cb289 x 9e6f95785524

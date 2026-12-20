@@ -1,0 +1,62 @@
+== tmp/test_data_subdirs
+bodypix_mobilenet_v1_075_512_512_16_quant_decoder_edgetpu.   1.7 Mo  in   786 KB  out  200 KB  params  1.5 MB  run
+inception_v1_224_quant_cocompiled_with_3quant_edgetpu.tfli   7.4 Mo  in  6048 KB  out    1 KB  params  7.0 MB  feeds 6.0 MB per inference (weights streamed): not run
+inception_v1_224_quant_cocompiled_with_inception_v4_299_qu   7.4 Mo  in  6073 KB  out    1 KB  params  7.0 MB  feeds 6.1 MB per inference (weights streamed): not run
+inception_v2_224_quant_cocompiled_with_3quant_edgetpu.tfli  12.6 Mo  in 11217 KB  out    1 KB  params 12.1 MB  feeds 11.2 MB per inference (weights streamed): not run
+inception_v3_299_quant_cocompiled_with_3quant_edgetpu.tfli  25.2 Mo  in 22712 KB  out    1 KB  params 24.5 MB  feeds 22.7 MB per inference (weights streamed): not run
+inception_v3_299_quant_cocompiled_with_inception_v4_299_qu  25.2 Mo  in 20578 KB  out    1 KB  params 24.5 MB  feeds 20.6 MB per inference (weights streamed): not run
+inception_v3_299_quant_segment_0_of_2_edgetpu.tflite        12.5 Mo  in  6539 KB  out  123 KB  params 12.1 MB  feeds 6.5 MB per inference (weights streamed): not run
+inception_v3_299_quant_segment_0_of_3_edgetpu.tflite         8.9 Mo  in  2949 KB  out  333 KB  params  8.5 MB  feeds 2.9 MB per inference (weights streamed): not run
+inception_v3_299_quant_segment_0_of_4_edgetpu.tflite         6.8 Mo  in   929 KB  out  324 KB  params  6.5 MB  run
+inception_v3_299_quant_segment_1_of_2_edgetpu.tflite        12.7 Mo  in  4972 KB  out    1 KB  params 12.5 MB  feeds 5.0 MB per inference (weights streamed): not run
+inception_v3_299_quant_segment_1_of_3_edgetpu.tflite         7.9 Mo  in   333 KB  out  262 KB  params  7.8 MB  run
+inception_v3_299_quant_segment_1_of_4_edgetpu.tflite         5.7 Mo  in   324 KB  out  123 KB  params  5.6 MB  run
+inception_v3_299_quant_segment_2_of_3_edgetpu.tflite         8.4 Mo  in   656 KB  out    1 KB  params  8.2 MB  run
+inception_v3_299_quant_segment_2_of_4_edgetpu.tflite         5.6 Mo  in   123 KB  out  172 KB  params  5.5 MB  run
+inception_v3_299_quant_segment_3_of_4_edgetpu.tflite         7.1 Mo  in   172 KB  out    1 KB  params  6.9 MB  run
+inception_v4_299_quant_cocompiled_with_3quant_edgetpu.tfli  45.1 Mo  in 42947 KB  out    1 KB  params 44.3 MB  feeds 42.9 MB per inference (weights streamed): not run
+inception_v4_299_quant_cocompiled_with_inception_v1_224_qu  45.1 Mo  in 39387 KB  out    1 KB  params 44.3 MB  feeds 39.4 MB per inference (weights streamed): not run
+inception_v4_299_quant_cocompiled_with_inception_v3_299_qu  45.1 Mo  in 42949 KB  out    1 KB  params 44.3 MB  feeds 42.9 MB per inference (weights streamed): not run
+inception_v4_299_quant_cocompiled_with_mobilenet_v1_0.25_1  45.1 Mo  in 38651 KB  out    1 KB  params 44.3 MB  feeds 38.7 MB per inference (weights streamed): not run
+inception_v4_299_quant_segment_0_of_2_edgetpu.tflite        22.9 Mo  in 16995 KB  out  472 KB  params 22.3 MB  feeds 17.0 MB per inference (weights streamed): not run
+inception_v4_299_quant_segment_0_of_3_edgetpu.tflite        15.3 Mo  in  9493 KB  out  398 KB  params 14.8 MB  feeds 9.5 MB per inference (weights streamed): not run
+inception_v4_299_quant_segment_0_of_4_edgetpu.tflite        11.8 Mo  in  6074 KB  out  388 KB  params 11.4 MB  feeds 6.1 MB per inference (weights streamed): not run
+inception_v4_299_quant_segment_1_of_2_edgetpu.tflite        22.3 Mo  in 14890 KB  out    1 KB  params 21.9 MB  feeds 14.9 MB per inference (weights streamed): not run
+inception_v4_299_quant_segment_1_of_3_edgetpu.tflite        14.7 Mo  in  7738 KB  out  115 KB  params 14.5 MB  feeds 7.7 MB per inference (weights streamed): not run
+inception_v4_299_quant_segment_1_of_4_edgetpu.tflite        11.1 Mo  in  4124 KB  out  472 KB  params 10.9 MB  feeds 4.1 MB per inference (weights streamed): not run
+inception_v4_299_quant_segment_2_of_3_edgetpu.tflite        15.2 Mo  in  7015 KB  out    1 KB  params 14.9 MB  feeds 7.0 MB per inference (weights streamed): not run
+inception_v4_299_quant_segment_2_of_4_edgetpu.tflite        10.9 Mo  in  3775 KB  out  180 KB  params 10.8 MB  feeds 3.8 MB per inference (weights streamed): not run
+inception_v4_299_quant_segment_3_of_4_edgetpu.tflite        11.4 Mo  in  3367 KB  out    1 KB  params 11.1 MB  feeds 3.4 MB per inference (weights streamed): not run
+mobilenet_quant_v1_224_feature_layers_edgetpu.tflite         3.5 Mo  in   151 KB  out    1 KB  params  3.4 MB  run
+mobilenet_v1_0.25_128_quant_cocompiled_with_3quant_edgetpu   0.8 Mo  in   300 KB  out    1 KB  params  0.6 MB  run
+mobilenet_v1_0.25_128_quant_cocompiled_with_inception_v4_2   0.8 Mo  in   298 KB  out    1 KB  params  0.6 MB  run
+mobilenet_v1_0.25_128_quant_cocompiled_with_mobilenet_v1_0   0.8 Mo  in    49 KB  out    1 KB  params  0.6 MB  run
+mobilenet_v1_0.5_160_quant_cocompiled_with_3quant_edgetpu.   1.7 Mo  in   525 KB  out    1 KB  params  1.5 MB  run
+mobilenet_v1_0.5_160_quant_cocompiled_with_mobilenet_v1_0.   1.7 Mo  in    77 KB  out    1 KB  params  1.5 MB  run
+mobilenet_v1_0.75_192_quant_cocompiled_with_3quant_edgetpu   3.0 Mo  in   269 KB  out    1 KB  params  2.8 MB  run
+mobilenet_v1_1.0_224_quant_cocompiled_with_3quant_edgetpu.   4.8 Mo  in   461 KB  out    1 KB  params  4.5 MB  run
+mobilenet_v1_1.0_224_quant_cocompiled_with_mobilenet_v2_1.   4.8 Mo  in   212 KB  out    1 KB  params  4.5 MB  run
+mobilenet_v2_1.0_224_quant_cocompiled_with_mobilenet_v1_1.   4.3 Mo  in   620 KB  out    1 KB  params  3.9 MB  run
+posenet_mobilenet_v1_075_353_481_16_quant_decoder_edgetpu.   1.6 Mo  in   509 KB  out   86 KB  params  1.4 MB  run
+posenet_mobilenet_v1_075_481_641_16_quant_decoder_edgetpu.   1.7 Mo  in   962 KB  out  153 KB  params  1.4 MB  run
+posenet_mobilenet_v1_075_721_1281_16_quant_decoder_edgetpu   2.3 Mo  in  3101 KB  out  447 KB  params  1.4 MB  feeds 3.1 MB per inference (weights streamed): not run
+split_concat_edgetpu.tflite                                  0.1 Mo  in     0 KB  out    1 KB  params  0.0 MB  run
+ssd_mobilenet_v1_coco_quant_postprocess_segment_0_of_2_edg   3.5 Mo  in   270 KB  out  287 KB  params  3.4 MB  run
+ssd_mobilenet_v1_coco_quant_postprocess_segment_0_of_3_edg   2.4 Mo  in   270 KB  out  287 KB  params  2.3 MB  run
+ssd_mobilenet_v1_coco_quant_postprocess_segment_0_of_4_edg   1.9 Mo  in   270 KB  out  236 KB  params  1.7 MB  run
+ssd_mobilenet_v1_coco_quant_postprocess_segment_1_of_2_edg   3.9 Mo  in   287 KB  out  184 KB  params  3.7 MB  run
+ssd_mobilenet_v1_coco_quant_postprocess_segment_1_of_3_edg   1.4 Mo  in   102 KB  out  128 KB  params  1.3 MB  run
+ssd_mobilenet_v1_coco_quant_postprocess_segment_1_of_4_edg   1.7 Mo  in    51 KB  out  102 KB  params  1.6 MB  run
+ssd_mobilenet_v1_coco_quant_postprocess_segment_2_of_3_edg   3.7 Mo  in   313 KB  out  184 KB  params  3.4 MB  run
+ssd_mobilenet_v1_coco_quant_postprocess_segment_2_of_4_edg   1.6 Mo  in   102 KB  out   16 KB  params  1.5 MB  run
+ssd_mobilenet_v1_coco_quant_postprocess_segment_3_of_4_edg   2.4 Mo  in   303 KB  out  184 KB  params  2.2 MB  run
+ssd_mobilenet_v2_coco_quant_postprocess_segment_0_of_2_edg   3.1 Mo  in   270 KB  out  362 KB  params  2.9 MB  run
+ssd_mobilenet_v2_coco_quant_postprocess_segment_0_of_3_edg   2.4 Mo  in   270 KB  out  240 KB  params  2.2 MB  run
+ssd_mobilenet_v2_coco_quant_postprocess_segment_0_of_4_edg   2.0 Mo  in   270 KB  out  304 KB  params  1.8 MB  run
+ssd_mobilenet_v2_coco_quant_postprocess_segment_1_of_2_edg   3.9 Mo  in   362 KB  out  184 KB  params  3.6 MB  run
+ssd_mobilenet_v2_coco_quant_postprocess_segment_1_of_3_edg   2.0 Mo  in    32 KB  out  144 KB  params  2.0 MB  run
+ssd_mobilenet_v2_coco_quant_postprocess_segment_1_of_4_edg   1.1 Mo  in    96 KB  out  154 KB  params  1.1 MB  run
+ssd_mobilenet_v2_coco_quant_postprocess_segment_2_of_3_edg   2.6 Mo  in   352 KB  out  184 KB  params  2.4 MB  run
+ssd_mobilenet_v2_coco_quant_postprocess_segment_2_of_4_edg   1.3 Mo  in    26 KB  out   16 KB  params  1.2 MB  run
+ssd_mobilenet_v2_coco_quant_postprocess_segment_3_of_4_edg   2.6 Mo  in   352 KB  out  184 KB  params  2.4 MB  run
+traffic_model_edgetpu.tflite                                 4.5 Mo  in   238 KB  out  256 KB  params  3.5 MB  run
