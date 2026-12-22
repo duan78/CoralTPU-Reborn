@@ -1,0 +1,37 @@
+{
+  "timestamp": "2026-12-23T00:39:34.850264",
+  "benchmarks": [
+    {
+      "name": "MobileNet V2 1.0 224",
+      "type": "classification",
+      "input_size": 150528,
+      "iterations": 100,
+      "median_ms": 4.248856013873592,
+      "mean_ms": 4.4633339188294485,
+      "min_ms": 3.7875610287301242,
+      "max_ms": 7.460495980922133,
+      "std_ms": 0.7424645869200253,
+      "fps": 235.3574695717498,
+      "result_type": "bytes"
+    },
+    {
+      "name": "SSD MobileNet V2 COCO",
+      "type": "detection",
+      "input_size": 270000,
+      "iterations": 50,
+      "median_ms": 11.289044487057254,
+      "mean_ms": 12.495835274457932,
+      "min_ms": 10.038036038167775,
+      "max_ms": 20.545959006994963,
+      "std_ms": 2.644552868488757,
+      "fps": 88.58145622036368,
+      "result_type": "bytes"
+    }
+  ],
+  "summary": {
+    "total_benchmarks": 2,
+    "classification_count": 1,
+    "detection_count": 1,
+    "llm_count": 0
+  }
+}
