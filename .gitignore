@@ -56,3 +56,4 @@ modeles_ext/
 
 # pip install -e . leaves it behind
 coraltpu_reborn.egg-info/
+test_results/
