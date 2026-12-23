@@ -270,8 +270,9 @@ class CoralModelSelector:
         suitable_models = []
         
         for model_name, model_info in self.models.items():
-            if (model_info['memory_usage_mb'] <= max_memory_mb and 
-                model_info['dimensions'] >= min_dimensions):
+            dimensions = model_info['dimensions']
+            memory_usage = model_info['memory_usage_mb']
+            if dimensions is not None and isinstance(dimensions, (int, float)) and dimensions >= min_dimensions and isinstance(memory_usage, (int, float)) and memory_usage <= max_memory_mb:
                 suitable_models.append(model_info)
         
         if not suitable_models:
@@ -294,7 +295,7 @@ class CoralModelSelector:
             Liste des modèles disponibles
         """
         return [model for model in self.models.values() 
-                if model['memory_usage_mb'] <= max_memory_mb]
+                if float(model['memory_usage_mb']) <= max_memory_mb]
     
     def get_models_for_dimensions(self, min_dimensions: int) -> List[Dict[str, Any]]:
         """Retourne les modèles disponibles pour des dimensions données
@@ -306,4 +307,4 @@ class CoralModelSelector:
             Liste des modèles disponibles
         """
         return [model for model in self.models.values() 
-                if model['dimensions'] >= min_dimensions]
+                if int(model['dimensions']) >= min_dimensions]
