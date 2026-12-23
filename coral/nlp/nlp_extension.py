@@ -69,6 +69,16 @@ class CoralNLPExtension:
         if self.config.enable_bm25_search:
             self.search_engine = BM25Search()
             logger.info("BM25Search initialisé")
+        
+        # Vérifier que toutes les fonctionnalités sont bien initialisées
+        if self.config.enable_embeddings and self.embeddings is None:
+            raise ValueError("Embeddings non initialisés malgré la configuration")
+        if self.config.enable_text_classification and self.classifier is None:
+            raise ValueError("Classification non initialisée malgré la configuration")
+        if self.config.enable_bm25_search and self.search_engine is None:
+            raise ValueError("Recherche non initialisée malgré la configuration")
+        
+        logger.info(f"Extension NLP initialisée: embeddings={self.embeddings is not None}, classifier={self.classifier is not None}, search={self.search_engine is not None}")
     
     def generate_embedding(self, text: str) -> np.ndarray:
         """Génère un embedding pour un texte
@@ -79,7 +89,7 @@ class CoralNLPExtension:
         Returns:
             Vecteur d'embedding
         """
-        if not self.embeddings:
+        if self.embeddings is None:
             raise ValueError("Embeddings non initialisés")
         
         return self.embeddings.generate(text)
@@ -93,7 +103,7 @@ class CoralNLPExtension:
         Returns:
             Dictionnaire de probabilités par classe
         """
-        if not self.classifier:
+        if self.classifier is None:
             raise ValueError("Classification non initialisée")
         
         return self.classifier.classify(text)
@@ -108,7 +118,7 @@ class CoralNLPExtension:
         Returns:
             Liste de tuples (doc_id, score)
         """
-        if not self.search_engine:
+        if self.search_engine is None:
             raise ValueError("Recherche non initialisée")
         
         return self.search_engine.search(query, top_k)
@@ -120,7 +130,7 @@ class CoralNLPExtension:
             doc_id: Identifiant du document
             text: Texte du document
         """
-        if not self.search_engine:
+        if self.search_engine is None:
             raise ValueError("Recherche non initialisée")
         
         self.search_engine.add_document(doc_id, text)
@@ -134,7 +144,7 @@ class CoralNLPExtension:
         Returns:
             Dictionnaire des termes et fréquences, ou None
         """
-        if not self.search_engine:
+        if self.search_engine is None:
             return None
         
         return self.search_engine.get_document(doc_id)
