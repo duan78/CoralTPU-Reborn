@@ -1,0 +1,196 @@
+"""
+Module d'optimisation mémoire pour le Coral TPU
+
+Ce module fournit des utilitaires pour optimiser l'utilisation de la mémoire
+sur le Coral Edge TPU (8MB max).
+"""
+
+import numpy as np
+from typing import Dict, List, Optional, Tuple, Any
+from dataclasses import dataclass
+from enum import Enum
+import logging
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass
+class MemoryConfig:
+    """Configuration mémoire pour le Coral TPU"""
+    max_memory_mb: int = 8
+    enable_compression: bool = True
+    enable_batch_optimization: bool = True
+    memory_pool_size: int = 50 * 1024 * 1024  # 50MB pool
+    enable_streaming: bool = False
+
+
+class CoralMemoryOptimizer:
+    """Optimiseur mémoire pour le Coral TPU
+    
+    Ce module optimise l'utilisation de la mémoire sur le Coral Edge TPU
+    en fournissant des stratégies de compression, de pooling et de streaming.
+    """
+    
+    def __init__(self, config: Optional[MemoryConfig] = None):
+        self.config = config or MemoryConfig()
+        self.memory_pool = {}
+        self.compression_stats = {}
+        self.optimization_stats = {}
+    
+    def compress_model(self, model: np.ndarray, compression_level: int = 5) -> np.ndarray:
+        """Compresse un modèle en utilisant des techniques de quantification
+        
+        Args:
+            model: Modèle à compresser
+            compression_level: Niveau de compression (1-10, plus élevé = plus de compression)
+            
+        Returns:
+            Modèle compressé
+        """
+        # Placeholder pour l'implémentation de compression
+        # En réalité, cela utiliserait des techniques comme :
+        # - Quantification (8-bit, 4-bit, etc.)
+        # - Pruning
+        # - Factorization
+        return model
+    
+    def optimize_batch(self, batch: np.ndarray) -> np.ndarray:
+        """Optimise un batch pour une meilleure utilisation de la mémoire
+        
+        Args:
+            batch: Batch à optimiser
+            
+        Returns:
+            Batch optimisé
+        """
+        # Placeholder pour l'optimisation de batch
+        # En réalité, cela pourrait inclure :
+        # - Réordonnancement pour meilleure utilisation de la mémoire
+        # - Réduction de la taille du batch
+        # - Réorganisation des données
+        return batch
+    
+    def create_memory_pool(self, size: int) -> np.ndarray:
+        """Crée un pool mémoire pré-alloué
+        
+        Args:
+            size: Taille du pool en octets
+            
+        Returns:
+            Tableau de mémoire pré-alloué
+        """
+        pool = np.zeros(size // 4, dtype=np.float32)  # Assume 4 bytes per float32
+        self.memory_pool['main'] = pool
+        logger.info(f"Pool mémoire créé: {size} octets")
+        return pool
+    
+    def allocate_from_pool(self, shape: Tuple[int, ...]) -> np.ndarray:
+        """Alloue un tableau depuis le pool mémoire
+        
+        Args:
+            shape: Forme du tableau à allouer
+            
+        Returns:
+            Tableau alloué depuis le pool
+        """
+        required_size = int(np.prod(shape)) * 4  # Assume 4 bytes per float32
+        
+        if 'main' not in self.memory_pool:
+            logger.warning("Pool mémoire non créé, allocation classique")
+            return np.zeros(shape)
+        
+        pool = self.memory_pool['main']
+        
+        if required_size <= len(pool):
+            # Allouer depuis le pool
+            view = pool[:required_size].reshape(shape)
+            logger.info(f"Allocation depuis le pool: {shape} ({required_size} octets)")
+            return view
+        else:
+            logger.warning(f"Taille requise trop grande pour le pool: {shape} ({required_size} octets)")
+            return np.zeros(shape)
+    
+    def optimize_model_for_coral(self, model: np.ndarray, max_memory_mb: int = 8) -> np.ndarray:
+        """Optimise un modèle pour tenir dans la mémoire du Coral TPU
+        
+        Args:
+            model: Modèle à optimiser
+            max_memory_mb: Mémoire maximale disponible en MB
+            
+        Returns:
+            Modèle optimisé
+        """
+        max_bytes = max_memory_mb * 1024 * 1024
+        current_bytes = model.nbytes
+        
+        if current_bytes <= max_bytes:
+            logger.info(f"Modèle déjà optimisé: {current_bytes} octets")
+            return model
+        
+        # Essayer la compression
+        if self.config.enable_compression:
+            logger.info(f"Compression du modèle: {current_bytes} octets -> max {max_bytes} octets")
+            
+            # Essayer différents niveaux de compression
+            for compression_level in range(1, 11):
+                compressed_model = self.compress_model(model, compression_level)
+                if compressed_model.nbytes <= max_bytes:
+                    logger.info(f"Compression réussie au niveau {compression_level}: {compressed_model.nbytes} octets")
+                    self.compression_stats[model.shape] = {
+                        'original_bytes': current_bytes,
+                        'compressed_bytes': compressed_model.nbytes,
+                        'compression_level': compression_level,
+                        'compression_ratio': current_bytes / compressed_model.nbytes
+                    }
+                    return compressed_model
+        
+        logger.error(f"Impossible d'optimiser le modèle pour {max_memory_mb}MB")
+        return model
+    
+    def get_memory_stats(self) -> Dict[str, Any]:
+        """Retourne les statistiques de mémoire"""
+        return {
+            'pool_size': len(self.memory_pool.get('main', np.array([]))),
+            'compression_stats': self.compression_stats,
+            'optimization_stats': self.optimization_stats,
+            'memory_usage': len(self.memory_pool)
+        }
+    
+    def estimate_memory_usage(self, model: np.ndarray) -> Dict[str, int]:
+        """Estime l'utilisation mémoire d'un modèle
+        
+        Args:
+            model: Modèle à analyser
+            
+        Returns:
+            Dictionnaire avec les estimations
+        """
+        model_bytes = model.nbytes
+        model_elements = model.size
+        
+        return {
+            'model_bytes': model_bytes,
+            'model_elements': model_elements,
+            'bytes_per_element': model_bytes / model_elements if model_elements > 0 else 0,
+            'max_memory_mb': self.config.max_memory_mb,
+            'fits_in_memory': model_bytes <= self.config.max_memory_mb * 1024 * 1024
+        }
+    
+    def optimize_streaming(self, data_stream: List[np.ndarray]) -> List[np.ndarray]:
+        """Optimise un flux de données pour une meilleure utilisation de la mémoire
+        
+        Args:
+            data_stream: Flux de données à optimiser
+            
+        Returns:
+            Flux de données optimisé
+        """
+        if not self.config.enable_streaming:
+            return data_stream
+        
+        # Placeholder pour l'optimisation de streaming
+        # En réalité, cela pourrait inclure :
+        # - Réduction de la taille des éléments du stream
+        # - Réorganisation des données
+        # - Compression des éléments
+        return data_stream

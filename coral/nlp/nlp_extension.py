@@ -1,0 +1,186 @@
+"""
+Extension NLP pour le pipeline CoralTPU-Reborn
+
+Cette extension permet d'intégrer les fonctionnalités d'embeddings,
+de classification de texte et de recherche BM25 dans le pipeline existant.
+"""
+
+import numpy as np
+from typing import List, Dict, Any, Optional, Tuple
+from pathlib import Path
+import logging
+from dataclasses import dataclass
+from enum import Enum
+
+from coral.nlp.embeddings.coral_embeddings import CoralEmbeddings, ModelType as EmbeddingModelType
+from coral.nlp.classifiers.text_classifier import CoralTextClassifier, ModelType as ClassifierModelType
+from coral.nlp.search.bm25_search import BM25Search, BM25Config
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass
+class NLPConfig:
+    """Configuration pour les fonctionnalités NLP"""
+    enable_embeddings: bool = True
+    enable_text_classification: bool = True
+    enable_bm25_search: bool = True
+    embedding_dimensions: int = 384
+    batch_size: int = 1
+    clock: str = "high"
+
+
+class CoralNLPExtension:
+    """Extension NLP pour le pipeline CoralTPU-Reborn
+    
+    Cette classe fournit une interface unifiée pour les fonctionnalités
+    d'embeddings, de classification de texte et de recherche BM25.
+    """
+    
+    def __init__(self, config: Optional[NLPConfig] = None, tpu: Optional[Any] = None):
+        self.config = config or NLPConfig()
+        self.tpu = tpu
+        
+        # Initialiser les composants
+        self.embeddings = None
+        self.classifier = None
+        self.search_engine = None
+        
+        if self.config.enable_embeddings:
+            self.embeddings = CoralEmbeddings(
+                model_type=EmbeddingModelType.SENTENCE_BERT,
+                dimensions=self.config.embedding_dimensions,
+                normalize=True,
+                batch_size=self.config.batch_size,
+                clock=self.config.clock,
+                tpu=self.tpu
+            )
+            logger.info("CoralEmbeddings initialisé")
+        
+        if self.config.enable_text_classification:
+            self.classifier = CoralTextClassifier(
+                model_type=ClassifierModelType.DISTILBERT,
+                batch_size=self.config.batch_size,
+                clock=self.config.clock,
+                tpu=self.tpu
+            )
+            logger.info("CoralTextClassifier initialisé")
+        
+        if self.config.enable_bm25_search:
+            self.search_engine = BM25Search()
+            logger.info("BM25Search initialisé")
+    
+    def generate_embedding(self, text: str) -> np.ndarray:
+        """Génère un embedding pour un texte
+        
+        Args:
+            text: Texte à vectoriser
+            
+        Returns:
+            Vecteur d'embedding
+        """
+        if not self.embeddings:
+            raise ValueError("Embeddings non initialisés")
+        
+        return self.embeddings.generate(text)
+    
+    def classify_text(self, text: str) -> Dict[str, float]:
+        """Classifie un texte
+        
+        Args:
+            text: Texte à classer
+            
+        Returns:
+            Dictionnaire de probabilités par classe
+        """
+        if not self.classifier:
+            raise ValueError("Classification non initialisée")
+        
+        return self.classifier.classify(text)
+    
+    def search(self, query: str, top_k: int = 10) -> List[Tuple[str, float]]:
+        """Recherche dans le corpus
+        
+        Args:
+            query: Texte de recherche
+            top_k: Nombre de résultats maximum
+            
+        Returns:
+            Liste de tuples (doc_id, score)
+        """
+        if not self.search_engine:
+            raise ValueError("Recherche non initialisée")
+        
+        return self.search_engine.search(query, top_k)
+    
+    def add_document(self, doc_id: str, text: str) -> None:
+        """Ajoute un document au corpus
+        
+        Args:
+            doc_id: Identifiant du document
+            text: Texte du document
+        """
+        if not self.search_engine:
+            raise ValueError("Recherche non initialisée")
+        
+        self.search_engine.add_document(doc_id, text)
+    
+    def get_document(self, doc_id: str) -> Optional[Dict[str, int]]:
+        """Récupère les statistiques d'un document
+        
+        Args:
+            doc_id: Identifiant du document
+            
+        Returns:
+            Dictionnaire des termes et fréquences, ou None
+        """
+        if not self.search_engine:
+            return None
+        
+        return self.search_engine.get_document(doc_id)
+    
+    def get_stats(self) -> Dict[str, Any]:
+        """Retourne les statistiques du système NLP"""
+        stats = {
+            "embeddings_enabled": self.config.enable_embeddings,
+            "classification_enabled": self.config.enable_text_classification,
+            "search_enabled": self.config.enable_bm25_search,
+            "embedding_dimensions": self.config.embedding_dimensions,
+        }
+        
+        if self.search_engine:
+            stats.update(self.search_engine.get_stats())
+        
+        return stats
+    
+    def process_text(self, text: str) -> Dict[str, Any]:
+        """Traite un texte avec toutes les fonctionnalités NLP
+        
+        Args:
+            text: Texte à traiter
+            
+        Returns:
+            Dictionnaire avec embeddings, classification et recherche
+        """
+        result = {}
+        
+        if self.embeddings:
+            result["embedding"] = self.generate_embedding(text)
+        
+        if self.classifier:
+            result["classification"] = self.classify_text(text)
+        
+        if self.search_engine:
+            result["search_results"] = self.search(text)
+        
+        return result
+    
+    def save(self, path: Path) -> None:
+        """Sauvegarde l'extension NLP"""
+        # Placeholder pour la sauvegarde
+        pass
+    
+    def load(self, path: Path) -> 'CoralNLPExtension':
+        """Charge une extension NLP sauvegardée"""
+        # Placeholder pour le chargement
+        return self
