@@ -150,6 +150,12 @@ class CoralEmbeddings:
         Raises:
             ValueError: Si les vecteurs ont des dimensions différentes
         """
+        # Convertir en numpy arrays si ce sont des listes
+        if not isinstance(vec1, np.ndarray):
+            vec1 = np.array(vec1)
+        if not isinstance(vec2, np.ndarray):
+            vec2 = np.array(vec2)
+        
         if vec1.shape != vec2.shape:
             raise ValueError(f"Dimensions différentes: {vec1.shape} vs {vec2.shape}")
         
