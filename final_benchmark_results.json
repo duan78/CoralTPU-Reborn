@@ -1,0 +1,80 @@
+{
+  "pipeline": {
+    "times": [
+      0.13721609115600586,
+      0.0001220703125,
+      5.173683166503906e-05
+    ],
+    "mean_time": 0.04579663276672363,
+    "min_time": 5.173683166503906e-05,
+    "max_time": 0.13721609115600586
+  },
+  "search": {
+    "results_count": 1
+  },
+  "stats": {
+    "embeddings_enabled": true,
+    "classification_enabled": true,
+    "search_enabled": true,
+    "embedding_dimensions": 384,
+    "total_documents": 3,
+    "total_terms": 20,
+    "unique_terms": 17,
+    "average_doc_length": 6.666666666666667
+  },
+  "monitoring": {
+    "summary": {
+      "total_metrics": 1,
+      "recent_metrics": 1,
+      "average_response_time_ms": 152.59017417247344,
+      "average_memory_usage_mb": 39.3515625,
+      "average_cpu_usage_percent": 99.3,
+      "average_success_rate": 0.9230769230769231,
+      "total_alerts": 2,
+      "recent_alerts": 2
+    },
+    "report": {
+      "period": {
+        "start": "2026-12-23 18:16:23",
+        "end": "2026-12-23 18:16:23"
+      },
+      "performance": {
+        "response_time": {
+          "mean": 152.59017417247344,
+          "std": 0.0,
+          "min": 152.59017417247344,
+          "max": 152.59017417247344
+        },
+        "memory_usage": {
+          "mean": 39.3515625,
+          "std": 0.0,
+          "min": 39.3515625,
+          "max": 39.3515625
+        },
+        "cpu_usage": {
+          "mean": 99.3,
+          "std": 0.0,
+          "min": 99.3,
+          "max": 99.3
+        },
+        "success_rate": {
+          "mean": 0.9230769230769231,
+          "std": 0.0,
+          "min": 0.9230769230769231,
+          "max": 0.9230769230769231
+        }
+      },
+      "alerts": {
+        "total": 2,
+        "by_level": {
+          "high": 1,
+          "medium": 1
+        },
+        "by_type": {
+          "memory": 1,
+          "cpu": 1
+        }
+      }
+    }
+  }
+}
