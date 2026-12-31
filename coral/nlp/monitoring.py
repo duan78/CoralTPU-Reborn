@@ -162,6 +162,27 @@ class CoralTPUMonitor:
             process_memory_mb = self._process_memory_mb_stdlib()
             cpu_percent = 0.0
 
+        # Métriques NLP réelles : opérations enregistrées depuis le dernier cycle.
+        # Sans opération mesurée, on rapporte 0 (pas de données) — jamais de hasard.
+        ops = self._drain_operations()
+        request_count = len(ops)
+        error_count = sum(1 for _, ok, _ in ops if not ok)
+        response_time_ms = float(np.mean([d for d, _, _ in ops])) if ops else 0.0
+        success_rate = 1.0 - (error_count / request_count) if request_count else 1.0
+
+        metrics = PerformanceMetrics(
+            timestamp=time.time(),
+            response_time_ms=response_time_ms,
+            memory_usage_mb=process_memory_mb,
+            cpu_usage_percent=cpu_percent,
+            error_count=error_count,
+            request_count=request_count,
+            success_rate=success_rate
+        )
+
+        self.metrics_history.append(metrics)
+        return metrics
+
     @staticmethod
     def _process_memory_mb_stdlib() -> float:
         """RSS du processus en MB depuis /proc/self/status, 0.0 si indisponible."""
@@ -173,28 +194,7 @@ class CoralTPUMonitor:
         except (OSError, ValueError, IndexError):
             pass
         return 0.0
-        
-        # Métriques NLP réelles : opérations enregistrées depuis le dernier cycle.
-        # Sans opération mesurée, on rapporte 0 (pas de données) — jamais de hasard.
-        ops = self._drain_operations()
-        request_count = len(ops)
-        error_count = sum(1 for _, ok, _ in ops if not ok)
-        response_time_ms = float(np.mean([d for d, _, _ in ops])) if ops else 0.0
-        success_rate = 1.0 - (error_count / request_count) if request_count else 1.0
-        
-        metrics = PerformanceMetrics(
-            timestamp=time.time(),
-            response_time_ms=response_time_ms,
-            memory_usage_mb=process_memory_mb,
-            cpu_usage_percent=cpu_percent,
-            error_count=error_count,
-            request_count=request_count,
-            success_rate=success_rate
-        )
-        
-        self.metrics_history.append(metrics)
-        return metrics
-    
+
     def _analyze_metrics(self, metrics: PerformanceMetrics) -> List[Dict[str, Any]]:
         """Analyse les métriques et génère des alertes"""
         alerts = []
