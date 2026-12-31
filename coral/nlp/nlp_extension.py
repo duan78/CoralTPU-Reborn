@@ -9,6 +9,7 @@ import numpy as np
 from typing import List, Dict, Any, Optional, Tuple
 from pathlib import Path
 import logging
+import time
 from dataclasses import dataclass
 from enum import Enum
 
@@ -37,9 +38,12 @@ class CoralNLPExtension:
     d'embeddings, de classification de texte et de recherche BM25.
     """
     
-    def __init__(self, config: Optional[NLPConfig] = None, tpu: Optional[Any] = None):
+    def __init__(self, config: Optional[NLPConfig] = None, tpu: Optional[Any] = None, monitor: Any = None):
         self.config = config or NLPConfig()
         self.tpu = tpu
+        # Moniteur optionnel (coral.nlp.monitoring.CoralTPUMonitor) : chaque opération
+        # mesurée est enregistrée dedans au lieu d'être inventée plus tard.
+        self.monitor = monitor
         
         # Initialiser les composants
         self.embeddings = None
@@ -80,6 +84,10 @@ class CoralNLPExtension:
         
         logger.info(f"Extension NLP initialisée: embeddings={self.embeddings is not None}, classifier={self.classifier is not None}, search={self.search_engine is not None}")
     
+    def _record(self, name: str, start: float, success: bool = True) -> None:
+        if self.monitor is not None:
+            self.monitor.record_operation((time.perf_counter() - start) * 1000.0, success, name)
+
     def generate_embedding(self, text: str) -> np.ndarray:
         """Génère un embedding pour un texte
         
@@ -91,8 +99,14 @@ class CoralNLPExtension:
         """
         if self.embeddings is None:
             raise ValueError("Embeddings non initialisés")
-        
-        return self.embeddings.generate(text)
+        start = time.perf_counter()
+        try:
+            result = self.embeddings.generate(text)
+        except Exception:
+            self._record("generate_embedding", start, success=False)
+            raise
+        self._record("generate_embedding", start)
+        return result
     
     def classify_text(self, text: str) -> Dict[str, float]:
         """Classifie un texte
@@ -105,8 +119,14 @@ class CoralNLPExtension:
         """
         if self.classifier is None:
             raise ValueError("Classification non initialisée")
-        
-        return self.classifier.classify(text)
+        start = time.perf_counter()
+        try:
+            result = self.classifier.classify(text)
+        except Exception:
+            self._record("classify_text", start, success=False)
+            raise
+        self._record("classify_text", start)
+        return result
     
     def search(self, query: str, top_k: int = 10) -> List[Tuple[str, float]]:
         """Recherche dans le corpus
@@ -120,8 +140,14 @@ class CoralNLPExtension:
         """
         if self.search_engine is None:
             raise ValueError("Recherche non initialisée")
-        
-        return self.search_engine.search(query, top_k)
+        start = time.perf_counter()
+        try:
+            result = self.search_engine.search(query, top_k)
+        except Exception:
+            self._record("search", start, success=False)
+            raise
+        self._record("search", start)
+        return result
     
     def add_document(self, doc_id: str, text: str) -> None:
         """Ajoute un document au corpus

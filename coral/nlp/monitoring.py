@@ -63,6 +63,45 @@ class CoralTPUMonitor:
         self.alerts: List[Dict[str, Any]] = []
         self.is_monitoring = False
         self.monitor_thread: Optional[threading.Thread] = None
+        # Opérations réelles mesurées via record_operation()/measure(), drainées
+        # à chaque _collect_metrics(). Aucune métrique NLP n'est simulée.
+        self._operations: deque = deque()
+        self._ops_lock = threading.Lock()
+
+    def record_operation(self, duration_ms: float, success: bool = True, name: str = "") -> None:
+        """Enregistre une opération réelle mesurée par l'appelant.
+
+        Args:
+            duration_ms: Durée mesurée en millisecondes
+            success: True si l'opération a réussi
+            name: Nom libre de l'opération (diagnostic)
+        """
+        with self._ops_lock:
+            self._operations.append((float(duration_ms), bool(success), name))
+
+    def measure(self, name: str = ""):
+        """Context manager mesurant la durée du bloc et l'enregistrant."""
+        import contextlib
+
+        @contextlib.contextmanager
+        def _ctx():
+            start = time.perf_counter()
+            success = True
+            try:
+                yield
+            except Exception:
+                success = False
+                raise
+            finally:
+                self.record_operation((time.perf_counter() - start) * 1000.0, success, name)
+
+        return _ctx()
+
+    def _drain_operations(self) -> List[tuple]:
+        with self._ops_lock:
+            ops = list(self._operations)
+            self._operations.clear()
+        return ops
         
     def start_monitoring(self) -> None:
         """Démarre le monitoring"""
@@ -105,27 +144,32 @@ class CoralTPUMonitor:
                 time.sleep(5)
     
     def _collect_metrics(self) -> PerformanceMetrics:
-        """Collecte les métriques système"""
-        import psutil
-        
-        # Mémoire
-        memory = psutil.virtual_memory()
-        memory_usage_mb = (memory.total - memory.available) / 1024 / 1024
-        
-        # CPU
-        cpu_percent = psutil.cpu_percent(interval=1)
-        
-        # Processus
-        process = psutil.Process()
-        process_memory_mb = process.memory_info().rss / 1024 / 1024
-        
-        # Métriques NLP (simulation - à remplacer par des vraies métriques)
-        response_time_ms = np.random.uniform(50, 200)  # Simulation
-        error_count = np.random.randint(0, 5)  # Simulation
-        request_count = np.random.randint(10, 100)  # Simulation
-        
-        success_rate = (request_count - error_count) / request_count if request_count > 0 else 1.0
-        
+        """Collecte les métriques système (psutil si disponible, sinon stdlib)."""
+        try:
+            import psutil
+        except ImportError:
+            psutil = None
+
+        if psutil is not None:
+            # Mémoire système, CPU et mémoire du processus
+            memory = psutil.virtual_memory()
+            _system_memory_mb = (memory.total - memory.available) / 1024 / 1024
+            cpu_percent = psutil.cpu_percent(interval=1)
+            process_memory_mb = psutil.Process().memory_info().rss / 1024 / 1024
+        else:
+            # Fallback stdlib (CI / installations sans psutil) : RSS du processus
+            # via /proc sous Linux ; indisponible ailleurs -> 0.0 (jamais inventé).
+            process_memory_mb = self._process_memory_mb_stdlib()
+            cpu_percent = 0.0
+
+        # Métriques NLP réelles : opérations enregistrées depuis le dernier cycle.
+        # Sans opération mesurée, on rapporte 0 (pas de données) — jamais de hasard.
+        ops = self._drain_operations()
+        request_count = len(ops)
+        error_count = sum(1 for _, ok, _ in ops if not ok)
+        response_time_ms = float(np.mean([d for d, _, _ in ops])) if ops else 0.0
+        success_rate = 1.0 - (error_count / request_count) if request_count else 1.0
+
         metrics = PerformanceMetrics(
             timestamp=time.time(),
             response_time_ms=response_time_ms,
@@ -135,10 +179,22 @@ class CoralTPUMonitor:
             request_count=request_count,
             success_rate=success_rate
         )
-        
+
         self.metrics_history.append(metrics)
         return metrics
-    
+
+    @staticmethod
+    def _process_memory_mb_stdlib() -> float:
+        """RSS du processus en MB depuis /proc/self/status, 0.0 si indisponible."""
+        try:
+            with open("/proc/self/status", "r", encoding="ascii") as fh:
+                for line in fh:
+                    if line.startswith("VmRSS:"):
+                        return int(line.split()[1]) / 1024.0  # KiB -> MB
+        except (OSError, ValueError, IndexError):
+            pass
+        return 0.0
+
     def _analyze_metrics(self, metrics: PerformanceMetrics) -> List[Dict[str, Any]]:
         """Analyse les métriques et génère des alertes"""
         alerts = []
