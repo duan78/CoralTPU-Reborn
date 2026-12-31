@@ -158,13 +158,21 @@ class CoralTPUMonitor:
             process_memory_mb = psutil.Process().memory_info().rss / 1024 / 1024
         else:
             # Fallback stdlib (CI / installations sans psutil) : RSS du processus
-            # via resource, CPU non disponible -> 0.0 (jamais inventé).
-            import resource
-            import sys
-            ru = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-            # ru_maxrss : KiB sous Linux, octets sous macOS
-            process_memory_mb = (ru / 1024.0) if sys.platform.startswith("linux") else (ru / 1024.0 / 1024.0)
+            # via /proc sous Linux ; indisponible ailleurs -> 0.0 (jamais inventé).
+            process_memory_mb = self._process_memory_mb_stdlib()
             cpu_percent = 0.0
+
+    @staticmethod
+    def _process_memory_mb_stdlib() -> float:
+        """RSS du processus en MB depuis /proc/self/status, 0.0 si indisponible."""
+        try:
+            with open("/proc/self/status", "r", encoding="ascii") as fh:
+                for line in fh:
+                    if line.startswith("VmRSS:"):
+                        return int(line.split()[1]) / 1024.0  # KiB -> MB
+        except (OSError, ValueError, IndexError):
+            pass
+        return 0.0
         
         # Métriques NLP réelles : opérations enregistrées depuis le dernier cycle.
         # Sans opération mesurée, on rapporte 0 (pas de données) — jamais de hasard.
