@@ -4,7 +4,10 @@ import argparse
 import pathlib
 import sys
 import time
-import cv2
+try:
+    import cv2
+except ImportError:
+    raise SystemExit("realtime_detect.py needs OpenCV: pip install .[video]  (opencv-python-headless)")
 import numpy as np
 
 HERE = pathlib.Path(__file__).resolve().parent.parent
