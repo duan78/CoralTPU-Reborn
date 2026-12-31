@@ -93,7 +93,7 @@ class Chip:
     self._inbuf = np.empty(3 * 288 + 2 * self.L * 6 * 256 * 48, np.uint8)
     self._params: bytes|None = None
     self._rope: dict[int, tuple] = {}            # position -> (cos, sin): the same bytes at every pass
-    self._xq: dict[int, np.ndarray] = {}         # id of an embedding quantization -> the quantized embedding table [vocab][288]
+    self._xq: dict[tuple[int, int], np.ndarray] = {}  # (id of an embedding quantization, token) -> its quantized embedding row [288]
     if mock: return
     from coral.device import EdgeTPU
     from coral.runtime import run_executable
@@ -157,10 +157,14 @@ class Chip:
     q = self.quants(pos + 1)[0]
     cs = self._rope.get(pos)
     if cs is None: cs = self._rope[pos] = LY.rope_inputs(pos, q)
-    table = self._xq.get(id(q))
-    if table is None:
-      table = self._xq[id(q)] = np.clip(np.rint(self.w["emb"] / q["res"][0]) + q["res"][1], 0, 255).astype(np.uint8)
-    return table[tok].copy(), cs[0].copy(), cs[1].copy()
+    # One row at a time, not the whole [vocab][288] table: building it cost 0.32 s
+    # a quantization set on the first call (31 December 2026, profiled), and a story
+    # visits only a fraction of the vocabulary. Same formula, row by row, cached.
+    key = (id(q), tok)
+    row = self._xq.get(key)
+    if row is None:
+      row = self._xq[key] = np.clip(np.rint(self.w["emb"][tok] / q["res"][0]) + q["res"][1], 0, 255).astype(np.uint8)
+    return row.copy(), cs[0].copy(), cs[1].copy()
   def step(self, tok:int, pos:int) -> np.ndarray:
     t0, P, q = time.perf_counter(), pos + 1, self.quants(pos + 1)
     x, cos, sin = self.inputs(tok, pos)
