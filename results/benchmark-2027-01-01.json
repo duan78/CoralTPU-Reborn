@@ -1,0 +1,167 @@
+{
+  "date": "2027-01-01",
+  "clock": "max",
+  "passes": 2,
+  "methods": {
+    "classify_mobilenet_v2": {
+      "unit": "s per classify",
+      "passes": [
+        {
+          "min": 0.0023361379862762988,
+          "mean": 0.0023863144975621252,
+          "max": 0.0024505629553459585,
+          "median": 0.0023797894828021526,
+          "n": 20
+        },
+        {
+          "min": 0.002292965946253389,
+          "mean": 0.0023772739921696486,
+          "max": 0.002454969973769039,
+          "median": 0.002377174503635615,
+          "n": 20
+        }
+      ],
+      "top1": [
+        20,
+        0.9961
+      ]
+    },
+    "detect_ssd_coco": {
+      "unit": "s per detect",
+      "passes": [
+        {
+          "min": 0.00682686100481078,
+          "mean": 0.007077890398795717,
+          "max": 0.007286774984095246,
+          "median": 0.0071567904960829765,
+          "n": 20
+        },
+        {
+          "min": 0.006833854014985263,
+          "mean": 0.007126543804770335,
+          "max": 0.0072948000160977244,
+          "median": 0.007160552486311644,
+          "n": 20
+        }
+      ],
+      "detections": [
+        {
+          "label": 15,
+          "score": 0.9648
+        }
+      ]
+    },
+    "llm_solo_tinystories15m": {
+      "method": "llm_solo_tinystories15m",
+      "unit": "s per 100 tokens",
+      "passes": [
+        {
+          "min": 0.20924503001151606,
+          "mean": 0.21147575951181352,
+          "max": 0.21370648901211098,
+          "median": 0.21147575951181352,
+          "n": 2,
+          "tok_per_s": {
+            "min": 477.9,
+            "mean": 472.9,
+            "max": 467.9,
+            "median": 472.9
+          }
+        },
+        {
+          "min": 0.20737780397757888,
+          "mean": 0.2082423529936932,
+          "max": 0.20910690200980753,
+          "median": 0.2082423529936932,
+          "n": 2,
+          "tok_per_s": {
+            "min": 482.2,
+            "mean": 480.2,
+            "max": 478.2,
+            "median": 480.2
+          }
+        }
+      ]
+    },
+    "llm_solo_tinystories260k": {
+      "method": "llm_solo_tinystories260k",
+      "unit": "s per 100 tokens",
+      "passes": [
+        {
+          "min": 0.9627492059953511,
+          "mean": 0.9705861684924457,
+          "max": 0.9784231309895404,
+          "median": 0.9705861684924457,
+          "n": 2,
+          "tok_per_s": {
+            "min": 103.9,
+            "mean": 103.0,
+            "max": 102.2,
+            "median": 103.0
+          }
+        },
+        {
+          "min": 0.9521369970170781,
+          "mean": 0.9537467650079634,
+          "max": 0.9553565329988487,
+          "median": 0.9537467650079634,
+          "n": 2,
+          "tok_per_s": {
+            "min": 105.0,
+            "mean": 104.8,
+            "max": 104.7,
+            "median": 104.8
+          }
+        }
+      ]
+    },
+    "llm_solo_fr-base-16k": {
+      "method": "llm_solo_fr-base-16k",
+      "unit": "s per 100 tokens",
+      "passes": [
+        {
+          "min": 0.17269530100747943,
+          "mean": 0.17324409651337191,
+          "max": 0.1737928920192644,
+          "median": 0.17324409651337191,
+          "n": 2,
+          "tok_per_s": {
+            "min": 579.1,
+            "mean": 577.2,
+            "max": 575.4,
+            "median": 577.2
+          }
+        },
+        {
+          "min": 0.1738731530494988,
+          "mean": 0.17406363552436233,
+          "max": 0.17425411799922585,
+          "median": 0.17406363552436233,
+          "n": 2,
+          "tok_per_s": {
+            "min": 575.1,
+            "mean": 574.5,
+            "max": 573.9,
+            "median": 574.5
+          }
+        }
+      ]
+    },
+    "llm_batch_tinystories15m_x8": {
+      "method": "llm_batch_tinystories15m_x8",
+      "unit": "s for 8 prompts x 50 tokens",
+      "passes": [
+        {
+          "seconds": 0.501,
+          "aggregate_tok_per_s": 798.7,
+          "per_prompt_tok_per_s": 798.7
+        },
+        {
+          "seconds": 0.523,
+          "aggregate_tok_per_s": 764.1,
+          "per_prompt_tok_per_s": 764.1
+        }
+      ]
+    }
+  }
+}
