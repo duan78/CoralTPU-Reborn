@@ -144,19 +144,27 @@ class CoralTPUMonitor:
                 time.sleep(5)
     
     def _collect_metrics(self) -> PerformanceMetrics:
-        """Collecte les métriques système"""
-        import psutil
-        
-        # Mémoire
-        memory = psutil.virtual_memory()
-        memory_usage_mb = (memory.total - memory.available) / 1024 / 1024
-        
-        # CPU
-        cpu_percent = psutil.cpu_percent(interval=1)
-        
-        # Processus
-        process = psutil.Process()
-        process_memory_mb = process.memory_info().rss / 1024 / 1024
+        """Collecte les métriques système (psutil si disponible, sinon stdlib)."""
+        try:
+            import psutil
+        except ImportError:
+            psutil = None
+
+        if psutil is not None:
+            # Mémoire système, CPU et mémoire du processus
+            memory = psutil.virtual_memory()
+            _system_memory_mb = (memory.total - memory.available) / 1024 / 1024
+            cpu_percent = psutil.cpu_percent(interval=1)
+            process_memory_mb = psutil.Process().memory_info().rss / 1024 / 1024
+        else:
+            # Fallback stdlib (CI / installations sans psutil) : RSS du processus
+            # via resource, CPU non disponible -> 0.0 (jamais inventé).
+            import resource
+            import sys
+            ru = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+            # ru_maxrss : KiB sous Linux, octets sous macOS
+            process_memory_mb = (ru / 1024.0) if sys.platform.startswith("linux") else (ru / 1024.0 / 1024.0)
+            cpu_percent = 0.0
         
         # Métriques NLP réelles : opérations enregistrées depuis le dernier cycle.
         # Sans opération mesurée, on rapporte 0 (pas de données) — jamais de hasard.
