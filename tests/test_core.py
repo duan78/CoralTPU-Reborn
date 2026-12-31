@@ -124,9 +124,9 @@ class TestVersion(unittest.TestCase):
         assert pyproject_path.exists()
         
         content = pyproject_path.read_text(encoding="utf-8")
-        assert 'version = "0.5.0"' in content or "version = '0.5.0'" in content
+        assert 'version = "0.6.0"' in content or "version = '0.6.0'" in content
         import coral
-        assert coral.__version__ == "0.5.0"
+        assert coral.__version__ == "0.6.0"
 
 
 class TestReadmeContent(unittest.TestCase):

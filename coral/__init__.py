@@ -3,5 +3,5 @@
 # (usbwin.py, the boot tool), the runtime's fixes and the generator work of this repository. The licence is in LICENSE next to this file;
 # the USB firmware in firmware/ is libedgetpu's (Apache 2.0).
 
-__version__ = "0.5.0"
+__version__ = "0.6.0"
 __author__ = "CoralTPU-Reborn Team"

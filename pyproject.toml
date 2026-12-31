@@ -13,7 +13,7 @@ build-backend = "setuptools.build_meta"
 #   pip install "coraltpu-reborn[tinygrad]"    with tinygrad at its commit (training, the batch paths)
 [project]
 name = "coraltpu-reborn"
-version = "0.5.0"
+version = "0.6.0"
 description = "Give a Google Coral USB Accelerator a second life: vision models compiled for the Edge TPU, a language model on the stick, training, from Python 3.12 on Windows and Linux"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -42,7 +42,7 @@ Issues = "https://github.com/duan78/CoralTPU-Reborn/issues"
 
 [tool.setuptools]
 py-modules = ["coral_reborn", "host_graph", "llm_reborn", "stories_chip", "get_models"]
-packages = ["coral", "coral.isa", "coral.codegen"]
+packages = ["coral", "coral.isa", "coral.codegen", "coral.nlp"]
 
 [tool.setuptools.package-data]
 coral = ["firmware/*", "LICENSE"]
