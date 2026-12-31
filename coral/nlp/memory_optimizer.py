@@ -70,14 +70,12 @@ class CoralMemoryOptimizer:
             batch: Batch à optimiser
             
         Returns:
-            Batch optimisé
+            Copie contiguë du batch (C-order, dtype préservé) : l'accès séquentiel
+            sur le TPU évite les strides du tableau d'origine.
         """
-        # Placeholder pour l'optimisation de batch
-        # En réalité, cela pourrait inclure :
-        # - Réordonnancement pour meilleure utilisation de la mémoire
-        # - Réduction de la taille du batch
-        # - Réorganisation des données
-        return batch
+        if not isinstance(batch, np.ndarray):
+            batch = np.asarray(batch)
+        return np.ascontiguousarray(batch, dtype=batch.dtype)
     
     def create_memory_pool(self, size: int) -> np.ndarray:
         """Crée un pool mémoire pré-alloué
@@ -197,10 +195,15 @@ class CoralMemoryOptimizer:
         """
         if not self.config.enable_streaming:
             return data_stream
-        
-        # Placeholder pour l'optimisation de streaming
-        # En réalité, cela pourrait inclure :
-        # - Réduction de la taille des éléments du stream
-        # - Réorganisation des données
-        # - Compression des éléments
-        return data_stream
+
+        # Quantiser (int8) les éléments volumineux d'un flux float32 : la mémoire
+        # de pointe reste bornée, le déquant est laissé à l'appelant via compress_model.
+        optimized = []
+        for item in data_stream:
+            if isinstance(item, np.ndarray) and item.dtype == np.float32 and item.nbytes > 64 * 1024:
+                optimized.append(self.compress_model(item, compression_level=5))
+            elif isinstance(item, np.ndarray):
+                optimized.append(np.ascontiguousarray(item))
+            else:
+                optimized.append(item)
+        return optimized
