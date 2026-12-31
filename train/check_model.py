@@ -172,9 +172,12 @@ if __name__ == "__main__":
         and pb == [[("in", 0, 864), ("in", 1000, 288)]] and pc == [[("in", 0, 288), ("inst", 1, 0), ("in", 288, 288)]]
         and pd == [[("in", 0, 288), ("in", 0, 576)]] and pe == [[("in", 0, 288)], [("in", 288, 288)]], f"{pa} {ha} {pb} {pc} {pd} {pe}")
   # a segment whose OUTs add up past ASYNC_OUT_MAX (Inception v3 18.6 MB, v4 38.2 MB) would overflow the xhci ring of the host
-  # controller on Linux (ENOMEM from submit, 17 December 2026): those programs take the synchronous path, one chunk at a time
+  # controller on Linux (ENOMEM from submit, 17 December 2026): the plan stays, but _executer pushes that segment's OUTs
+  # sequentially in <= OUT_CHUNK pieces (coral.runtime._executer, out_bytes > ASYNC_OUT_MAX), keeping its INs posted
   big = copy.copy(ea); big.hints = [Hint("instruction", "INFEED", chunk=0), Hint("dma", "INFEED", "PARAMETER", "w", 0, RT.ASYNC_OUT_MAX + 1)]
-  check("a segment feeding more than ASYNC_OUT_MAX takes the synchronous path (coral.runtime._async_plan)", RT._async_plan(big) is False)
+  big_plan = RT._async_plan(big)
+  check("a segment feeding more than ASYNC_OUT_MAX is kept in the plan but flagged for sequential OUTs in _executer (coral.runtime._async_plan)",
+        bool(big_plan) and sum(len(big.bitstreams[a].data) if kind == "inst" and a < len(big.bitstreams) else sz for kind, a, sz, _ in big_plan[0][0]) > RT.ASYNC_OUT_MAX)
   # the chunks sent ahead are submitted by the caller and go on by themselves: no thread is started, however many (one woken to write
   # it began 0.19 ms after the call, 5 December 2026 on the stick)
   import threading
@@ -190,8 +193,8 @@ if __name__ == "__main__":
   RT.prepare(ec)
   check("a program's plan and its wrapped instruction chunks are computed once, before its first call (coral.runtime.prepare)",
         getattr(ec, "_rt_plan", None) is not None and getattr(ec, "_rt_bss", None) is not None and RT._async_plan(ec) is RT._async_plan(ec)
-        and RT._prewrapped_bss(ec) is RT._prewrapped_bss(ec) and [len(b) for b in RT._prewrapped_bss(ec)] == [8 + len(b.data) for b in ec.bitstreams]
-        and RT._prewrapped_bss(ec)[0][:8] == struct.pack("<II", len(ec.bitstreams[0].data), TAG_INSTRUCTIONS), f"{ec.hints}")
+        and RT._prewrapped_bss(ec) is RT._prewrapped_bss(ec) and [len(c) for cs in RT._prewrapped_bss(ec) for c in cs] == [8 + len(b.data) for b in ec.bitstreams]
+        and RT._prewrapped_bss(ec)[0][0][:8] == struct.pack("<II", len(ec.bitstreams[0].data), TAG_INSTRUCTIONS), f"{ec.hints}")
   # the USB lot itself (coral.usbwin.AsyncBatch), Windows only, behind a WinUSB that answers at once: begin() submits (the INs first)
   # and returns, end() gives what run() gave; a short read goes on behind the others of its pipe; a request that fails is said by
   # end(), one that never comes is said at its deadline and the others are cancelled; then the model's path on the real lot
