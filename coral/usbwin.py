@@ -381,8 +381,10 @@ class AsyncBatch:
     lets cool (30 November 2026 on a 6-block language model: 16 % more tokens over 16 rows, the texts the same)"""
     if SPIN_US:
       fin = time.perf_counter() + SPIN_US / 1e6
+      xfers = self.xfers
       while time.perf_counter() < fin:
-        if any(self.xfers[i].done() for i in inflight): return
+        for i in inflight:
+          if xfers[i].done(): return
     first = min(inflight, key=lambda i: self.xfers[i].deadline)
     x = self.xfers[first]
     ms = max(0, round((x.deadline - time.perf_counter()) * 1000))

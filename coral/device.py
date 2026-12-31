@@ -64,7 +64,7 @@ class EdgeTPU:
       self.lock.write(f"pid {os.getpid()}")
       self.lock.flush()
       hung = hung_path.read_text().strip() if hung_path.exists() else None
-      ensure_firmware()
+      ensure_firmware(index=self.index)
       self.clock = clock
       for attempt in range(50):   # another process (e.g. libedgetpu) may just have released or reset the device
         try:
@@ -116,9 +116,11 @@ class EdgeTPU:
     a = self._addr(reg)
     self.usb.ctrl_out(0x40, 0, a & 0xffff, a >> 16, struct.pack("<Q", v & 0xffffffffffffffff))
   def poll(self, reg, want:int, mask:int=~0, timeout:float=1.0, read=None) -> int:
-    read, st = read or self.read64, time.perf_counter()
+    read, st, tries = read or self.read64, time.perf_counter(), 0
     while ((v:=read(reg)) & mask) != (want & mask):
       if time.perf_counter() - st > timeout: raise TimeoutError(f"poll {reg}: {v:#x} != {want:#x}")
+      tries += 1
+      if tries > 8: time.sleep(0.0005)
     return v
 
   def open(self, clock:str):
@@ -190,6 +192,10 @@ class EdgeTPU:
     return tag & 0xF, offset, length
 
   def close(self):
+    try:
+      from coral.runtime import discard
+      discard(self)
+    except Exception: pass
     if getattr(self, "_ahead_batch", None) is not None:
       if hasattr(self._ahead_batch, "close"): self._ahead_batch.close()
       self._ahead_batch = None

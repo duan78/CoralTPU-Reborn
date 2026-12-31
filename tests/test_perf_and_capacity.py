@@ -227,5 +227,47 @@ class TestYoloAndW4A8(unittest.TestCase):
     self.assertGreater(cap["capacity_gain_x"], 1.8)
 
 
+class TestStabilityPass2(unittest.TestCase):
+  def test_mark_hung_passes_device_index_and_handles_prefetch_error(self):
+    class _FailingBatch(_FakeBatch):
+      def end(self, pending):
+        raise RuntimeError("prefetch write failed")
+    tpu = _FakeTPU(_FakeUSB())
+    tpu.index = 2
+    tpu.batch = _FailingBatch(tpu.usb, 16)
+    exe = _make_exe(b"\x01" * 64, in_size=8, out_size=8)
+    with patch.object(dev, "mark_hung") as mock_hung:
+      rt.prefetch(tpu, exe)
+      with self.assertRaises(RuntimeError):
+        rt.run_executable(tpu, exe, b"\x00" * 8, prefetched=True)
+    mock_hung.assert_called_once()
+    self.assertEqual(mock_hung.call_args[0][1], 2)
+
+  def test_discard_cancels_pending_prefetch(self):
+    tpu = _FakeTPU(_FakeUSB())
+    exe = _make_exe(b"\x01" * 64, in_size=8, out_size=8)
+    rt.prefetch(tpu, exe)
+    self.assertTrue(rt.pending(tpu, exe))
+    self.assertTrue(rt.discard(tpu))
+    self.assertFalse(rt.pending(tpu))
+    self.assertFalse(rt.discard(tpu))
+
+  def test_prewrapped_bss_ops_matches_chunks(self):
+    big = bytes(rt.OUT_CHUNK + 512)
+    exe = _make_exe(big)
+    ops_list, total = rt._prewrapped_bss_ops(exe)[0]
+    self.assertEqual(total, 8 + len(big))
+    self.assertEqual(len(ops_list), 2)
+    self.assertEqual(ops_list[0][0], dev.EP_OUT)
+
+  def test_llm_server_find_stop_handles_split_token(self):
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "examples"))
+    import llm_server
+    self.assertEqual(llm_server._find_stop("hello world END", "ND", ["END"]), 12)
+    self.assertEqual(llm_server._find_stop("hello world", "ld", ["END"]), -1)
+    self.assertEqual(llm_server._find_stop("a" * 500 + "STOP!", "OP!", ["STOP"]), 500)
+
+
 if __name__ == "__main__":
   unittest.main(verbosity=2)

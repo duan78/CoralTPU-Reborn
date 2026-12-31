@@ -42,8 +42,23 @@ def dfu_load(fw:bytes|None=None, verify=True):
   finally:
     dev.close()
 
-def ensure_firmware():
-  if find(APP_VID, APP_PID): return
+def ensure_firmware(index:int=0):
+  """Ensure the Coral at `index` is booted into application mode (18d1:9302).
+  When multiple sticks are attached and an extra stick is still in DFU mode (1a6e:089a), flash it too."""
+  import os
+  instances_fn = None
+  if os.name == "nt":
+    from coral.usbwin import instances as instances_fn
+  if instances_fn is not None:
+    while find(DFU_VID, DFU_PID):
+      prev = len(instances_fn(APP_VID, APP_PID))
+      if prev > index: break
+      dfu_load()
+      wait_for(APP_VID, APP_PID)
+      if len(instances_fn(APP_VID, APP_PID)) <= prev: break
+    if find(APP_VID, APP_PID): return
+  elif find(APP_VID, APP_PID):
+    return
   dfu_load()
   wait_for(APP_VID, APP_PID)
 

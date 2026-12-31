@@ -293,8 +293,10 @@ class Handler(BaseHTTPRequestHandler):
         event(resultat)
       except ConnectionError:
         return                                                    # the page went away: the writer stops at its next line
-      except RuntimeError as e:                                   # USB/stick failure during page generation
-        STICK.lost.set()
+      except RuntimeError as e:                                   # only mark stick lost on USB/Coral failures, not plugin bugs
+        msg = str(e).lower()
+        if any(k in msg for k in ("usb", "coral", "transfer", "timed out", "device", "interrupt", "winusb", "libusb", "pipe")) or STICK.look(force=True) not in ("ok", ""):
+          STICK.lost.set()
         import traceback; traceback.print_exc()
         try: event(dict(type="error", message=f"the writer failed: {e!r}"))
         except OSError: pass
@@ -348,7 +350,11 @@ class Handler(BaseHTTPRequestHandler):
             if not piece: continue
             texte += piece
             if stop:
-              i = min((texte.find(x) for x in stop if x in texte), default=-1)
+              i = -1
+              for x in stop:
+                start = max(0, len(texte) - len(piece) - len(x) + 1)
+                hit = texte.find(x, start)
+                if hit >= 0 and (i < 0 or hit < i): i = hit
               if i >= 0:
                 if i > sent_len: event(dict(type="piece", row=0, text=texte[sent_len:i])); sent_len = i
                 coupe = texte[:i]; break

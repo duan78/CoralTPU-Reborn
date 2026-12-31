@@ -1,6 +1,6 @@
 # run DarwiNN executables on the Edge TPU by following the compiler's DMA hints
 from __future__ import annotations
-import os, struct, time, weakref
+import os, struct, threading, time, weakref
 from coral.debug import DEBUG
 from coral.device import EdgeTPU, TAG_INSTRUCTIONS, TAG_INPUT, TAG_PARAMETERS, TAG_INT0, EP_OUT, EP_DATA_IN, EP_EVENT_IN
 from coral.executable import Executable
@@ -22,9 +22,14 @@ def _prewrapped_bss(exe:Executable) -> list[tuple[bytes, ...]]:
   cache = getattr(exe, "_rt_bss", None)
   if cache is None or cache[0] is not exe.bitstreams:
     wrapped = [_chunk_buf(struct.pack("<II", len(b.data), TAG_INSTRUCTIONS) + b.data) for b in exe.bitstreams]
-    exe._rt_bss = (exe.bitstreams, wrapped)
+    ops = [([(EP_OUT, c) for c in cs], sum(len(c) for c in cs)) for cs in wrapped]
+    exe._rt_bss = (exe.bitstreams, wrapped, ops)
     return wrapped
   return cache[1]
+
+def _prewrapped_bss_ops(exe:Executable) -> list[tuple[list[tuple[int, bytes]], int]]:
+  _prewrapped_bss(exe)
+  return exe._rt_bss[2]
 
 def _prewrapped_params(exe:Executable, params:bytes) -> dict[tuple[int, int], tuple[bytes, ...]]:
   # Only cache immutable bytes for execution executables (small streamed constants); avoid pinning a second copy of 6-8 MB
@@ -33,14 +38,25 @@ def _prewrapped_params(exe:Executable, params:bytes) -> dict[tuple[int, int], tu
   cache = getattr(exe, "_rt_params", None) if cacheable else None
   if cache is None or cache[0] is not params:
     wrapped = {}
+    ops = {}
     for h in exe.hints:
       if h.kind == "dma" and h.direction == "INFEED" and h.desc == "PARAMETER":
         data = params[h.offset:h.offset+h.size]
         assert len(data) == h.size, f"{h.desc} has {len(data)} bytes, the program expects {h.size}"
-        wrapped[(h.offset, h.size)] = _chunk_buf(struct.pack("<II", h.size, TAG_PARAMETERS) + bytes(data))
-    if cacheable: exe._rt_params = (params, wrapped)
+        cs = _chunk_buf(struct.pack("<II", h.size, TAG_PARAMETERS) + bytes(data))
+        wrapped[(h.offset, h.size)] = cs
+        ops[(h.offset, h.size)] = ([(EP_OUT, c) for c in cs], sum(len(c) for c in cs))
+    if cacheable: exe._rt_params = (params, wrapped, ops)
     return wrapped
   return cache[1]
+
+def _prewrapped_params_ops(exe:Executable, params:bytes) -> dict[tuple[int, int], tuple[list[tuple[int, bytes]], int]]:
+  cacheable = isinstance(params, bytes) and exe.type != "PARAMETER_CACHING"
+  if cacheable:
+    _prewrapped_params(exe, params)
+    return exe._rt_params[2]
+  wrapped = _prewrapped_params(exe, params)
+  return {k: ([(EP_OUT, c) for c in cs], sum(len(c) for c in cs)) for k, cs in wrapped.items()}
 
 def _input_data(inputs, k:int, offset:int, size:int) -> bytes:
   """the k-th input of a program: `inputs` is one buffer holding every input at its hint's offset, or (a model with several input
@@ -126,11 +142,13 @@ def prefetch(tpu:EdgeTPU, exe:Executable) -> int:
       try: batch, owned = cls(tpu.usb, len(chunks)), False
       except TypeError: batch, owned = cls(tpu.usb), False
     ops = [(EP_OUT, c) for c in chunks]
-  _AHEAD[id(tpu)] = (batch, batch.begin(ops), None, exe, weakref.ref(tpu), owned)
+  with _AHEAD_LOCK:
+    _AHEAD[id(tpu)] = (batch, batch.begin(ops), None, exe, weakref.ref(tpu), owned)
   nbytes = sum(len(c) for c in chunks)
   TRAFFIC["to_device"] += nbytes
   return nbytes
 
+_AHEAD_LOCK = threading.Lock()
 _AHEAD: dict[int, tuple] = {}     # id(tpu) -> (the lot of the request, what end() waits for, nothing, the executable begun, the stick, reusable?)
 
 def _attendre(ahead:tuple, tpu:EdgeTPU):
@@ -150,14 +168,34 @@ def _take(tpu:EdgeTPU, attend:bool=True):
   is given back while its chunk may still be on its way, for the call to queue its own transfers behind it on the same pipe, then
   to wait for it (_executer; 6 December 2026, on the stick: a call waited 0.17 to 0.42 ms a token for the chunk, then 0.12 ms
   more before its inputs were accepted)"""
-  ahead = _AHEAD.pop(id(tpu), None)
+  with _AHEAD_LOCK:
+    ahead = _AHEAD.pop(id(tpu), None)
   if ahead is None: return None
   if attend or ahead[4]() is not tpu: _attendre(ahead, tpu)
   return ahead if ahead[4]() is tpu else None
 
+def discard(tpu:EdgeTPU) -> bool:
+  """Cancel and drop any pending prefetch() for `tpu` without sending zero inputs (used during EdgeTPU.close())."""
+  with _AHEAD_LOCK:
+    ahead = _AHEAD.pop(id(tpu), None)
+  if ahead is None: return False
+  if ahead[4]() is not tpu: return False
+  batch, pend = ahead[0], ahead[1]
+  owned = ahead[5] if len(ahead) > 5 else False
+  try:
+    if hasattr(batch, "abandon"): batch.abandon(pend)
+    else: batch.end(pend)
+  except Exception: pass
+  finally:
+    if not owned:
+      try: batch.close()
+      except Exception: pass
+  return True
+
 def pending(tpu:EdgeTPU, exe:Executable|None=None) -> bool:
   """is a program begun on this stick, its first chunk sent ahead ? exe given: is it that one ?"""
-  ahead = _AHEAD.get(id(tpu))
+  with _AHEAD_LOCK:
+    ahead = _AHEAD.get(id(tpu))
   return ahead is not None and ahead[4]() is tpu and (exe is None or ahead[3] is exe)
 
 def _zeros(exe:Executable) -> bytes: return bytes(sum(h.size for h in exe.hints if h.kind == "dma" and h.direction == "INFEED" and h.desc == "INPUT"))
@@ -203,13 +241,14 @@ def _executer(tpu:EdgeTPU, exe:Executable, inputs:bytes, params:bytes|None, bits
   the chunk, whoever is awake"""
   prefetched = en_avant is not None
   plan = _async_plan(exe) if ASYNC else False
+  tpu_idx = getattr(tpu, "index", 0)
   if plan:
     # the hints in segments: OUTs (instructions, inputs, parameters), then the INs (outputs, events) due before the next OUT.
     # within a segment every bulk IN is queued before the OUTs (fully overlapped usb). A segment's OUTs may only start once all
     # earlier INs completed: in single-endpoint mode a bulk-out can block a pending bulk-in until the device deadlocks
     # (libedgetpu usb_driver.cc enforces the same rule; programs with interleaved input/output DMAs hang without it)
-    wbss = _prewrapped_bss(exe) if bitstreams is None else None
-    wparams = _prewrapped_params(exe, params) if params is not None else None
+    wbss_ops = _prewrapped_bss_ops(exe) if bitstreams is None else None
+    wparams_ops = _prewrapped_params_ops(exe, params) if params is not None else None
     out = []
     k = 0                                     # the INPUT hints, in order
     for out_specs, ins, ev_tags, in_bytes in plan:
@@ -219,35 +258,40 @@ def _executer(tpu:EdgeTPU, exe:Executable, inputs:bytes, params:bytes|None, bits
         if kind == "inst":
           if prefetched:
             prefetched = False                                # the chunk sent ahead: not sent again
-          elif wbss is not None:
-            chunks = wbss[a]
-            outs += _chunk_ops(chunks)
-            out_bytes += sum(len(c) for c in chunks)
+          elif wbss_ops is not None:
+            ops_i, n_i = wbss_ops[a]
+            outs.extend(ops_i)
+            out_bytes += n_i
           else:
             buf = struct.pack("<II", len(bitstreams[a]), TAG_INSTRUCTIONS) + bitstreams[a]
-            outs += _out_ops(buf)
+            outs.extend(_out_ops(buf))
             out_bytes += len(buf)
         elif kind == "in":
           data = _input_data(inputs, k, a, sz); k += 1
           outs.append((EP_OUT, (hdr, data)))
           out_bytes += 8 + sz
         else:
-          chunks = wparams[(a, sz)]
-          outs += _chunk_ops(chunks)
-          out_bytes += sum(len(c) for c in chunks)
+          ops_p, n_p = wparams_ops[(a, sz)]
+          outs.extend(ops_p)
+          out_bytes += n_p
       if en_avant is not None:
         lot = None
         try:
           lot = tpu.batch.begin(ins + outs)                  # behind the chunk: one pipe, first in first out
           _attendre(en_avant, tpu)                           # the chunk's write: over before this lot's first OUT can go
-        except BaseException:
+        except RuntimeError as e:
           if lot is not None: tpu.batch.abandon(lot)         # nobody will wait for this lot: its requests are cancelled
+          from coral.device import mark_hung
+          mark_hung(f"{exe.type} {exe.name!r}: {e}", tpu_idx)
+          raise
+        except BaseException:
+          if lot is not None: tpu.batch.abandon(lot)
           raise
         en_avant = None
         try: res = tpu.batch.end(lot)
         except RuntimeError as e:
           from coral.device import mark_hung
-          mark_hung(f"{exe.type} {exe.name!r}: {e}")
+          mark_hung(f"{exe.type} {exe.name!r}: {e}", tpu_idx)
           raise
       elif out_bytes > ASYNC_OUT_MAX and ins and hasattr(tpu.usb, "bulk_out"):
         # Large streamed segment (e.g. EfficientDet-Lite3x 15.6 MB IN / 12 MB OUT, Inception v3/v4 18-38 MB):
@@ -266,7 +310,7 @@ def _executer(tpu:EdgeTPU, exe:Executable, inputs:bytes, params:bytes|None, bits
           in_lot = None
         except RuntimeError as e:
           from coral.device import mark_hung
-          mark_hung(f"{exe.type} {exe.name!r}: {e}")
+          mark_hung(f"{exe.type} {exe.name!r}: {e}", tpu_idx)
           raise
         finally:
           if in_batch is not None:
@@ -278,14 +322,14 @@ def _executer(tpu:EdgeTPU, exe:Executable, inputs:bytes, params:bytes|None, bits
         try: res = tpu.batch.run(ins + outs)
         except RuntimeError as e:
           from coral.device import mark_hung
-          mark_hung(f"{exe.type} {exe.name!r}: {e}")
+          mark_hung(f"{exe.type} {exe.name!r}: {e}", tpu_idx)
           raise
       for (ep, _), want_tag, r in zip(ins, ev_tags, res):
         if ep == EP_DATA_IN: out.append(r)
         elif len(r) != 16 or (r[12] & 0xF) != want_tag:
           from coral.device import mark_hung
           msg = f"{exe.type} {exe.name!r}: expected interrupt tag {want_tag}, got {r.hex()}"
-          mark_hung(msg)
+          mark_hung(msg, tpu_idx)
           raise RuntimeError(msg)
       TRAFFIC["to_device"] += out_bytes
       TRAFFIC["from_device"] += in_bytes
@@ -320,7 +364,7 @@ def _executer(tpu:EdgeTPU, exe:Executable, inputs:bytes, params:bytes|None, bits
       else: raise NotImplementedError(f"hint {h}")
   except RuntimeError as e:
     from coral.device import mark_hung
-    mark_hung(f"{exe.type} {exe.name!r}: {e}")
+    mark_hung(f"{exe.type} {exe.name!r}: {e}", tpu_idx)
     raise
   if DEBUG >= 2: print(f"ran {exe.type} {exe.name!r} in {(time.perf_counter()-st)*1e3:.2f} ms")
   return bytes(out)

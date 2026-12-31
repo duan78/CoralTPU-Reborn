@@ -7,12 +7,14 @@ import os, subprocess, sys, threading, time
 
 class Stick:
   """looked at before answering: lost from the moment it was seen away or failed, until the server follows it"""
-  def __init__(self):
+  def __init__(self, look_ttl:float=0.5):
     self.lost = threading.Event()
     self._lock = threading.Lock()
     self._following = False
     self._servers: list = []
     self._lm_lock = None
+    self._look_ttl = look_ttl
+    self._last_look: tuple[float, str] = (0.0, "")
 
   def register(self, srv):
     """remember an HTTP server so follow() shuts it down cleanly before spawning the replacement"""
@@ -22,12 +24,17 @@ class Stick:
     """remember the model lock so follow() avoids closing the USB handle underneath an active call"""
     self._lm_lock = lock
 
-  def look(self) -> str:
-    """'ok': a Coral runs its firmware; 'bootloader': one waits to be booted; 'away'; '': nowhere to look. Lost when not there"""
+  def look(self, force:bool=False) -> str:
+    """'ok': a Coral runs its firmware; 'bootloader': one waits to be booted; 'away'; '': nowhere to look. Lost when not there.
+    Cached for `look_ttl` seconds (default 0.5 s) so /health polls do not spam CM_Get_Device_ID_ListW."""
     if sys.platform != "win32" or int(os.getenv("MOCKCORAL", "0")): return ""
+    now = time.monotonic()
+    if not force and not self.lost.is_set() and (now - self._last_look[0]) < self._look_ttl and self._last_look[1]:
+      return self._last_look[1]
     from coral import usbwin as W
     from coral.dfu import APP_VID, APP_PID, DFU_VID, DFU_PID
     state = "ok" if W.find(APP_VID, APP_PID) else "bootloader" if W.instances(DFU_VID, DFU_PID) else "away"
+    self._last_look = (now, state)
     if state != "ok": self.lost.set()
     return state
 

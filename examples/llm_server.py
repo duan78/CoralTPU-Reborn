@@ -70,6 +70,17 @@ def _msg_text(content) -> str:
   return "" if content is None else str(content)
 
 def _opt_int(val, default:int) -> int: return default if val is None else int(val)
+
+def _find_stop(text:str, piece:str, stops:list[str]) -> int:
+  """Find earliest stop string touching the newly appended `piece` in O(len(piece) + len(stop))."""
+  plen = len(piece)
+  best = -1
+  for s in stops:
+    start = max(0, len(text) - plen - len(s) + 1)
+    idx = text.find(s, start)
+    if idx >= 0 and (best < 0 or idx < best):
+      best = idx
+  return best
 def _opt_float(val, default:float) -> float: return default if val is None else float(val)
 def _opt_seed(val) -> int|None:
   if val is None or val == "": return None
@@ -277,7 +288,7 @@ class ApiHandler(BaseHTTPRequestHandler):
               if not piece or stopped[row]: continue
               texts[row] += piece
               if stops:
-                idx = min((texts[row].find(s) for s in stops if s in texts[row]), default=-1)
+                idx = _find_stop(texts[row], piece, stops)
                 if idx >= 0:
                   if idx > sent_lens[row]:
                     delta = texts[row][sent_lens[row]:idx]
@@ -328,7 +339,7 @@ class ApiHandler(BaseHTTPRequestHandler):
             if not piece or stopped[row]: continue
             texts[row] += piece
             if stops:
-              idx = min((texts[row].find(s) for s in stops if s in texts[row]), default=-1)
+              idx = _find_stop(texts[row], piece, stops)
               if idx >= 0:
                 texts[row] = texts[row][:idx]
                 stopped[row] = True

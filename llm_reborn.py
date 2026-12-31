@@ -645,14 +645,19 @@ def _programs_key(Ps:list[int], qm:list, qb:list, local:bool) -> str:
 
 def chip_programs(Ps:list[int], qm:list, qb:list, pl:list, workers:int=8, local:bool=False) -> dict:
   """{P: (caching, bitstreams, io, hints)} for every P in Ps: the whole-model generator's programs, one per number of positions.
-  Caches one shared PARAMETER_CACHING blob and precomputed DMA hints per P so warm loads skip word-by-word bitstream scanning
-  (3.8 s -> ~0.04 s on TinyStories-15M). Signature matches stories_chip.programs."""
-  import pickle
+  Caches one shared PARAMETER_CACHING blob and precomputed DMA hints per P compressed with zlib level 1 (~89 MB -> ~15 MB,
+  ~140 ms decompress) so warm loads are fast and compact. Falls back to existing uncompressed .pickle files if present."""
+  import pickle, zlib
   from coral.codegen import layer as LY
   from coral.codegen.fused import program_hints
   key = _programs_key(Ps, qm, qb, local)
+  cache_z = MODELS / f"chip_programs_{key}.pickle.z"
   cache = MODELS / f"chip_programs_{key}.pickle"
   MODELS.mkdir(parents=True, exist_ok=True)
+  if cache_z.exists():
+    data = pickle.loads(zlib.decompress(cache_z.read_bytes()))
+    pc = data["caching"]
+    return {P: (pc, bss, io, hints) for P, (bss, io, hints) in data["items"].items()}
   if cache.exists():
     with cache.open("rb") as f: data = pickle.load(f)
     if isinstance(data, dict) and "caching" in data and "items" in data:
@@ -665,10 +670,12 @@ def chip_programs(Ps:list[int], qm:list, qb:list, pl:list, workers:int=8, local:
     if pc0 is None: pc0 = pc
     hints = program_hints(bss, "x", "out")
     items[P] = (bss, io, hints)
-  tmp = cache.with_suffix(".tmp")
-  with tmp.open("wb") as f: pickle.dump({"caching": pc0, "items": items}, f)
-  tmp.replace(cache)
-  print(f"{len(Ps)} programs (P = {min(Ps)}..{max(Ps)}) generated in {time.perf_counter() - st:.1f} s (kept in {cache.name})")
+  payload = zlib.compress(pickle.dumps({"caching": pc0, "items": items}), level=1)
+  tmp = cache_z.with_suffix(".tmp")
+  tmp.write_bytes(payload)
+  tmp.replace(cache_z)
+  print(f"{len(Ps)} programs (P = {min(Ps)}..{max(Ps)}) generated in {time.perf_counter() - st:.1f} s "
+        f"(kept in {cache_z.name}, {len(payload) / 1e6:.1f} MB)")
   return {P: (pc0, bss, io, hints) for P, (bss, io, hints) in items.items()}
 
 
