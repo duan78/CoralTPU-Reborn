@@ -43,10 +43,12 @@ class Matmul:
   def params(self, w:np.ndarray, b:np.ndarray, w_zp:int) -> bytes: return conv_blob(w, w_zp, b)
   @functools.cache
   def programs(self, shift:int, offset:int, q:Quant) -> tuple[Executable, Executable]:
+    from coral.runtime import prepare
     pc, eo = self._gen(shift, offset, q)
-    return (_exe("PARAMETER_CACHING", pc, [Hint("dma", "INFEED", "PARAMETER", None, 0, self.param_bytes)]),
-            _exe("EXECUTION_ONLY", eo,
-                 [Hint("dma", "INFEED", "INPUT", "x", 0, self.in_size), Hint("dma", "OUTFEED", "OUTPUT", "y", 0, self.out_size)]))
+    eo_exe = _exe("EXECUTION_ONLY", eo,
+                  [Hint("dma", "INFEED", "INPUT", "x", 0, self.in_size), Hint("dma", "OUTFEED", "OUTPUT", "y", 0, self.out_size)])
+    prepare(eo_exe)
+    return (_exe("PARAMETER_CACHING", pc, [Hint("dma", "INFEED", "PARAMETER", None, 0, self.param_bytes)]), eo_exe)
 
 class FCProgram(Matmul):
   limit = buffers = WIDE_BYTES
@@ -59,8 +61,15 @@ class FCProgram(Matmul):
   def _gen(self, shift:int, offset:int, q:Quant):
     # the compute tiles move to [shift, shift+T); the input gather stays on tiles 0.. (a structure edgetpu_compiler never emits)
     return gen_fc(self.n, self.K, param_offset=offset, tile_shift=shift, move_gather=False, quant=q.fields())
-  def input_bytes(self, x:np.ndarray, in_zp:int) -> bytes:
-    return np.ascontiguousarray(x, np.uint8).reshape(-1).tobytes() + bytes([in_zp]) * (self.in_size - self.K)
+  def input_bytes(self, x:np.ndarray, in_zp:int) -> memoryview:
+    cache = getattr(self, "_inbuf", None)
+    if cache is None or cache[0] != in_zp:
+      buf = np.full(self.in_size, in_zp, np.uint8)
+      self._inbuf = (in_zp, buf)
+    else:
+      buf = cache[1]
+    buf[:self.K] = np.asarray(x, np.uint8).reshape(-1)
+    return memoryview(buf).cast("B")
   def output_array(self, out:bytes) -> np.ndarray: return np.frombuffer(out, np.uint8)[:self.N].reshape(1, self.N)
 
 class ConvProgram(Matmul):
@@ -79,10 +88,18 @@ class ConvProgram(Matmul):
     return conv_blob(np.pad(w, ((0, 0), (0, self.k - self.K)), constant_values=w_zp), w_zp, b)
   @functools.cache
   def _gen(self, tile:int, offset:int, q:Quant): return gen_conv1x1(self.Mp, self.n, self.k, tile, offset, q.fields())
-  def input_bytes(self, x:np.ndarray, in_zp:int) -> bytes:
-    xp = np.full((self.Mp, self.k), in_zp, np.uint8)                             # K bytes per position, no row padding
-    xp[:len(x), :self.K] = x
-    return xp.tobytes() + bytes([in_zp]) * (self.in_size - xp.size)
+  def input_bytes(self, x:np.ndarray, in_zp:int) -> memoryview:
+    cache = getattr(self, "_inbuf", None)
+    if cache is None or cache[0] != in_zp:
+      buf = np.full(self.in_size, in_zp, np.uint8)
+      self._inbuf = (in_zp, buf, buf[:self.Mp * self.k].reshape(self.Mp, self.k))
+    else:
+      buf = cache[1]
+    xp = self._inbuf[2]
+    n = len(x)
+    xp[:n, :self.K] = x
+    if n < self.Mp: xp[n:, :self.K] = in_zp
+    return memoryview(buf).cast("B")
   @functools.cached_property
   def _gather(self) -> np.ndarray:
     L = self.layout
@@ -124,10 +141,12 @@ class Conv2dProgram:
   @functools.cache
   def programs(self, tile:int|tuple[int, ...], offset:int, q:Quant, limit:int|None=None) -> tuple[Executable, Executable]:
     """tile: the weights' tile, or a tuple of tiles that hold them in pieces up to `limit` bytes each"""
+    from coral.runtime import prepare
     pc, eo = gen_conv2d(*self.args, param_tile=tile, param_offset=offset, quant=q.fields(), param_limit_units=None if limit is None else limit // 64)
-    return (_exe("PARAMETER_CACHING", pc, [Hint("dma", "INFEED", "PARAMETER", None, 0, self.param_bytes)]),
-            _exe("EXECUTION_ONLY", eo,
-                 [Hint("dma", "INFEED", "INPUT", "x", 0, self.in_size), Hint("dma", "OUTFEED", "OUTPUT", "y", 0, self.out_size)]))
+    eo_exe = _exe("EXECUTION_ONLY", eo,
+                  [Hint("dma", "INFEED", "INPUT", "x", 0, self.in_size), Hint("dma", "OUTFEED", "OUTPUT", "y", 0, self.out_size)])
+    prepare(eo_exe)
+    return (_exe("PARAMETER_CACHING", pc, [Hint("dma", "INFEED", "PARAMETER", None, 0, self.param_bytes)]), eo_exe)
   def input_bytes(self, x_hwc:np.ndarray) -> bytes:
     b = np.ascontiguousarray(x_hwc, np.uint8).tobytes()
     return b + bytes(self.in_size - len(b))

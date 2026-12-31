@@ -192,10 +192,18 @@ class EdgeTPU:
     return tag & 0xF, offset, length
 
   def close(self):
-    try:
-      from coral.runtime import discard
-      discard(self)
-    except Exception: pass
+    if getattr(self, "usb", None) is not None and getattr(self, "batch", None) is not None:
+      try:
+        from coral.runtime import flush, discard, pending
+        if pending(self):
+          try: flush(self)
+          except Exception: discard(self)
+      except Exception: pass
+    else:
+      try:
+        from coral.runtime import discard
+        discard(self)
+      except Exception: pass
     if getattr(self, "_ahead_batch", None) is not None:
       if hasattr(self._ahead_batch, "close"): self._ahead_batch.close()
       self._ahead_batch = None

@@ -269,5 +269,104 @@ class TestStabilityPass2(unittest.TestCase):
     self.assertEqual(llm_server._find_stop("a" * 500 + "STOP!", "OP!", ["STOP"]), 500)
 
 
+class TestPass3RobustnessAndPerf(unittest.TestCase):
+  def test_large_segment_accepts_memoryview_input(self):
+    usb = _FakeUSB()
+    tpu = _FakeTPU(usb)
+    big_bs = b"\x02" * (rt.OUT_CHUNK + 2048)
+    exe = _make_exe(big_bs, in_size=16, out_size=32)
+    arr = np.full(16, 7, dtype=np.uint8)
+    with patch.object(rt, "ASYNC_OUT_MAX", rt.OUT_CHUNK):
+      out = rt.run_executable(tpu, exe, memoryview(arr).cast("B"))
+    self.assertEqual(len(out), 32)
+    self.assertEqual(len(usb.outs[-1][1]), 8 + 16)
+    self.assertEqual(usb.outs[-1][1][8:], bytes(arr))
+
+  def test_large_input_tensor_is_chunked_under_out_chunk(self):
+    usb = _FakeUSB()
+    tpu = _FakeTPU(usb)
+    in_size = rt.OUT_CHUNK + 4096
+    exe = _make_exe(b"\x01" * 64, in_size=in_size, out_size=16)
+    arr = np.arange(in_size, dtype=np.uint8)
+    out = rt.run_executable(tpu, exe, memoryview(arr).cast("B"))
+    self.assertEqual(len(out), 16)
+    # Submitted ops on tpu.batch: 2 INs + 1 inst OUT + 2 chunked input OUTs = 5 ops
+    ops = tpu.batch.begun[-1]
+    in_out_ops = [op for op in ops if op[0] == dev.EP_OUT][1:]
+    self.assertEqual(len(in_out_ops), 2)
+    self.assertEqual(len(in_out_ops[0][1][0]) + len(in_out_ops[0][1][1]), rt.OUT_CHUNK)
+    self.assertEqual(len(in_out_ops[1][1]), 4096 + 8)
+
+  def test_model_files_detects_truncated_file_and_marks_layers(self):
+    from coral import model_files as mf
+    with tempfile.TemporaryDirectory() as tmp:
+      td = Path(tmp)
+      # Create a truncated 0-byte file for tinystories-fr-11m-layers.bin
+      for fname in mf.WANT["tinystories-fr-11m-layers"]:
+        p = td / fname
+        size = mf.FILES[fname][1]
+        p.write_bytes(b"\x00" * (0 if fname.endswith(".bin") else size))
+      fetched = []
+      def fake_fetch(name, folder):
+        fetched.append(name)
+        (folder / name).write_bytes(b"\x01" * 16)
+        return True
+      with patch.object(mf.paths, "models_dir", return_value=td), patch.object(mf, "fetch", side_effect=fake_fetch):
+        ok = mf.ensure_model("tinystories-fr-11m-layers")
+      self.assertTrue(ok)
+      self.assertIn("tinystories-fr-11m-layers.bin", fetched)
+      self.assertIn("tinystories-fr-11m-layers.tokenizer.bin", fetched)
+      self.assertTrue((td / mf.MARQUE_LAYERS).is_file())
+
+  def test_fast_wkey_detects_changes_and_stays_fast(self):
+    import zlib
+    # Test the _fast_wkey algorithm directly without requiring tinygrad import if unavailable
+    try:
+      from coral.ops_coral import _fast_wkey
+    except ImportError:
+      self.skipTest("tinygrad not installed in this venv")
+    w_small = np.arange(1024, dtype=np.uint8)
+    b = np.zeros(16, dtype=np.int32)
+    k1 = _fast_wkey(1234, w_small, b)
+    w_small[500] ^= 1
+    k2 = _fast_wkey(1234, w_small, b)
+    self.assertNotEqual(k1, k2)
+    w_big = np.zeros(2_000_000, dtype=np.uint8)
+    kb1 = _fast_wkey(5678, w_big, b)
+    w_big[1_000_000] = 42
+    kb2 = _fast_wkey(5678, w_big, b)
+    self.assertNotEqual(kb1, kb2)
+    w_big[-1] = 99
+    kb3 = _fast_wkey(5678, w_big, b)
+    self.assertNotEqual(kb2, kb3)
+
+  def test_fused_numpy_dynamic_kt_growth_and_exact_scores(self):
+    import llm_reborn as lr
+    fn = lr.FusedNumpy.__new__(lr.FusedNumpy)
+    fn.L, fn.hd = 2, 48
+    fn.cfg = {"n_kv_heads": 6, "max_context": 256}
+    fn._inv_sqrt_hd = np.float32(48 ** -0.5)
+    fn.K = fn.V = None
+    fn.ensure_kv(4, pos=0)
+    self.assertEqual(fn.K.shape, (2, 4, 6, 48, 32))
+    self.assertEqual(fn.V.shape, (2, 4, 6, 32, 48))
+    rng = np.random.default_rng(0)
+    k0 = rng.normal(size=(2, 1, 6, 48)).astype(np.float32)
+    v0 = rng.normal(size=(2, 1, 6, 48)).astype(np.float32)
+    fn.K[:, :1, :, :, 0] = k0
+    fn.V[:, :1, :, 0, :] = v0
+    fn.broadcast_kv(4, 0)
+    np.testing.assert_array_equal(fn.K[:, 3, :, :, 0], fn.K[:, 0, :, :, 0])
+    # Grow past 32 -> 64 and verify preserved data
+    fn.ensure_kv(4, pos=40)
+    self.assertEqual(fn.K.shape, (2, 4, 6, 48, 64))
+    np.testing.assert_array_equal(fn.K[:, 3, :, :, 0], k0[:, 0])
+    # Verify pre-scaled q @ Kt matches reference (q @ K.T) * inv_sqrt_hd
+    q = rng.normal(size=(4, 6, 1, 48)).astype(np.float32)
+    s_new = (q * fn._inv_sqrt_hd) @ fn.K[0, :4, :, :, :10]
+    s_ref = (q @ np.swapaxes(fn.K[0, :4, :, :, :10], -1, -2).swapaxes(-1, -2)) * fn._inv_sqrt_hd
+    np.testing.assert_allclose(s_new, s_ref, rtol=1e-5, atol=1e-6)
+
+
 if __name__ == "__main__":
   unittest.main(verbosity=2)

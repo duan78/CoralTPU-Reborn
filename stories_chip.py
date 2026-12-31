@@ -84,7 +84,10 @@ class Chip:
     self._prefetched = None                      # the P whose first instruction chunk was sent ahead (prefetch)
     self.w, self.qm, self.qb, self.mock, self.L, self.check, self.bad = w, qm, qb, mock, len(qm), check, []
     self.Ws = LY.quant_weights(w, qm)
-    self.Kh = np.zeros((self.L, 6, 256, 48), np.uint8); self.Vh = np.zeros_like(self.Kh)   # the KV cache, head-major (k' in SIGMA order)
+    self._need_kv = mock or (not keep) or (check is not None)
+    self._x_out_off = ((3 * 288 * self.L + 63) // 64) * 64
+    self.Kh = np.zeros((self.L, 6, 256, 48), np.uint8) if self._need_kv else None
+    self.Vh = np.zeros_like(self.Kh) if self._need_kv else None   # the KV cache, head-major (k' in SIGMA order)
     self.out_w, self.norm_w = np.ascontiguousarray(w["out"], np.float32), w["norm"].astype(np.float32)
     self.times = {"tpu": collections.deque(maxlen=4096), "host": collections.deque(maxlen=4096)}
     self._inbuf = np.empty(3 * 288 + 2 * self.L * 6 * 256 * 48, np.uint8)
@@ -168,8 +171,13 @@ class Chip:
     else:
       buf = self._pack_step(x, cos, sin, P)
       t1 = time.perf_counter()
-      from coral.runtime import run_executable
-      x_out, kv = LY.model_outputs(self._run(P, buf), self.L)
+      raw = self._run(P, buf)
+      if self._need_kv:
+        x_out, kv = LY.model_outputs(raw, self.L)
+      else:
+        b = np.frombuffer(raw, np.uint8)
+        x_out = b[:288] if len(b) == 288 + 2 * 288 * self.L else b[self._x_out_off:]
+        kv = None
     t2 = time.perf_counter()
     if self.check is not None and not self.mock:     # the bit model on the same inputs: every output must be equal
       rows = lambda C: [C[l, :, :pos].transpose(1, 0, 2).reshape(pos, 288) if pos else None for l in range(self.L)]
@@ -181,7 +189,8 @@ class Chip:
                    kv=kv, ref_x=rx, ref_kv=rkv)
           print(f"\n[P={P}: the device differs from the bit model: x_out {np.sum(rx != x_out)} bytes, k'|v per layer "
                 f"{[int(np.sum(a != b)) for a, b in zip(rkv, kv)]} bytes; saved]", flush=True)
-    self.Kh[:, :, pos], self.Vh[:, :, pos] = kv[:, :288].reshape(self.L, 6, 48), kv[:, 288:].reshape(self.L, 6, 48)
+    if self._need_kv:
+      self.Kh[:, :, pos], self.Vh[:, :, pos] = kv[:, :288].reshape(self.L, 6, 48), kv[:, 288:].reshape(self.L, 6, 48)
     qo = q[-1]["out"]
     h = (x_out.astype(np.float32) - qo[1]) * np.float32(qo[0])
     logits = self.out_w @ (h / np.sqrt((h * h).mean() + 1e-5) * self.norm_w)

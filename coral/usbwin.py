@@ -189,9 +189,11 @@ class USBDevice:
   def claim(self, iface:int): self.claimed.add(iface)   # a WinUSB interface is opened, not claimed
 
   def _cancel(self, x:_Xfer, pipe:int):
-    """cancel one pending overlapped request without deadlocking on EP0 (WinUsb_AbortPipe rejects pipe 0)"""
+    """cancel one pending overlapped request: try CancelIoEx first so only this IRP is cancelled (preserving any unrelated
+    in-flight transfer on the same pipe), falling back to WinUsb_AbortPipe for bulk pipes if CancelIoEx fails."""
     if not x.pending: return
-    ok = _CancelIoEx(self.file, ctypes.byref(x.ov)) if pipe == 0 else (_Abort(self.winusb, pipe) or _CancelIoEx(self.file, ctypes.byref(x.ov)))
+    ok = _CancelIoEx(self.file, ctypes.byref(x.ov))
+    if not ok and pipe != 0: ok = _Abort(self.winusb, pipe)
     _WaitForSingleObject(x.ov.hEvent, INFINITE if ok else 1000)
     x.pending = False
 
@@ -371,10 +373,11 @@ class AsyncBatch:
     return p.out
   def abandon(self, p:_Pending) -> None:
     """a lot begun with begin() that nobody will wait for any more: its requests still pending are cancelled (each one is waited
-    for by the device: no buffer is freed under a live request), all of them reaped, nothing said"""
-    for i in list(p.inflight): self.dev._cancel(self.xfers[i], p.ops[i][0])
-    try: self.end(p)
-    except RuntimeError: pass
+    for by the device: no buffer is freed under a live request), all of them reaped and buffer references released"""
+    for i in list(p.inflight):
+      self.dev._cancel(self.xfers[i], p.ops[i][0])
+    p.inflight.clear()
+    p.keep.clear()
   def _wait(self, inflight:list[int], ops:list[tuple[int, bytes|int]]):
     """wait for any of the in-flight requests; the first one past its deadline raises. Up to SPIN_US, by polling: a fused block
     of the language model answers in 175 us, and a thread that sleeps meanwhile loses time to its wake-ups and to the core it

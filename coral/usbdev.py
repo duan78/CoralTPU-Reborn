@@ -161,10 +161,15 @@ class AsyncBatch:
   def _finished(self, i:int) -> bool: return self.done_flags[i]
   def _reap(self):
     done = ctypes.c_int(0)
-    while self.pending.value > 0: _lib.libusb_handle_events_completed(self.ctx, ctypes.byref(done))
+    while self.pending.value > 0:
+      if _lib.libusb_handle_events_completed(self.ctx, ctypes.byref(done)) < 0:
+        self.pending.value = 0
+        break
   def _cancel(self, p:_Pending):
-    for i in list(p.active): _lib.libusb_cancel_transfer(self.xfers[i])
+    for i in list(p.active):
+      if not self._finished(i): _lib.libusb_cancel_transfer(self.xfers[i])
     self._reap()
+    p.active.clear()
 
   def _submit(self, p:_Pending, i:int):
     ep, d = p.ops[i]
@@ -246,7 +251,8 @@ class AsyncBatch:
             raise RuntimeError(f"libusb_handle_events_completed failed {rc}")
         # one transfer failed (e.g. timed out): cancel everything still in flight before anybody touches the device again
         if any(self.xfers[i].contents.status != 0 for i in p.active if self._finished(i)):
-          for i in list(p.active): _lib.libusb_cancel_transfer(self.xfers[i])
+          for i in list(p.active):
+            if not self._finished(i): _lib.libusb_cancel_transfer(self.xfers[i])
           self._reap()
           break
         for i in list(p.active):
@@ -291,8 +297,7 @@ class AsyncBatch:
 
   def abandon(self, p:_Pending) -> None:
     """a batch begun with begin() that nobody will wait for any more: its requests still pending are cancelled, all reaped, nothing said"""
-    for i in list(p.active): _lib.libusb_cancel_transfer(self.xfers[i])
-    self._reap()
+    self._cancel(p)
     p.keep.clear()
 
 if WIN: from coral.usbwin import find, wait_for, USBDevice, AsyncBatch   # noqa: E402  (same names, same rules)

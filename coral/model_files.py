@@ -5,7 +5,7 @@
 #   coral.model_files.vision_path("mobilenet_v2_1.0_224_quant_edgetpu.tflite")    Google's vision models, the examples' defaults
 # Where the models folder is: coral.paths.models_dir().
 from __future__ import annotations
-import hashlib, pathlib, urllib.request
+import hashlib, os, pathlib, time, urllib.request
 from coral import paths
 
 TOKENIZER = "tokenizer.bin"
@@ -87,20 +87,25 @@ def fetch(name:str, folder:pathlib.Path|None=None) -> bool:
   dst = folder / name
   if dst.is_file() and dst.stat().st_size == size and _sha256(dst) == want_sha: return True
   folder.mkdir(parents=True, exist_ok=True)
-  tmp = dst.with_suffix(dst.suffix + ".part")
+  tmp = folder / f"{dst.name}.{os.getpid()}.part"
   print(f"fetching {name} ({size / 1e6:.1f} MB) from {url.split('/')[2]} ..." if size >= 1e6 else f"fetching {name} ({size / 1e3:.0f} KB) from {url.split('/')[2]} ...", flush=True)
-  h, written = hashlib.sha256(), 0
-  try:
-    with urllib.request.urlopen(url, timeout=60) as r, tmp.open("wb") as f:
-      while chunk := r.read(1 << 20):
-        written += len(chunk)
-        if written > size: raise ValueError(f"stream exceeded expected {size} bytes")
-        h.update(chunk)
-        f.write(chunk)
-  except Exception as e:
-    tmp.unlink(missing_ok=True)
-    print(f"  failed: {e}")
-    return False
+  for attempt in range(1, 4):
+    h, written = hashlib.sha256(), 0
+    try:
+      with urllib.request.urlopen(url, timeout=60) as r, tmp.open("wb") as f:
+        while chunk := r.read(1 << 20):
+          written += len(chunk)
+          if written > size: raise ValueError(f"stream exceeded expected {size} bytes")
+          h.update(chunk)
+          f.write(chunk)
+      break
+    except Exception as e:
+      tmp.unlink(missing_ok=True)
+      if attempt == 3:
+        print(f"  failed after 3 attempts: {e}")
+        return False
+      print(f"  attempt {attempt} failed ({e}), retrying ...", flush=True)
+      time.sleep(attempt)
   if written != size:
     tmp.unlink(missing_ok=True)
     print(f"  refused: {written} bytes came, {size} expected")
@@ -121,14 +126,17 @@ def files_of(model:str) -> list[str]:
   return [_BY_LOWER[model.lower()]] if model.lower() in _BY_LOWER else []
 
 def ensure_model(model:str) -> bool:
-  """every file `model` needs is in the models folder: those that were not there are fetched (size and SHA-256 checked).
+  """every file `model` needs is in the models folder: those that were missing or truncated are fetched (size and SHA-256 checked).
   False when `model` is unknown to this (a checkpoint of one's own: nothing is fetched) or a file could not be fetched"""
   files = files_of(model)
   if not files: return False
   folder = paths.models_dir()
-  missing = [f for f in files if not (folder / f).is_file()]
+  missing = [f for f in files if not (folder / f).is_file() or (folder / f).stat().st_size != FILES[f][1]]
   if missing: print(f"{model}: {len(missing)} of its {len(files)} files to fetch into {folder}", flush=True)
-  return all([fetch(f, folder) for f in missing])
+  ok = all([fetch(f, folder) for f in missing])
+  if ok and model.lower() == "tinystories-fr-11m-layers":
+    mark_layers(folder)
+  return ok
 
 def vision_path(name:str) -> pathlib.Path:
   """one of Google's compiled vision models or its labels (VISION): where it is, fetched if it was not there — in tinycoral's

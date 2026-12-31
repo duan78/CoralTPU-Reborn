@@ -96,11 +96,17 @@ def programs(Mp:int) -> dict[str, dict]:
   """every registered block for Mp rows, generated and placed by coral/codegen/fused.py:
   {name: {"PARAMETER_CACHING": executable carrying the parameter blob, "EXECUTION_ONLY": executable}}"""
   from coral.codegen import fused as cg
+  from coral.runtime import prepare, _async_plan
   blocks = [b for b in REGISTRY.values() if Mp > 1 or b.kind != "argmax"]
   pl = cg.plan(blocks, Mp)
   assert not (bad:=cg.check_plan(blocks, Mp, pl)), bad
   exes = cg.gen_set(blocks, Mp, pl, {b.name: b.quant for b in blocks})
   for b in blocks:
+    infer = exes[b.name]["EXECUTION_ONLY"]
+    prepare(infer)
+    plan = _async_plan(infer)
+    infer._rt_can_prefetch = bool(plan and plan[0][0] and plan[0][0][0][0] == "inst")
+    infer._rt_in_size = sum(hh.size for hh in infer.hints if hh.desc == "INPUT")
     if b.kind == "argmax": continue           # its parameters are the token activations of every call
     blob = cg.conv_blob(b.weights["w"], b.quant["w"][1]) if b.kind == "conv" else \
            cg.ffn_params(b.weights["w1"], b.weights["w3"], b.weights["w2"], zps=(b.quant["w1"][1], b.quant["w3"][1], b.quant["w2"][1]))

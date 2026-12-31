@@ -175,7 +175,9 @@ def _take(tpu:EdgeTPU, attend:bool=True):
   return ahead if ahead[4]() is tpu else None
 
 def discard(tpu:EdgeTPU) -> bool:
-  """Cancel and drop any pending prefetch() for `tpu` without sending zero inputs (used during EdgeTPU.close())."""
+  """Cancel and drop any pending prefetch() for `tpu` without sending zero inputs.
+  Use ONLY during teardown of a failed/disconnected device or right before resetting the chip (EdgeTPU.open()):
+  on a healthy stick that will run another program, call `flush(tpu)` instead so the chip finishes the begun program."""
   with _AHEAD_LOCK:
     ahead = _AHEAD.pop(id(tpu), None)
   if ahead is None: return False
@@ -268,7 +270,15 @@ def _executer(tpu:EdgeTPU, exe:Executable, inputs:bytes, params:bytes|None, bits
             out_bytes += len(buf)
         elif kind == "in":
           data = _input_data(inputs, k, a, sz); k += 1
-          outs.append((EP_OUT, (hdr, data)))
+          if 8 + sz <= OUT_CHUNK:
+            outs.append((EP_OUT, (hdr, data)))
+          else:
+            # Split large inputs (> 1 MB, e.g. 640x640x3 = 1.23 MB) into <= OUT_CHUNK transfers for libusb/usbfs safety.
+            first = OUT_CHUNK - 8
+            mv = memoryview(data).cast("B")
+            outs.append((EP_OUT, (hdr, mv[:first])))
+            for off in range(first, sz, OUT_CHUNK):
+              outs.append((EP_OUT, mv[off:off + OUT_CHUNK]))
           out_bytes += 8 + sz
         else:
           ops_p, n_p = wparams_ops[(a, sz)]
@@ -304,8 +314,12 @@ def _executer(tpu:EdgeTPU, exe:Executable, inputs:bytes, params:bytes|None, bits
           in_batch = cls(tpu.usb, max(len(ins), 1))
           in_lot = in_batch.begin(ins)
           for _, payload in outs:
-            if isinstance(payload, tuple): tpu.usb.bulk_out(EP_OUT, payload[0] + payload[1])
-            else: tpu.usb.bulk_out(EP_OUT, payload)
+            if isinstance(payload, tuple):
+              hdr_p, body_p = payload
+              buf_p = hdr_p + (body_p if isinstance(body_p, bytes) else bytes(body_p))
+              tpu.usb.bulk_out(EP_OUT, buf_p)
+            else:
+              tpu.usb.bulk_out(EP_OUT, payload)
           res = in_batch.end(in_lot)
           in_lot = None
         except RuntimeError as e:

@@ -41,6 +41,7 @@ class TPURunner:
     self.where: dict = {}           # key -> (first tile, byte offset) of the placed ones
     self.cached: set = set()        # keys (or fused placements) whose parameters are on chip right now
     self.blobs: dict = {}           # key -> parameter blob
+    self._block_inbuf: dict = {}    # (in_size, zp) -> reusable uint8 input buffer for run_block
     self.owner = None               # "matmul" or the fused set (Mp) that laid out the wide memory last
     self.floor = WIDE_BYTES         # the lowest wide buffer of any program that ran: nothing is placed above it
 
@@ -203,17 +204,22 @@ class TPURunner:
     self.stats["param_bytes"] += len(blob)
 
   # *** fused blocks ***
-  def run_block(self, name:str, x:np.ndarray, h:np.ndarray|None=None) -> np.ndarray:
+  def run_block(self, name:str, x:np.ndarray, h:np.ndarray|None=None, next_block:str|None=None) -> np.ndarray:
     """a fused block (coral/fused.py) on M rows of x; "argmax" blocks return token ids (the classifier's block maxima, refined
-    on the host with the float activations h)"""
+    on the host with the float activations h). `next_block`: optional next fused block of the same Mp to prefetch over USB
+    while the host runs intermediate ops (RoPE, attention, norms, classifier)."""
     from coral import fused
     from coral.codegen.fused import argmax_params
-    from coral.runtime import run_executable
+    from coral.runtime import run_executable, prefetch, pending, flush
     b, M = fused.REGISTRY[name], x.shape[0]
     if M > 256: return np.concatenate([self.run_block(name, x[m:m+256], None if h is None else h[m:m+256]) for m in range(0, M, 256)])
     Mp = 1 if M == 1 else bucket(max(M, 16))       # one row: the FULLY_CONNECTED forms
-    ex = fused.programs(Mp)[name]
-    self._own(("blocks", Mp, fused.REGISTRY_GEN))
+    progs = fused.programs(Mp)
+    ex = progs[name]
+    owner_key = ("blocks", Mp, fused.REGISTRY_GEN)
+    if self.owner != owner_key:
+      flush(self.tpu)
+      self._own(owner_key)
     caching, infer = ex["PARAMETER_CACHING"], ex["EXECUTION_ONLY"]
     self.stats["calls"] += 1
     if b.kind == "argmax":                         # the token activations are this program's weights: uploaded every call
@@ -225,10 +231,28 @@ class TPURunner:
     if ck not in self.cached:
       self._upload(caching, caching.parameters)
       self.cached.add(ck)
-    in_size = sum(hh.size for hh in infer.hints if hh.desc == "INPUT")
-    xp = np.full(in_size, b.in_q[1], np.uint8)
-    xp[:M * b.K].reshape(M, b.K)[:] = x
-    out = run_executable(self.tpu, infer, memoryview(xp).cast("B"))
+    in_size = getattr(infer, "_rt_in_size", None)
+    if in_size is None:
+      in_size = infer._rt_in_size = sum(hh.size for hh in infer.hints if hh.desc == "INPUT")
+    zp = b.in_q[1]
+    buf_key = (in_size, zp)
+    xp = self._block_inbuf.get(buf_key)
+    if xp is None:
+      xp = self._block_inbuf[buf_key] = np.full(in_size, zp, np.uint8)
+    used = M * b.K
+    xp[:used].reshape(M, b.K)[:] = x
+    if used < in_size:
+      # Only clear up to the previous call's high-water mark if larger than `used`.
+      prev_used = getattr(self, "_block_prev_used", None)
+      if prev_used is None: prev_used = self._block_prev_used = {}
+      old = prev_used.get(buf_key, in_size)
+      if old > used: xp[used:old] = zp
+      prev_used[buf_key] = used
+    out = run_executable(self.tpu, infer, memoryview(xp).cast("B"), prefetched=pending(self.tpu, infer))
+    if next_block is not None and next_block in progs:
+      nxt = progs[next_block]
+      if id(nxt["PARAMETER_CACHING"]) in self.cached and getattr(nxt["EXECUTION_ONLY"], "_rt_can_prefetch", False):
+        prefetch(self.tpu, nxt["EXECUTION_ONLY"])
     if Mp == 1: return np.frombuffer(out, np.uint8)[:b.N].reshape(1, b.N)
     from coral.codegen.conv import GRIDS
     return fused.relayout(infer, out, *GRIDS[Mp], b.N)[:M]
@@ -264,8 +288,8 @@ def run_conv(spec, x:np.ndarray, w:np.ndarray, b:np.ndarray|None, wkey=None) -> 
     except NotImplementedError: pass
   return run_im2col(spec, x, w, b, wkey)
 
-def run_block(name:str, x:np.ndarray, h:np.ndarray|None=None) -> np.ndarray:
-  if (r:=runner()) is not None: return r.run_block(name, x, h)
+def run_block(name:str, x:np.ndarray, h:np.ndarray|None=None, next_block:str|None=None) -> np.ndarray:
+  if (r:=runner()) is not None: return r.run_block(name, x, h, next_block=next_block)
   from coral import fused                          # MOCKCORAL: dequantized float math (close to, not bit-exact with, the TPU)
   MOCK_STATS["calls"] += 1
   return fused.reference(fused.REGISTRY[name], x, h)

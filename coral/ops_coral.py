@@ -14,6 +14,23 @@ from tinygrad.uop.ops import UOp, Ops, KernelInfo, ProgramInfo
 
 CORAL_SRC, CORAL_LIB = "//CORAL-TPU:", b"CORALTPU"
 SELECT = getenv("CORAL_SELECT", 1)   # CORAL_SELECT=0: no kernel selection, every scheduled kernel is a clang kernel
+STRICT_WKEY = getenv("CORAL_STRICT_WKEY", 0)   # 1: full CRC32 even on multi-MB weight tensors
+
+def _fast_wkey(addr:int, w:np.ndarray, b:np.ndarray|None) -> tuple[int, int, int, int]:
+  """Fast weight cache key: exact CRC32 for tensors <= 64 KB (or CORAL_STRICT_WKEY=1); for large LLM weights
+  (e.g. TinyStories-42M 25.3 MB where full CRC32 costs 6.4 ms/token), hashes 16 evenly spaced 4 KB slices (~64 KB total)."""
+  nb = w.nbytes
+  if STRICT_WKEY or nb <= 65536:
+    wc = zlib.crc32(w)
+  else:
+    flat = memoryview(w).cast("B")
+    span = nb - 4096
+    wc = 0
+    for i in range(17):
+      off = (span * i) // 16
+      wc = zlib.crc32(flat[off:off + 4096], wc)
+  bc = zlib.crc32(b) if b is not None else 0
+  return (addr, nb, wc, bc)
 
 class CoralCompiler(Compiler):
   def __init__(self, cpu:Compiler):
@@ -111,7 +128,7 @@ class CoralProgram(Program['CORALDevice']):
       from coral.tpu import run_conv
       x, w = host_array(bufs[1], c.N*c.Cin*c.H*c.W, np.uint8), host_array(bufs[2], c.Cout*c.Cin*c.kh*c.kw, np.uint8)
       b = host_array(bufs[3], c.Cout, np.int32) if len(bufs) > 3 else None
-      wkey = (bufs[2], zlib.crc32(w), zlib.crc32(b) if b is not None else 0)
+      wkey = _fast_wkey(bufs[2], w, b)
       host_array(bufs[0], c.N*c.Cout*c.OH*c.OW, np.uint8)[:] = run_conv(c, x, w, b, wkey).reshape(-1)
       return None
     from coral.tpu import run_fc
@@ -119,7 +136,7 @@ class CoralProgram(Program['CORALDevice']):
     out, x = host_array(bufs[0], s.M * s.N, np.uint8), host_array(bufs[1], s.M * s.K, np.uint8)
     w = host_array(bufs[2], s.N * s.K, np.uint8).reshape(s.N, s.K)
     b = host_array(bufs[3], s.N, np.int32) if len(bufs) > 3 else self.no_bias
-    wkey = (bufs[2], zlib.crc32(w), zlib.crc32(b))
+    wkey = _fast_wkey(bufs[2], w, b)
     out[:] = run_fc(s, x.reshape(s.M, s.K), w, b, wkey).reshape(-1)
     return None
 

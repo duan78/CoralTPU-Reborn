@@ -349,21 +349,48 @@ class FusedNumpy:
   @staticmethod
   def rms(x:np.ndarray) -> np.ndarray: return x / np.sqrt((x * x).mean(-1, keepdims=True) + np.float32(1e-5))
 
-  def block(self, name:str, x:np.ndarray) -> np.ndarray:
-    """a fused block as FusedBlock runs it"""
+  def block(self, name:str, x:np.ndarray, next_block:str|None=None) -> np.ndarray:
+    """a fused block as FusedBlock runs it, optionally prefetching `next_block` over USB while the host computes."""
     b = self._reg[name]
     (si, zi), (so, zo) = b.in_q, b.out_q
-    return (self._run_block(name, np.clip(np.rint(x / np.float32(si) + np.float32(zi)), 0, 255).astype(np.uint8)).astype(np.float32) - zo) * np.float32(so)
+    xq = np.clip(np.rint(x / np.float32(si) + np.float32(zi)), 0, 255).astype(np.uint8)
+    return (self._run_block(name, xq, next_block=next_block).astype(np.float32) - zo) * np.float32(so)
 
-  def ensure_kv(self, B:int):
+  def _kv_cap(self, need:int) -> int:
+    mc = self.cfg["max_context"]
+    cap = 32
+    while cap < need and cap < mc: cap <<= 1
+    return min(cap, mc)
+
+  def ensure_kv(self, B:int, pos:int=0):
+    """Allocate/grow KV cache dynamically in capacity buckets (32->64->128->256).
+    K is stored transposed as [L, B, nkv, hd, cap] (contiguous along P for -47% Q@K^T latency at P=200);
+    V is stored as [L, B, nkv, cap, hd]."""
+    need = pos + 1
     if self.K is None or self.K.shape[1] < B:
-      self.K = np.zeros((self.L, B, self.cfg["n_kv_heads"], self.cfg["max_context"], self.hd), np.float32); self.V = np.zeros_like(self.K)
+      cap = self._kv_cap(need)
+      self.K = np.zeros((self.L, B, self.cfg["n_kv_heads"], self.hd, cap), np.float32)
+      self.V = np.zeros((self.L, B, self.cfg["n_kv_heads"], cap, self.hd), np.float32)
+    elif self.K.shape[-1] < need:
+      old_cap = self.K.shape[-1]
+      new_cap = self._kv_cap(need)
+      Bcur = self.K.shape[1]
+      nK = np.zeros((self.L, Bcur, self.cfg["n_kv_heads"], self.hd, new_cap), np.float32)
+      nV = np.zeros((self.L, Bcur, self.cfg["n_kv_heads"], new_cap, self.hd), np.float32)
+      nK[..., :old_cap] = self.K
+      nV[:, :, :, :old_cap, :] = self.V
+      self.K, self.V = nK, nV
+
+  def broadcast_kv(self, B:int, pos:int):
+    """Copy row 0's K/V at `pos` to rows 1..B-1 (shared prompt prefill)."""
+    self.K[:, 1:B, :, :, pos] = self.K[:, 0:1, :, :, pos]
+    self.V[:, 1:B, :, pos, :] = self.V[:, 0:1, :, pos, :]
 
   def __call__(self, tok:np.ndarray, pos:int, logits:bool=True) -> np.ndarray|None:
     """tok [B, 1] -> the logits of every row's next token [B, 1, vocabulary] (or None when logits=False during prefill)"""
     B, D, H, hd, rep = tok.shape[0], self.D, self.H, self.hd, self.rep
     nkv = self.cfg["n_kv_heads"]
-    self.ensure_kv(B)
+    self.ensure_kv(B, pos)
     x = self.emb[tok[:, 0]]                                        # [B, D], already float32
     cs, sn = self._cos[pos], self._sin[pos]
     def rope(u:np.ndarray) -> np.ndarray:                           # llama2.c's pairs (2j, 2j+1), as tinygrad's llama turns them
@@ -373,15 +400,16 @@ class FusedNumpy:
       out[..., 1::2] = a * sn + b * cs
       return out
     for l in range(self.L):
-      h = self.block(f"L{l}.qkv", self.rms(x) * self.ga[l]).reshape(B, nkv, rep + 2, hd)
+      h = self.block(f"L{l}.qkv", self.rms(x) * self.ga[l], next_block=f"L{l}.wo").reshape(B, nkv, rep + 2, hd)
       q, k, v = h[:, :, :rep], h[:, :, rep], h[:, :, rep + 1]
-      self.K[l, :B, :, pos], self.V[l, :B, :, pos] = rope(k), v
-      K, V = self.K[l, :B, :, :pos + 1], self.V[l, :B, :, :pos + 1]  # [B, nkv, P, hd]
-      # Broadcast GQA across the `rep` query heads per KV head without copying K/V.
-      s = (rope(q) @ np.swapaxes(K, -1, -2)) * self._inv_sqrt_hd    # [B, nkv, rep, P]
+      self.K[l, :B, :, :, pos], self.V[l, :B, :, pos, :] = rope(k), v
+      Kt, V = self.K[l, :B, :, :, :pos + 1], self.V[l, :B, :, :pos + 1, :]  # Kt: [B, nkv, hd, P], V: [B, nkv, P, hd]
+      # Pre-scale q before matmul (multiplies [B, nkv, rep, hd] instead of [B, nkv, rep, P]) and use contiguous-P Kt.
+      s = (rope(q) * self._inv_sqrt_hd) @ Kt                       # [B, nkv, rep, P]
       p = np.exp(s - s.max(-1, keepdims=True)); p /= p.sum(-1, keepdims=True)
-      x = x + self.block(f"L{l}.wo", (p @ V).reshape(B, D))
-      x = x + self.block(f"L{l}.ffn", self.rms(x) * self.gf[l])
+      x = x + self.block(f"L{l}.wo", (p @ V).reshape(B, D), next_block=f"L{l}.ffn")
+      nxt_blk = f"L{l + 1}.qkv" if l + 1 < self.L else ("L0.qkv" if logits else None)
+      x = x + self.block(f"L{l}.ffn", self.rms(x) * self.gf[l], next_block=nxt_blk)
     if not logits: return None
     hn = self.rms(x) * self.norm
     if self.token_ids is None: return (hn @ self.out)[:, None, :]
@@ -562,7 +590,7 @@ class FusedLayers(FusedNumpy):
     """tok [B, 1] -> the logits of every row's next token [B, 1, vocabulary] (or None when logits=False during prefill)"""
     B, D, H, hd = len(tok), self.D, self.H, self.hd
     Mp = self._bucket(max(B, 16))                      # the layer program exists from 16 rows: fewer rows are padded
-    self.ensure_kv(B)
+    self.ensure_kv(B, pos)
     r = self._runner()
     if r is not None:
       exes = self.programs(Mp)
@@ -591,9 +619,9 @@ class FusedLayers(FusedNumpy):
         h = self.dq8(self.q8(self.dq8(self.q8(self.rms(x) * self.ga[0], self.qe0[0]), self.qe0[0]) @ self.W0_T, self.qe0[1]), self.qe0[1])
       else: h = self.dq8(qkv, self.quants[l - 1]["qkv"])
       hh = h.reshape(B, -1, self.rep + 2, hd); q, k, v = hh[:, :, :self.rep].reshape(B, H, hd), hh[:, :, self.rep], hh[:, :, self.rep + 1]
-      self.K[l, :B, :, pos], self.V[l, :B, :, pos] = rope(k), v
-      K, V = self.K[l, :B, :, :pos + 1], self.V[l, :B, :, :pos + 1]  # [B, memory heads, P, hd]
-      s = (rope(q)[:, :, None, :] @ np.swapaxes(K, -1, -2))[:, :, 0] * self._inv_sqrt_hd   # [B, H, P]
+      self.K[l, :B, :, :, pos], self.V[l, :B, :, pos, :] = rope(k), v
+      Kt, V = self.K[l, :B, :, :, :pos + 1], self.V[l, :B, :, :pos + 1, :]  # Kt: [B, H, hd, P], V: [B, H, P, hd]
+      s = ((rope(q) * self._inv_sqrt_hd)[:, :, None, :] @ Kt)[:, :, 0]      # [B, H, P]
       p = np.exp(s - s.max(-1, keepdims=True)); p /= p.sum(-1, keepdims=True)
       att = (p[:, :, None, :] @ V)[:, :, 0].reshape(B, D)
       att_q = self.q8(att, quant["P"])
@@ -711,9 +739,16 @@ def chip_object(lw:dict, qm:list, qb:list, max_context:int, token_ids:np.ndarray
       else:
         buf = self._pack_step(x, cos, sin, P)
         t1 = time.perf_counter()
-        x_out, kv = LY.model_outputs(self._run(P, buf), self.L)
+        raw = self._run(P, buf)
+        if self._need_kv:
+          x_out, kv = LY.model_outputs(raw, self.L)
+        else:
+          b = np.frombuffer(raw, np.uint8)
+          x_out = b[:288] if len(b) == 288 + 2 * 288 * self.L else b[self._x_out_off:]
+          kv = None
       t2 = time.perf_counter()
-      self.Kh[:, :, pos], self.Vh[:, :, pos] = kv[:, :288].reshape(self.L, 6, 48), kv[:, 288:].reshape(self.L, 6, 48)
+      if self._need_kv:
+        self.Kh[:, :, pos], self.Vh[:, :, pos] = kv[:, :288].reshape(self.L, 6, 48), kv[:, 288:].reshape(self.L, 6, 48)
       if not logits:
         self.times["tpu"].append(t2 - t1); self.times["host"].append((t1 - t0) + (time.perf_counter() - t2))
         return None
@@ -928,8 +963,7 @@ class TinyLM:
         need_sample = any(pos + 1 >= len(ps[i]) and not done[i] and gen[i] < steps for i in range(B))
         if same_prompt and pos < len(ps[0]):
           out = fwd(x_buf[:1], pos, logits=need_sample)
-          fwd.K[:, 1:B, :, pos] = fwd.K[:, 0:1, :, pos]
-          fwd.V[:, 1:B, :, pos] = fwd.V[:, 0:1, :, pos]
+          fwd.broadcast_kv(B, pos)
           if out is not None: out = np.repeat(out, B, axis=0)
         elif lean:
           out = fwd(x_buf, pos, logits=need_sample)

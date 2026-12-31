@@ -129,10 +129,11 @@ def restart_elevated(instance:str) -> int:
 
 if __name__ == "__main__":
   with boot_lock():
-    if W.find(APP_VID, APP_PID):
-      print("the stick already runs its firmware (application mode)"); sys.exit(0)
     found = W.instances(DFU_VID, DFU_PID)
-    if not found: print("no Coral in bootloader mode: plug it in"); sys.exit(1)
+    if not found:
+      if W.find(APP_VID, APP_PID):
+        print("the stick already runs its firmware (application mode)"); sys.exit(0)
+      print("no Coral in bootloader mode: plug it in"); sys.exit(1)
     instance = found[0]
     if "--cycle" in sys.argv[1:]:
       print(f"firmware left as it is in {instance}"); what = ""
