@@ -3,7 +3,7 @@ Tests unitaires pour CoralTPU-Reborn
 
 Ces tests vérifient les fonctionnalités clés sans nécessiter de clé Coral connectée.
 """
-import pytest
+import unittest
 import subprocess
 import sys
 import os
@@ -14,7 +14,7 @@ PROJECT_ROOT = Path(__file__).parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
 
-class TestModuleImports:
+class TestModuleImports(unittest.TestCase):
     """Tests d'importation des modules principaux"""
     
     def test_import_coral_reborn(self):
@@ -38,23 +38,26 @@ class TestModuleImports:
         assert runtime is not None
 
 
-class TestLLMConfiguration:
+class TestLLMConfiguration(unittest.TestCase):
     """Tests de configuration du LLM"""
     
     def test_tinylm_config(self):
         """Vérifie la configuration TinyLM"""
+        from unittest.mock import patch
         from llm_reborn import TinyLM
         
-        # Configuration par défaut
-        lm = TinyLM()
+        with patch.dict(os.environ, {"MOCKCORAL": "1"}):
+            lm = TinyLM()
         assert lm.name == "stories15M"
         assert lm.cfg is not None
     
     def test_model_config(self):
         """Vérifie la configuration du modèle"""
+        from unittest.mock import patch
         from llm_reborn import TinyLM
         
-        lm = TinyLM()
+        with patch.dict(os.environ, {"MOCKCORAL": "1"}):
+            lm = TinyLM()
         config = lm.cfg
         assert config["dim"] == 288
         assert config["hidden_dim"] == 768
@@ -63,7 +66,7 @@ class TestLLMConfiguration:
         assert config["vocab_size"] == 32000
 
 
-class TestFileStructure:
+class TestFileStructure(unittest.TestCase):
     """Tests de structure de fichiers"""
     
     def test_main_files_exist(self):
@@ -112,19 +115,21 @@ class TestFileStructure:
             assert script_path.exists(), f"Script {script} not found"
 
 
-class TestVersion:
+class TestVersion(unittest.TestCase):
     """Tests de version"""
     
     def test_version_in_pyproject(self):
-        """Vérifie que la version est définie dans pyproject.toml"""
+        """Vérifie que la version est définie et alignée entre pyproject.toml et coral/__init__.py"""
         pyproject_path = PROJECT_ROOT / "pyproject.toml"
         assert pyproject_path.exists()
         
-        content = pyproject_path.read_text()
-        assert "version = \"0.5.0\"" in content or "version = \'0.5.0\'" in content
+        content = pyproject_path.read_text(encoding="utf-8")
+        assert 'version = "0.5.0"' in content or "version = '0.5.0'" in content
+        import coral
+        assert coral.__version__ == "0.5.0"
 
 
-class TestReadmeContent:
+class TestReadmeContent(unittest.TestCase):
     """Tests du contenu du README"""
     
     def test_readme_has_performance_metrics(self):
@@ -132,14 +137,13 @@ class TestReadmeContent:
         readme_path = PROJECT_ROOT / "README.md"
         assert readme_path.exists()
         
-        content = readme_path.read_text()
+        content = readme_path.read_text(encoding="utf-8")
         
         # Vérifier les métriques clés
         assert "517 tokens/s" in content or "517 tok/s" in content
-        assert "517 tokens/s" in content or "517 tok/s" in content
 
 
-class TestGitignore:
+class TestGitignore(unittest.TestCase):
     """Tests du .gitignore"""
     
     def test_gitignore_exists(self):
@@ -156,7 +160,7 @@ class TestGitignore:
         assert "tmp/" in content or "tmp" in content
 
 
-class TestResults:
+class TestResults(unittest.TestCase):
     """Tests des résultats de benchmark"""
     
     def test_results_directory_exists(self):
@@ -178,7 +182,7 @@ class TestResults:
             assert len(llm_files) > 0, "No LLM result files found"
 
 
-class TestSetupScripts:
+class TestSetupScripts(unittest.TestCase):
     """Tests des scripts d'installation"""
     
     def test_setup_sh_exists(self):
@@ -201,7 +205,7 @@ class TestSetupScripts:
         assert setup_cmd.exists()
 
 
-class TestCoralConfig:
+class TestCoralConfig(unittest.TestCase):
     """Tests de configuration Coral"""
     
     def test_udev_rules_exist(self):
@@ -218,4 +222,4 @@ class TestCoralConfig:
 
 
 if __name__ == "__main__":
-    pytest.main([__file__, "-v"])
+    unittest.main(verbosity=2)

@@ -186,11 +186,31 @@ class CoralNLPExtension:
         return result
     
     def save(self, path: Path) -> None:
-        """Sauvegarde l'extension NLP"""
-        # Placeholder pour la sauvegarde
-        pass
+        """Sauvegarde la configuration de l'extension NLP et son index BM25 dans un dossier."""
+        import json
+        target = Path(path)
+        target.mkdir(parents=True, exist_ok=True)
+        cfg = {
+            "enable_embeddings": self.config.enable_embeddings,
+            "enable_text_classification": self.config.enable_text_classification,
+            "enable_bm25_search": self.config.enable_bm25_search,
+            "embedding_dimensions": self.config.embedding_dimensions,
+            "batch_size": self.config.batch_size,
+            "clock": self.config.clock,
+        }
+        (target / "config.json").write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+        if self.search_engine is not None:
+            self.search_engine.save(target / "bm25_index.json")
     
     def load(self, path: Path) -> 'CoralNLPExtension':
-        """Charge une extension NLP sauvegardée"""
-        # Placeholder pour le chargement
+        """Charge une configuration d'extension NLP et son index BM25 depuis un dossier."""
+        import json
+        target = Path(path)
+        cfg_file = target / "config.json"
+        if cfg_file.exists():
+            cfg = json.loads(cfg_file.read_text(encoding="utf-8"))
+            self.config = NLPConfig(**cfg)
+        index_file = target / "bm25_index.json"
+        if self.search_engine is not None and index_file.exists():
+            self.search_engine.load(index_file)
         return self

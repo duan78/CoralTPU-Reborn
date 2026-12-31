@@ -66,6 +66,7 @@ class BM25Search:
         
         if doc_id in self.index:
             logger.warning(f"Document {doc_id} déjà présent, écrasement")
+            self.remove_document(doc_id)
         
         # Tokeniser le texte
         tokens = self._tokenize(text)
@@ -130,9 +131,11 @@ class BM25Search:
                 # Normaliser par la longueur moyenne du document
                 avg_doc_length = self.total_terms / self.total_documents if self.total_documents > 0 else 1
                 
-                # Calculer le score BM25
-                score = idf * ((self.config.k1 + 1) * term_count / 
-                             (self.config.k1 + (1 - self.config.b) + self.config.b * doc_length / avg_doc_length))
+                # Calculer le score BM25 standard
+                denom = term_count + self.config.k1 * (
+                    1 - self.config.b + self.config.b * doc_length / avg_doc_length
+                )
+                score = idf * ((self.config.k1 + 1) * term_count / denom)
                 
                 scores[doc_id] = scores.get(doc_id, 0.0) + score
         
@@ -205,8 +208,9 @@ class BM25Search:
                     del self.doc_frequencies[term]
         
         # Mettre à jour les compteurs
-        self.doc_lengths.pop(doc_id, None)
+        removed_length = self.doc_lengths.pop(doc_id, 0)
         self.total_documents -= 1
+        self.total_terms = max(0, self.total_terms - removed_length)
         
         # Invalider le cache IDF
         self._idf_cache.clear()
@@ -275,16 +279,36 @@ class BM25Search:
         return tokens
     
     def save(self, path: Path) -> None:
-        """Sauvegarde l'index BM25
+        """Sauvegarde l'index BM25 au format JSON
         
         Args:
             path: Chemin de sauvegarde
         """
-        # Placeholder pour la sauvegarde réelle
-        pass
+        import json
+        target = Path(path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "config": {
+                "k1": self.config.k1,
+                "b": self.config.b,
+                "eps": self.config.eps,
+                "max_query_length": self.config.max_query_length,
+                "max_doc_length": self.config.max_doc_length,
+            },
+            "index": self.index,
+            "inverted_index": {
+                term: [[doc_id, count] for doc_id, count in postings]
+                for term, postings in self.inverted_index.items()
+            },
+            "doc_lengths": self.doc_lengths,
+            "doc_frequencies": self.doc_frequencies,
+            "total_documents": self.total_documents,
+            "total_terms": self.total_terms,
+        }
+        target.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
     
     def load(self, path: Path) -> 'BM25Search':
-        """Charge un index BM25 sauvegardé
+        """Charge un index BM25 sauvegardé au format JSON
         
         Args:
             path: Chemin de l'index à charger
@@ -292,7 +316,20 @@ class BM25Search:
         Returns:
             Instance de BM25Search chargée
         """
-        # Placeholder pour le chargement réel
+        import json
+        payload = json.loads(Path(path).read_text(encoding="utf-8"))
+        cfg = payload.get("config", {})
+        self.config = BM25Config(**cfg)
+        self.index = payload["index"]
+        self.inverted_index = {
+            term: [(doc_id, count) for doc_id, count in postings]
+            for term, postings in payload["inverted_index"].items()
+        }
+        self.doc_lengths = payload["doc_lengths"]
+        self.doc_frequencies = payload["doc_frequencies"]
+        self.total_documents = payload["total_documents"]
+        self.total_terms = payload["total_terms"]
+        self._idf_cache.clear()
         return self
     
     def __len__(self) -> int:

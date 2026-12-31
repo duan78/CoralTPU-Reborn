@@ -166,7 +166,7 @@ class CoralEmbeddings:
         if norm1 == 0 or norm2 == 0:
             return 0.0
         
-        return dot_product / (norm1 * norm2)
+        return float(np.clip(dot_product / (norm1 * norm2), -1.0, 1.0))
     
     def search(
         self,
@@ -204,7 +204,7 @@ class CoralEmbeddings:
         return similarities[:top_k]
     
     def _tokenize(self, text: str) -> List[str]:
-        """Tokenise le texte
+        """Tokenise le texte en minuscules (mots alphanumériques, borné à max_length).
         
         Args:
             text: Texte à tokeniser
@@ -212,20 +212,32 @@ class CoralEmbeddings:
         Returns:
             Liste de tokens
         """
-        # Placeholder pour le tokenizer réel
-        return text.split()
+        import re
+        return re.findall(r'\b\w+\b', text.lower())[:self.config.max_length]
     
     def _infer(self, tokens: List[str]) -> np.ndarray:
-        """Effectue l'inférence sur le modèle
+        """Génère un vecteur d'embedding déterministe (hachage signé de tokens et bigrammes)
+        lorsqu'aucun modèle Edge TPU n'est chargé.
         
         Args:
             tokens: Tokens d'entrée
             
         Returns:
-            Vecteur d'embedding
+            Vecteur d'embedding float32 de taille self.config.dimensions
         """
-        # Placeholder pour l'inférence réelle
-        return np.random.randn(self.config.dimensions)
+        import hashlib
+        vec = np.zeros(self.config.dimensions, dtype=np.float32)
+        if not tokens:
+            return vec
+        features = list(tokens)
+        features.extend(f"{tokens[i]}_{tokens[i + 1]}" for i in range(len(tokens) - 1))
+        for feat in features:
+            digest = hashlib.blake2b(feat.encode("utf-8"), digest_size=8).digest()
+            val = int.from_bytes(digest, "little")
+            idx = val % self.config.dimensions
+            sign = 1.0 if ((val >> 32) & 1) == 0 else -1.0
+            vec[idx] += sign
+        return vec
     
     def _normalize(self, embedding: np.ndarray) -> np.ndarray:
         """Normalise l'embedding (L2)
@@ -242,13 +254,35 @@ class CoralEmbeddings:
         return embedding / norm
     
     def save(self, path: Path) -> None:
-        """Sauvegarde l'embedding et ses métadonnées"""
-        # Placeholder pour la sauvegarde réelle
-        pass
+        """Sauvegarde la configuration d'embedding au format JSON."""
+        import json
+        target = Path(path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "model_type": self.config.model_type.value,
+            "model_path": str(self.config.model_path) if self.config.model_path else None,
+            "dimensions": self.config.dimensions,
+            "batch_size": self.config.batch_size,
+            "max_length": self.config.max_length,
+            "normalize": self.config.normalize,
+            "clock": self.config.clock,
+        }
+        target.write_text(json.dumps(payload, indent=2), encoding="utf-8")
     
     def load(self, path: Path) -> 'CoralEmbeddings':
-        """Charge un embedding sauvegardé"""
-        # Placeholder pour le chargement réel
+        """Charge une configuration d'embedding depuis un fichier JSON."""
+        import json
+        payload = json.loads(Path(path).read_text(encoding="utf-8"))
+        self.config = EmbeddingConfig(
+            model_type=ModelType(payload["model_type"]),
+            model_path=Path(payload["model_path"]) if payload.get("model_path") else None,
+            dimensions=payload["dimensions"],
+            batch_size=payload["batch_size"],
+            max_length=payload["max_length"],
+            normalize=payload["normalize"],
+            clock=payload["clock"],
+            tpu=self.config.tpu,
+        )
         return self
     
     def __call__(self, text: str) -> np.ndarray:

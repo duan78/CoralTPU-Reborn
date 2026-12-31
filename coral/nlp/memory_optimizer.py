@@ -38,21 +38,30 @@ class CoralMemoryOptimizer:
         self.optimization_stats = {}
     
     def compress_model(self, model: np.ndarray, compression_level: int = 5) -> np.ndarray:
-        """Compresse un modèle en utilisant des techniques de quantification
+        """Compresse un modèle par quantification symétrique (int16/int8) selon le niveau.
         
         Args:
             model: Modèle à compresser
-            compression_level: Niveau de compression (1-10, plus élevé = plus de compression)
+            compression_level: Niveau de compression (1-10 : 1-3 -> float16, 4-7 -> int8, 8-10 -> int8 avec pruning)
             
         Returns:
-            Modèle compressé
+            Modèle compressé (tableau NumPy de taille mémoire réduite)
         """
-        # Placeholder pour l'implémentation de compression
-        # En réalité, cela utiliserait des techniques comme :
-        # - Quantification (8-bit, 4-bit, etc.)
-        # - Pruning
-        # - Factorization
-        return model
+        if model.size == 0 or model.dtype == np.int8:
+            return model
+        arr = model.astype(np.float32, copy=False)
+        if compression_level <= 3:
+            return arr.astype(np.float16)
+        if compression_level >= 8:
+            # Pruning léger des valeurs proches de zéro proportionnel au niveau
+            percentile = min(50, (compression_level - 7) * 15)
+            thresh = float(np.percentile(np.abs(arr), percentile))
+            arr = np.where(np.abs(arr) < thresh, 0.0, arr)
+        max_abs = float(np.max(np.abs(arr)))
+        if max_abs == 0.0:
+            return np.zeros(arr.shape, dtype=np.int8)
+        scale = 127.0 / max_abs
+        return np.clip(np.round(arr * scale), -127, 127).astype(np.int8)
     
     def optimize_batch(self, batch: np.ndarray) -> np.ndarray:
         """Optimise un batch pour une meilleure utilisation de la mémoire
@@ -93,22 +102,23 @@ class CoralMemoryOptimizer:
         Returns:
             Tableau alloué depuis le pool
         """
-        required_size = int(np.prod(shape)) * 4  # Assume 4 bytes per float32
+        required_elements = int(np.prod(shape))
+        required_bytes = required_elements * 4  # float32 = 4 octets par élément
         
         if 'main' not in self.memory_pool:
             logger.warning("Pool mémoire non créé, allocation classique")
-            return np.zeros(shape)
+            return np.zeros(shape, dtype=np.float32)
         
         pool = self.memory_pool['main']
         
-        if required_size <= len(pool):
-            # Allouer depuis le pool
-            view = pool[:required_size].reshape(shape)
-            logger.info(f"Allocation depuis le pool: {shape} ({required_size} octets)")
+        if required_elements <= len(pool):
+            # Allouer depuis le pool en nombre d'éléments (pas en octets)
+            view = pool[:required_elements].reshape(shape)
+            logger.info(f"Allocation depuis le pool: {shape} ({required_bytes} octets)")
             return view
         else:
-            logger.warning(f"Taille requise trop grande pour le pool: {shape} ({required_size} octets)")
-            return np.zeros(shape)
+            logger.warning(f"Taille requise trop grande pour le pool: {shape} ({required_bytes} octets)")
+            return np.zeros(shape, dtype=np.float32)
     
     def optimize_model_for_coral(self, model: np.ndarray, max_memory_mb: int = 8) -> np.ndarray:
         """Optimise un modèle pour tenir dans la mémoire du Coral TPU

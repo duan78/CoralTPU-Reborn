@@ -152,7 +152,7 @@ class CoralTextClassifier:
         return list(result.items())[:k]
     
     def _tokenize(self, text: str) -> List[str]:
-        """Tokenise le texte
+        """Tokenise le texte en minuscules (mots alphanumériques, borné à max_length).
         
         Args:
             text: Texte à tokeniser
@@ -160,29 +160,62 @@ class CoralTextClassifier:
         Returns:
             Liste de tokens
         """
-        # Placeholder pour le tokenizer réel
-        return text.split()
+        import re
+        return re.findall(r'\b\w+\b', text.lower())[:self.config.max_length]
     
     def _infer(self, tokens: List[str]) -> np.ndarray:
-        """Effectue l'inférence sur le modèle
+        """Calcule des probabilités déterministes (fallback local par hachage + softmax)
+        lorsqu'aucun modèle Edge TPU n'est chargé.
         
         Args:
             tokens: Tokens d'entrée
             
         Returns:
-            Vecteur de scores de probabilité
+            Vecteur de probabilités float32 sommant à 1.0
         """
-        # Placeholder pour l'inférence réelle
-        return np.random.dirichlet(np.ones(len(self.config.labels)))
+        import hashlib
+        labels = self.config.labels or []
+        n = len(labels)
+        if n == 0:
+            return np.array([], dtype=np.float32)
+        logits = np.zeros(n, dtype=np.float32)
+        for tok in tokens:
+            for i, label in enumerate(labels):
+                key = f"{label}:{tok}".encode("utf-8")
+                digest = hashlib.blake2b(key, digest_size=4).digest()
+                logits[i] += (int.from_bytes(digest, "little") / 2**32) - 0.5
+        logits -= float(np.max(logits))
+        probs = np.exp(logits)
+        return probs / float(np.sum(probs))
     
     def save(self, path: Path) -> None:
-        """Sauvegarde le classifieur et ses métadonnées"""
-        # Placeholder pour la sauvegarde réelle
-        pass
+        """Sauvegarde la configuration du classifieur au format JSON."""
+        import json
+        target = Path(path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "model_type": self.config.model_type.value,
+            "model_path": str(self.config.model_path) if self.config.model_path else None,
+            "labels": self.config.labels,
+            "max_length": self.config.max_length,
+            "batch_size": self.config.batch_size,
+            "clock": self.config.clock,
+        }
+        target.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
     
     def load(self, path: Path) -> 'CoralTextClassifier':
-        """Charge un classifieur sauvegardé"""
-        # Placeholder pour le chargement réel
+        """Charge une configuration de classifieur depuis un fichier JSON."""
+        import json
+        payload = json.loads(Path(path).read_text(encoding="utf-8"))
+        self.config = TextClassificationConfig(
+            model_type=ModelType(payload["model_type"]),
+            model_path=Path(payload["model_path"]) if payload.get("model_path") else None,
+            labels=payload.get("labels"),
+            max_length=payload["max_length"],
+            batch_size=payload["batch_size"],
+            clock=payload["clock"],
+            tpu=self.config.tpu,
+        )
         return self
     
     def __call__(self, text: str) -> Dict[str, float]:
