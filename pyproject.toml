@@ -32,6 +32,8 @@ dependencies = [
 # refuses it, so these extras would change the day the package went there
 tinygrad = ["tinygrad @ git+https://github.com/tinygrad/tinygrad@d2892164e20e9c53350abaa7e7a8cc7b7376f8d4"]
 train = ["torch", "tokenizers<1"]
+# examples/realtime_detect.py (webcam / video file streaming)
+video = ["opencv-python-headless"]
 
 [project.scripts]
 coraltpu-models = "get_models:main"
