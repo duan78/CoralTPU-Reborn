@@ -11,15 +11,22 @@ ASYNC_OUT_MAX = 12 << 20                       # a segment's OUTs beyond this ov
                                                # those programs take the synchronous path, one chunk at a time (Ubuntu 24.04, 17 December 2026)
 TRAFFIC = {"to_device": 0, "from_device": 0}   # bytes over usb, for the stats
 
-def _prewrapped_bss(exe:Executable) -> list[bytes]:
+OUT_CHUNK = 1 << 20                      # a bulk OUT above this can fail under libusb/usbfs (LIBUSB_ERROR_NO_MEM at 14.7 MB,
+                                         # Ubuntu 24.04, 17 December 2026); a message is a stream, so it is cut like EdgeTPU.send does
+
+def _chunk_buf(buf:bytes) -> tuple[bytes, ...]:
+  if len(buf) <= OUT_CHUNK: return (buf,)
+  return tuple(buf[off:off + OUT_CHUNK] for off in range(0, len(buf), OUT_CHUNK))
+
+def _prewrapped_bss(exe:Executable) -> list[tuple[bytes, ...]]:
   cache = getattr(exe, "_rt_bss", None)
   if cache is None or cache[0] is not exe.bitstreams:
-    wrapped = [struct.pack("<II", len(b.data), TAG_INSTRUCTIONS) + b.data for b in exe.bitstreams]
+    wrapped = [_chunk_buf(struct.pack("<II", len(b.data), TAG_INSTRUCTIONS) + b.data) for b in exe.bitstreams]
     exe._rt_bss = (exe.bitstreams, wrapped)
     return wrapped
   return cache[1]
 
-def _prewrapped_params(exe:Executable, params:bytes) -> dict[tuple[int, int], bytes]:
+def _prewrapped_params(exe:Executable, params:bytes) -> dict[tuple[int, int], tuple[bytes, ...]]:
   # Only cache immutable bytes for execution executables (small streamed constants); avoid pinning a second copy of 6-8 MB
   # PARAMETER_CACHING blobs or serving stale data when a mutable bytearray/memoryview is reused by a caller.
   cacheable = isinstance(params, bytes) and exe.type != "PARAMETER_CACHING"
@@ -30,7 +37,7 @@ def _prewrapped_params(exe:Executable, params:bytes) -> dict[tuple[int, int], by
       if h.kind == "dma" and h.direction == "INFEED" and h.desc == "PARAMETER":
         data = params[h.offset:h.offset+h.size]
         assert len(data) == h.size, f"{h.desc} has {len(data)} bytes, the program expects {h.size}"
-        wrapped[(h.offset, h.size)] = struct.pack("<II", h.size, TAG_PARAMETERS) + bytes(data)
+        wrapped[(h.offset, h.size)] = _chunk_buf(struct.pack("<II", h.size, TAG_PARAMETERS) + bytes(data))
     if cacheable: exe._rt_params = (params, wrapped)
     return wrapped
   return cache[1]
@@ -71,16 +78,9 @@ def _async_plan(exe:Executable):
     else:
       segs[-1][1].append((EP_EVENT_IN, 16))
       segs[-1][2].append(TAG_INT0 + h.interrupt)
+  # On WinUSB (usbwin.py) and libusb (usbdev.py) with stream reassembly, >2 bulk INs on EP_DATA_IN are safe because short packets
+  # are kept in completion order and sliced back to requested sizes. Keep sequential fallback if a backend opts out.
   res = tuple((tuple(o), list(i), tuple(e), sum(n for ep, n in i if ep == EP_DATA_IN)) for o, i, e in segs)
-  # more than two bulk INs for one segment (EfficientDet-Lite0: four outputs read together, 17 December 2026) came back
-  # short while another IN was queued: the sequential path reads them one by one, loops on short packets and is safe
-  if any(sum(1 for ep, _ in i if ep == EP_DATA_IN) > 2 for _, i, _, _ in res):
-    exe._rt_plan = (exe.hints, False)
-    return False
-  out_of = lambda o: sum(len(exe.bitstreams[a].data) if kind == "inst" and a < len(exe.bitstreams) else sz for kind, a, sz, _ in o)
-  if max(map(out_of, (seg[0] for seg in res)), default=0) > ASYNC_OUT_MAX:
-    exe._rt_plan = (exe.hints, False)
-    return False
   exe._rt_plan = (exe.hints, res)
   return res
 
@@ -92,6 +92,20 @@ def prepare(exe:Executable) -> None:
   _async_plan(exe)
   _prewrapped_bss(exe)
 
+def _get_ahead_batch(tpu:EdgeTPU):
+  """Reuse a single 1-slot AsyncBatch per EdgeTPU to avoid kernel event allocation/close on every token."""
+  cached = getattr(tpu, "_ahead_batch", None)
+  cls = type(tpu.batch)
+  if cached is not None and type(cached) is cls and getattr(cached, "dev", None) is tpu.usb:
+    return cached, True
+  try: batch = cls(tpu.usb, 1)
+  except TypeError: batch = cls(tpu.usb)
+  try:
+    tpu._ahead_batch = batch
+    return batch, True
+  except Exception:
+    return batch, False
+
 def prefetch(tpu:EdgeTPU, exe:Executable) -> int:
   """sends a program's first instruction chunk ahead of its input: the chunk does not depend on the input, and the stick is idle
   while the host works the previous outputs out (a language model's classifier and sampling). The request is submitted here and
@@ -101,25 +115,34 @@ def prefetch(tpu:EdgeTPU, exe:Executable) -> int:
   plan = _async_plan(exe)
   if not plan or not plan[0][0] or plan[0][0][0][0] != "inst":
     raise ValueError(f"{exe.name!r}: its first transfer is not an instruction chunk, nothing to send ahead")
-  buf = _prewrapped_bss(exe)[plan[0][0][0][1]]
+  chunks = _prewrapped_bss(exe)[plan[0][0][0][1]]
   if _AHEAD.get(id(tpu)) is not None: flush(tpu)          # a program begun is finished before another's first chunk
-  cls = type(tpu.batch)
-  try: batch = cls(tpu.usb, 1)                            # its own request: the main batch stays the caller's
-  except TypeError: batch = cls(tpu.usb)
-  _AHEAD[id(tpu)] = (batch, batch.begin([(EP_OUT, buf)]), None, exe, weakref.ref(tpu))
-  TRAFFIC["to_device"] += len(buf)
-  return len(buf)
+  batch, owned = _get_ahead_batch(tpu)
+  if len(chunks) == 1:
+    ops = [(EP_OUT, chunks[0])]
+  else:
+    if len(getattr(batch, "xfers", (chunks))) < len(chunks):
+      cls = type(tpu.batch)
+      try: batch, owned = cls(tpu.usb, len(chunks)), False
+      except TypeError: batch, owned = cls(tpu.usb), False
+    ops = [(EP_OUT, c) for c in chunks]
+  _AHEAD[id(tpu)] = (batch, batch.begin(ops), None, exe, weakref.ref(tpu), owned)
+  nbytes = sum(len(c) for c in chunks)
+  TRAFFIC["to_device"] += nbytes
+  return nbytes
 
-_AHEAD: dict[int, tuple] = {}     # id(tpu) -> (the lot of the request, what end() waits for, nothing, the executable begun, the stick)
+_AHEAD: dict[int, tuple] = {}     # id(tpu) -> (the lot of the request, what end() waits for, nothing, the executable begun, the stick, reusable?)
 
 def _attendre(ahead:tuple, tpu:EdgeTPU):
-  """the request submitted by prefetch(): waited for here, once, and its lot closed; a failed write is said to the stick that
-  began it, not to the object found later at the same id"""
+  """the request submitted by prefetch(): waited for here, once, and its lot closed unless reused; a failed write is said to the
+  stick that began it, not to the object found later at the same id"""
   batch, pending = ahead[0], ahead[1]
+  owned = ahead[5] if len(ahead) > 5 else False
   try: batch.end(pending)
   except RuntimeError:
     if ahead[4]() is tpu: raise                          # this stick's own write failed: said to the caller
-  finally: batch.close()
+  finally:
+    if not owned: batch.close()
 
 def _take(tpu:EdgeTPU, attend:bool=True):
   """what was kept of the program sent ahead on this stick (None: nothing was); an entry left by another device object, since
@@ -162,12 +185,16 @@ def run_executable(tpu:EdgeTPU, exe:Executable, inputs:bytes=b"", parameters:byt
   elif _AHEAD.get(id(tpu)) is not None: flush(tpu)
   return _executer(tpu, exe, inputs, exe.parameters if parameters is None else parameters, bitstreams, en_avant)
 
-OUT_CHUNK = 1 << 20                      # a bulk OUT above this can fail under libusb/usbfs (LIBUSB_ERROR_NO_MEM at 14.7 MB,
-                                         # Ubuntu 24.04, 17 December 2026); a message is a stream, so it is cut like EdgeTPU.send does
-
 def _out_ops(buf:bytes|memoryview) -> list[tuple[int, bytes|memoryview]]:
   if len(buf) <= OUT_CHUNK: return [(EP_OUT, buf)]
   return [(EP_OUT, buf[off:off + OUT_CHUNK]) for off in range(0, len(buf), OUT_CHUNK)]
+
+def _chunk_ops(chunks:tuple[bytes, ...]) -> list[tuple[int, bytes]]:
+  return [(EP_OUT, c) for c in chunks]
+
+def _out_len(op) -> int:
+  d = op[1]
+  return len(d[0]) + len(d[1]) if isinstance(d, tuple) else len(d)
 
 def _executer(tpu:EdgeTPU, exe:Executable, inputs:bytes, params:bytes|None, bitstreams:list[bytes]|None, en_avant:tuple|None) -> bytes:
   """the program on the stick, its hints followed. en_avant: what was kept of the chunk sent ahead (_take, not attended), maybe
@@ -192,8 +219,12 @@ def _executer(tpu:EdgeTPU, exe:Executable, inputs:bytes, params:bytes|None, bits
         if kind == "inst":
           if prefetched:
             prefetched = False                                # the chunk sent ahead: not sent again
+          elif wbss is not None:
+            chunks = wbss[a]
+            outs += _chunk_ops(chunks)
+            out_bytes += sum(len(c) for c in chunks)
           else:
-            buf = wbss[a] if wbss is not None else struct.pack("<II", len(bitstreams[a]), TAG_INSTRUCTIONS) + bitstreams[a]
+            buf = struct.pack("<II", len(bitstreams[a]), TAG_INSTRUCTIONS) + bitstreams[a]
             outs += _out_ops(buf)
             out_bytes += len(buf)
         elif kind == "in":
@@ -201,9 +232,9 @@ def _executer(tpu:EdgeTPU, exe:Executable, inputs:bytes, params:bytes|None, bits
           outs.append((EP_OUT, (hdr, data)))
           out_bytes += 8 + sz
         else:
-          buf = wparams[(a, sz)]
-          outs += _out_ops(buf)
-          out_bytes += len(buf)
+          chunks = wparams[(a, sz)]
+          outs += _chunk_ops(chunks)
+          out_bytes += sum(len(c) for c in chunks)
       if en_avant is not None:
         lot = None
         try:
@@ -218,6 +249,31 @@ def _executer(tpu:EdgeTPU, exe:Executable, inputs:bytes, params:bytes|None, bits
           from coral.device import mark_hung
           mark_hung(f"{exe.type} {exe.name!r}: {e}")
           raise
+      elif out_bytes > ASYNC_OUT_MAX and ins and hasattr(tpu.usb, "bulk_out"):
+        # Large streamed segment (e.g. EfficientDet-Lite3x 15.6 MB IN / 12 MB OUT, Inception v3/v4 18-38 MB):
+        # keep all INs posted on a dedicated async batch so the device output FIFO never deadlocks, while pushing
+        # OUTs sequentially in <= OUT_CHUNK pieces to avoid overflowing the Linux xhci transfer ring (ENOMEM).
+        in_batch = None
+        in_lot = None
+        try:
+          cls = type(tpu.batch)
+          in_batch = cls(tpu.usb, max(len(ins), 1))
+          in_lot = in_batch.begin(ins)
+          for _, payload in outs:
+            if isinstance(payload, tuple): tpu.usb.bulk_out(EP_OUT, payload[0] + payload[1])
+            else: tpu.usb.bulk_out(EP_OUT, payload)
+          res = in_batch.end(in_lot)
+          in_lot = None
+        except RuntimeError as e:
+          from coral.device import mark_hung
+          mark_hung(f"{exe.type} {exe.name!r}: {e}")
+          raise
+        finally:
+          if in_batch is not None:
+            if in_lot is not None:
+              try: in_batch.abandon(in_lot)
+              except Exception: pass
+            in_batch.close()
       else:
         try: res = tpu.batch.run(ins + outs)
         except RuntimeError as e:

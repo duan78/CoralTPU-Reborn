@@ -181,25 +181,27 @@ class Program:
     as the uint8 array of its tensor; `others`: see run_bytes"""
     arr = np.ascontiguousarray(image, np.uint8)
     if arr.shape != self.shape: raise ValueError(f"expected image shape {self.shape}, got {arr.shape}")
-    return self.run_bytes(arr.tobytes(), others)
+    return self.run_bytes(memoryview(arr).cast("B"), others)
 
-  def payload(self, data:bytes, others:list[bytes]|None=None):
+  def payload(self, data:bytes|memoryview, others:list[bytes]|None=None):
     """what the program reads for `data`: its input's bytes, shorter ones padded with the input's zero point. A model with
     several input tensors: `others` holds the bytes of the others, in the program's order, and any missing (None, or no list)
     is left at its zero point — never a slice of the picture, which is what one buffer alone makes the chip read (found on
     4 December 2026, comparing the traffic model's bytes with Google's runtime's: bench/official_reference.py)"""
     if len(data) > self.input_bytes: raise ValueError(f"{len(data)} bytes of input, the program reads {self.input_bytes}")
-    data = data if len(data) == self.input_bytes else data + bytes([self.input.zero_point & 0xFF]) * (self.input_bytes - len(data))
+    if len(data) != self.input_bytes:
+      data = bytes(data) + bytes([self.input.zero_point & 0xFF]) * (self.input_bytes - len(data))
     if not self.others: return data
     if others is not None and len(others) != len(self.others): raise ValueError(f"{len(others)} buffers given, the model has {len(self.others)} inputs besides its image")
     others = list(others) if others is not None else [None] * len(self.others)
     return [data] + [o if o is not None else bytes([l.zero_point & 0xFF]) * h.size for (h, l), o in zip(self.others, others)]
 
-  def run_bytes(self, data:bytes, others:list[bytes]|None=None) -> list[np.ndarray]:
+  def run_bytes(self, data:bytes|memoryview, others:list[bytes]|None=None) -> list[np.ndarray]:
     """the same from the bytes of the program's input; `others`: see payload"""
     out, res, pos = self.model(self.payload(data, others)), {}, 0
+    mv = memoryview(out)
     for h, layer, index in self._outs:
-      res[id(layer)] = tensor(layer, out[pos:pos + h.size], index)
+      res[id(layer)] = tensor(layer, mv[pos:pos + h.size], index)
       pos += h.size
     return [res[id(l)] for l in self.outputs]
 
@@ -331,17 +333,28 @@ class Yolo(Program):
 
   def letterbox(self, image:np.ndarray, color:int=114) -> tuple[np.ndarray, float, float, float, float]:
     """an uint8 rgb image [H, W, 3] -> (the image of the model's input size, the scale, the pads left and top, the size of
-    the resized image before padding), as Ultralytics letterboxes: the ratio kept, the short side centred"""
+    the resized image before padding), as Ultralytics letterboxes: the ratio kept, the short side centred.
+    Reuses a pre-filled canvas array to avoid allocating a second PIL image and copying twice per frame."""
     from PIL import Image
     h, w = image.shape[:2]
     H, W = self.shape[:2]
     r = min(H / h, W / w)
     rw, rh = max(1, round(w * r)), max(1, round(h * r))
-    resized = Image.fromarray(image).resize((rw, rh), Image.BILINEAR)
-    canvas = Image.new("RGB", (W, H), (color,) * 3)
     dw, dh = (W - rw) / 2, (H - rh) / 2
-    canvas.paste(resized, (round(dw - 0.1), round(dh - 0.1)))
-    return np.asarray(canvas, np.uint8), r, dw, dh, rw, rh
+    px, py = round(dw - 0.1), round(dh - 0.1)
+    resized = Image.fromarray(image).resize((rw, rh), Image.BILINEAR)
+    cache = getattr(self, "_lb_canvas", None)
+    if cache is None or cache[0] != (H, W, color):
+      canvas = np.full((H, W, 3), color, np.uint8)
+      self._lb_canvas = ((H, W, color), canvas)
+    else:
+      canvas = cache[1]
+      if px > 0: canvas[:, :px] = color
+      if px + rw < W: canvas[:, px + rw:] = color
+      if py > 0: canvas[:py, :] = color
+      if py + rh < H: canvas[py + rh:, :] = color
+    canvas[py:py + rh, px:px + rw] = np.asarray(resized, np.uint8)
+    return canvas, r, dw, dh, rw, rh
 
   def decode(self, out:dict) -> tuple[np.ndarray, np.ndarray]:
     """the corners (x0, y0, x1, y1, in the input's pixels) of every anchor, and its [anchors, classes] probabilities"""

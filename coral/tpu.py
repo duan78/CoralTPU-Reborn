@@ -104,7 +104,7 @@ class TPURunner:
     if (pl:=self._fit([0] * 16 if not self.where else self._fill(), ntiles, size, limit)) is not None:
       self.where[key] = pl
       return
-    # nothing free: re-pack everything seen so far, largest first (re-uploaded lazily); if even that fails, keep only this one
+    # nothing free: try full repack first (largest first)
     self.stats["repacks"] += 1
     fill, plan = [0] * 16, {}
     for k, (n, s, lim) in sorted(self.items.items(), key=lambda kv: -kv[1][0] * kv[1][1]):
@@ -113,8 +113,22 @@ class TPURunner:
         break
       plan[k] = pl
       for t in range(pl[0], pl[0] + n): fill[t] = pl[1] + s
-    self.where, self.cached = plan or {key: (0, 0)}, set()
-    if plan is None: self.items = {key: (ntiles, size, limit)}
+    if plan is not None:
+      self.where, self.cached = plan, set()
+      return
+    # Full repack failed (model larger than on-chip SRAM, e.g. TinyStories-42M): keep a pinned prefix resident and evict
+    # only the highest-offset entries needed to make room for `key`, avoiding 0%-hit full-cache thrashing.
+    victim_order = sorted(self.where.keys(), key=lambda k: (-(self.where[k][1] + self.items[k][1]), -self.items[k][0]))
+    for victim in victim_order:
+      self.where.pop(victim, None)
+      self.cached.discard(victim)
+      self.items.pop(victim, None)
+      if (pl:=self._fit(self._fill() if self.where else [0] * 16, ntiles, size, limit)) is not None:
+        self.items[key] = (ntiles, size, limit)
+        self.where[key] = pl
+        return
+    self.where, self.cached = {key: (0, 0)}, set()
+    self.items = {key: (ntiles, size, limit)}
   def _fill(self) -> list[int]:
     fill = [0] * 16
     for k, (t0, off) in self.where.items():

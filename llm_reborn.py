@@ -450,10 +450,11 @@ class FusedLayers(FusedNumpy):
   def __init__(self, cfg:dict, w:dict, ranges:dict, residual:list, token_ids:np.ndarray|None=None):
     from coral import fused
     from coral.codegen import fused_layer as G
-    from coral.runtime import run_executable
+    from coral.runtime import run_executable, prepare, prefetch, pending, flush, _async_plan
     from coral.programs import bucket
     from coral.tpu import runner, MOCK_STATS
     self._run_exe, self._bucket, self._runner, self._mock_stats = run_executable, bucket, runner, MOCK_STATS
+    self._prepare, self._prefetch, self._pending, self._flush, self._async_plan = prepare, prefetch, pending, flush, _async_plan
     self.cfg, self.L, self.D, self.H = cfg, cfg["n_layers"], cfg["dim"], cfg["n_heads"]
     assert (self.D, cfg["hidden_dim"], self.H == cfg["n_kv_heads"]) == (288, 768, True), "fused_layer is written for 288 / 768"
     self.hd, self.rep = self.D // self.H, 1
@@ -507,6 +508,9 @@ class FusedLayers(FusedNumpy):
       for l, ex in enumerate(exes.values()):
         ex["PARAMETER_CACHING"].parameters, ex["EXECUTION_ONLY"].parameters = self.blobs[l], self.consts[l]
         infer, debut, sorties = ex["EXECUTION_ONLY"], 0, []
+        self._prepare(infer)
+        plan = self._async_plan(infer)
+        infer._rt_can_prefetch = bool(plan and plan[0][0] and plan[0][0][0][0] == "inst")
         for o in infer.outputs:                          # the answer: x2's tile blocks, then qkv's; pre-offset by `debut`
           lay = o.output_layout
           s = np.array([lay["tile_byte_offset"][lay["y_tile"][y] + lay["x_tile"][x]] + lay["y_local_y_offset"][y] * lay["x_local_row_size"][x] + lay["x_local_byte_offset"][x]
@@ -564,6 +568,7 @@ class FusedLayers(FusedNumpy):
       exes = self.programs(Mp)
       owner_key = (id(self), "layers")
       if r.owner != owner_key:                         # the weights of the six layers go back on the chip when another path ran
+        self._flush(r.tpu)
         r._own(None)                                   # invalidate before upload so a partial failure never looks cached
         for _, _, caching in exes: self._run_exe(r.tpu, caching)
         r._own(owner_key)
@@ -596,10 +601,16 @@ class FusedLayers(FusedNumpy):
         X, qkv = self._mock_layer(l, att_q, X)
       else:
         infer, sorties, _ = exes[l]
-        out = np.frombuffer(self._run_exe(r.tpu, infer, self._pack_in(att_q, quant["P"][1], X, quant["X"][1], Mp)), np.uint8)
+        use_pref = self._pending(r.tpu, infer)
+        out = np.frombuffer(self._run_exe(r.tpu, infer, self._pack_in(att_q, quant["P"][1], X, quant["X"][1], Mp), prefetched=use_pref), np.uint8)
         X = out[sorties[0][:B]]                                    # gather only the B active rows (skipping Mp - B padding rows)
-        if l < self.L - 1: qkv = out[sorties[1][:B]]
+        if l < self.L - 1:
+          qkv = out[sorties[1][:B]]
+          nxt_infer = exes[l + 1][0]
+          if getattr(nxt_infer, "_rt_can_prefetch", False): self._prefetch(r.tpu, nxt_infer)
     if not logits: return None
+    if r is not None and getattr(exes[0][0], "_rt_can_prefetch", False):
+      self._prefetch(r.tpu, exes[0][0])
     x = self.dq8(X, self.quants[self.L - 1]["x2"])
     hn = self.rms(x) * self.norm
     if self.token_ids is None: return (hn @ self.out)[:, None, :]
@@ -623,34 +634,42 @@ def _generator_digest() -> str:
   return _sources_digest(files)
 
 def _programs_key(Ps:list[int], qm:list, qb:list, local:bool) -> str:
-  """what the kept programs depend on: the quantizations, the number of positions, the kept cache, the generator's sources and
-  the softmax the attention is given (a benchmark may swap coral.codegen.attention.softmax_words for another function of the
-  same file: other programs — on 4 December 2026 two softmaxes were compared through one cache)"""
+  """what the kept programs depend on: the quantizations, the number of layers, the number of positions, the kept cache,
+  the generator's sources and the softmax the attention is given (a benchmark may swap coral.codegen.attention.softmax_words
+  for another function of the same file: other programs — on 4 December 2026 two softmaxes were compared through one cache)"""
   import inspect
   from coral.codegen import attention as A
   try: which = f"{A.softmax_words.__name__}\n{inspect.getsource(A.softmax_words)}"
   except (TypeError, OSError): which = repr(A.softmax_words)
-  return hashlib.sha1(json.dumps([qm, qb, Ps, local, A.FIXED, _generator_digest(), which]).encode()).hexdigest()[:12]
+  return hashlib.sha1(json.dumps(["v2", len(qm), qm, qb, Ps, local, A.FIXED, _generator_digest(), which]).encode()).hexdigest()[:12]
 
 def chip_programs(Ps:list[int], qm:list, qb:list, pl:list, workers:int=8, local:bool=False) -> dict:
-  """{P: (caching, bitstreams, io)} for every P in Ps: the whole-model generator's programs, one per number of positions.
-  They are the same at every run of a checkpoint, so they are kept in a file (under _programs_key). tinycoral's Chip builds
-  them in a pool of processes, which Windows only allows from a script guarded by __main__: here they are made in this
-  process, once. The signature is the one Chip calls (stories_chip.programs)"""
+  """{P: (caching, bitstreams, io, hints)} for every P in Ps: the whole-model generator's programs, one per number of positions.
+  Caches one shared PARAMETER_CACHING blob and precomputed DMA hints per P so warm loads skip word-by-word bitstream scanning
+  (3.8 s -> ~0.04 s on TinyStories-15M). Signature matches stories_chip.programs."""
   import pickle
   from coral.codegen import layer as LY
+  from coral.codegen.fused import program_hints
   key = _programs_key(Ps, qm, qb, local)
   cache = MODELS / f"chip_programs_{key}.pickle"
   MODELS.mkdir(parents=True, exist_ok=True)
   if cache.exists():
-    with cache.open("rb") as f: return pickle.load(f)
-  st, out = time.perf_counter(), {}
-  for P in Ps: out[P] = LY.gen_model(P, qb if P == 1 else qm, pl, local=local)
+    with cache.open("rb") as f: data = pickle.load(f)
+    if isinstance(data, dict) and "caching" in data and "items" in data:
+      pc = data["caching"]
+      return {P: (pc, bss, io, hints) for P, (bss, io, hints) in data["items"].items()}
+    return data
+  st, items, pc0 = time.perf_counter(), {}, None
+  for P in Ps:
+    pc, bss, io = LY.gen_model(P, qb if P == 1 else qm, pl, local=local)
+    if pc0 is None: pc0 = pc
+    hints = program_hints(bss, "x", "out")
+    items[P] = (bss, io, hints)
   tmp = cache.with_suffix(".tmp")
-  with tmp.open("wb") as f: pickle.dump(out, f)
+  with tmp.open("wb") as f: pickle.dump({"caching": pc0, "items": items}, f)
   tmp.replace(cache)
   print(f"{len(Ps)} programs (P = {min(Ps)}..{max(Ps)}) generated in {time.perf_counter() - st:.1f} s (kept in {cache.name})")
-  return out
+  return {P: (pc0, bss, io, hints) for P, (bss, io, hints) in items.items()}
 
 
 def tokens_next_to(path:pathlib.Path) -> np.ndarray|None:
@@ -738,7 +757,10 @@ class TinyLM:
     if path not in ("auto", "chip", "fused", "matmuls"): raise ValueError(f"path {path!r}: auto, chip, fused or matmuls")
     # tinycoral's fused blocks (three programs a layer) and its whole-model generator were both written for TinyStories-15M's
     # dimensions: another checkpoint goes one matmul per program, when its layers fit the chip
-    self.shape_ok = all(self.cfg[k] == v for k, v in CHIP_SHAPE.items()) and 1 <= self.cfg["n_layers"] <= 6 and self.cfg["max_context"] <= 256
+    # With keep_kv enabled, in_kv shrinks from 384 to 8 wide units/tile, lifting the resident limit from 7316 to 7692 units
+    # so 7 layers fit completely on-chip (LY.plan(7) and fused_layer.plan_layers(7) both pass with zero overlaps).
+    max_layers = 7 if keep else 6
+    self.shape_ok = all(self.cfg[k] == v for k, v in CHIP_SHAPE.items()) and 1 <= self.cfg["n_layers"] <= max_layers and self.cfg["max_context"] <= 256
     if path == "fused" and not self.shape_ok: raise ValueError(f"{self.name} is not {CHIP_SHAPE}: the fused blocks were written for that shape (matmuls is)")
     if path == "matmuls" or (path == "auto" and not (self.fits and self.shape_ok)): self.path = "matmuls"
     else: self.path = path

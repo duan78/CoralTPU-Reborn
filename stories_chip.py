@@ -96,8 +96,11 @@ class Chip:
     from coral.runtime import run_executable
     pl = LY.plan(self.L)
     self.progs = programs(list(range(1, max_pos + 1)), qm, qb, pl, local=local)
-    self.exes = {P: LY.model_executables(pc, bss, io)[1] for P, (pc, bss, io) in self.progs.items()}
-    self.caching = LY.model_executables(*self.progs[1])[0]
+    self.exes = {P: (LY.model_executables(entry[0], entry[1], entry[2], hints=entry[3])[1] if len(entry) == 4
+                     else LY.model_executables(*entry)[1]) for P, entry in self.progs.items()}
+    first = self.progs[1]
+    self.caching = (LY.model_executables(first[0], first[1], first[2], hints=first[3])[0] if len(first) == 4
+                    else LY.model_executables(*first)[0])
     from coral.runtime import prepare
     for exe in self.exes.values(): prepare(exe)       # each program serves one position, once a story: its plan and its wrapped chunks
     for pos in range(max_pos): self._rope[pos] = LY.rope_inputs(pos, qb[0] if pos == 0 else qm[0])   # and every position is new in a first story

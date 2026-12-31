@@ -153,10 +153,11 @@ class _Xfer:
     except Exception: pass
 
 class USBDevice:
-  def __init__(self, vid:int, pid:int):
+  def __init__(self, vid:int, pid:int, index:int=0):
     self.instance = self.file = self.winusb = None
     found, error = instances(vid, pid), None
-    for instance in found:
+    candidates = [found[index]] if 0 <= index < len(found) else []
+    for instance in candidates:
       for cls in CLASSES:
         for owner, path in interface_paths(cls):
           if owner != instance: continue
@@ -174,6 +175,7 @@ class USBDevice:
       if self.winusb is not None: break
     if self.winusb is None:
       if not found: raise RuntimeError(f"usb device {vid:04x}:{pid:04x} not found")
+      if not candidates: raise RuntimeError(f"usb device {vid:04x}:{pid:04x} index {index} out of range (found {len(found)})")
       why = message(error.winerror) if error is not None else "no WinUSB interface found"
       raise RuntimeError(f"usb device {vid:04x}:{pid:04x} cannot be opened: {why}")
     self.handle = self.file            # the libusb device handle on the other systems

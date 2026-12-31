@@ -928,17 +928,21 @@ def model_io(P:int, L:int, stop:tuple|None=None) -> dict:
   else: outs = [(f"{stop[1]}{i}", n) for i, (_, n) in enumerate(stop_outputs(stop[1], model_alloc(P, L), stop[0]))]
   return dict(inputs=ins, outputs=outs, param_bytes=L * sum(GEOM[m].param_bytes for m in MATS))
 
-def model_executables(caching:bytes, bitstreams:list[bytes], io:dict) -> tuple:
+def model_executables(caching:bytes, bitstreams:list[bytes], io:dict, hints:list|None=None, verify:bool=True) -> tuple:
   """coral.executable.Executables (PARAMETER_CACHING, EXECUTION_ONLY) for coral.runtime.run_executable / tools.hw.run: the inputs in one
-  host buffer (model_inputs), the outputs in one buffer (model_outputs); every DMA's hint has exactly the size of its descriptor"""
+  host buffer (model_inputs), the outputs in one buffer (model_outputs); every DMA's hint has exactly the size of its descriptor.
+  `hints`: precomputed execution hints (skips scanning bitstreams word-by-word on cache hits)."""
   from coral.executable import Executable, Bitstream, Hint
   from coral.codegen.fused import program_hints
-  dmas = [(t, n) for bs in bitstreams for t, n in SC.dma_seqs(bs) if t in (SC.TAG_INPUT, SC.TAG_OUTPUT)]
-  assert dmas == [(SC.TAG_INPUT, n) for _, n in io["inputs"]] + [(SC.TAG_OUTPUT, n) for _, n in io["outputs"]], dmas
+  if hints is None:
+    if verify:
+      dmas = [(t, n) for bs in bitstreams for t, n in SC.dma_seqs(bs) if t in (SC.TAG_INPUT, SC.TAG_OUTPUT)]
+      assert dmas == [(SC.TAG_INPUT, n) for _, n in io["inputs"]] + [(SC.TAG_OUTPUT, n) for _, n in io["outputs"]], dmas
+    hints = program_hints(bitstreams, "x", "out")
   def mk(kind, bss, hs): return Executable(None, kind, 1, 0, [Bitstream(b, []) for b in bss], b"", hs, True, [], [], "beagle", 0, 0, 0, 0)
   pc = mk("PARAMETER_CACHING", [caching], [Hint("instruction", "INFEED", chunk=0), Hint("dma", "INFEED", "PARAMETER", "", 0, io["param_bytes"]),
                                            Hint("interrupt", "OUTFEED", interrupt=0)])
-  ex = mk("EXECUTION_ONLY", bitstreams, program_hints(bitstreams, "x", "out"))
+  ex = mk("EXECUTION_ONLY", bitstreams, hints)
   outs = [h.size for h in ex.hints if h.kind == "dma" and h.direction == "OUTFEED"]
   assert outs == [n for _, n in io["outputs"]], (outs, io["outputs"])
   return pc, ex

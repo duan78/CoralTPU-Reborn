@@ -100,7 +100,7 @@ def _fits(shape:list, layer) -> bool:
 class Host:
   """the tflite graph of a compiled model, its constants, and which of its tensors the Edge TPU program writes"""
   def __init__(self, path, inf):
-    """`inf`: the inference executable (coral.executable), whose outputs are matched to the Edge TPU op's"""
+    """`inf`: one inference executable or a list of inference executables (one per edgetpu-custom-op in graph order)."""
     self.path = pathlib.Path(path)
     self.g = cr.Graph(self.path)
     sg = self.g.sg
@@ -109,20 +109,30 @@ class Host:
     self.t = [self.g.tensor(i) for i in range(sg.TensorsLength())]
     self._const: dict[int, Val] = {}
     chips = [(r, o) for r, o in enumerate(self.g.ops) if o[0] == "edgetpu-custom-op"]
-    if len(chips) != 1: raise ValueError(f"{self.path.name}: {len(chips)} Edge TPU ops, this runs models with one")
-    self.chip_rank, (_, _, self.chip_outs, _) = chips[0]
-    left = list(inf.outputs)
-    self.chip_map = []
-    for i in self.chip_outs:
-      # a layer is named as its tensor, or by one of the tensor's names (a tflite tensor may carry several, joined by ';')
-      names = set(self.t[i]["name"].split(";")) | {self.t[i]["name"]}
-      found = [l for l in left if l.name in names and _fits(self.t[i]["shape"], l)]
-      if len(found) != 1: raise ValueError(f"{self.path.name}: tensor {self.t[i]['name'][:60]!r} matches {len(found)} program outputs")
-      left.remove(found[0])
-      self.chip_map.append(inf.outputs.index(found[0]))
-    self.chip_layers = [inf.outputs[k] for k in self.chip_map]
-    self.chip_in = self.g.ops[self.chip_rank][1][0]
-    self.host_ops = [o[0] for r, o in enumerate(self.g.ops) if r != self.chip_rank]
+    if not chips: raise ValueError(f"{self.path.name}: no Edge TPU custom op found")
+    infs = list(inf) if isinstance(inf, (list, tuple)) else [inf]
+    if len(chips) != len(infs):
+      raise ValueError(f"{self.path.name}: {len(chips)} Edge TPU ops, got {len(infs)} inference executable(s)")
+    self.chips: dict[int, tuple[list[int], list[int], list]] = {}
+    chip_ranks = set()
+    for (rank, (_, op_ins, op_outs, _)), exe in zip(chips, infs):
+      left = list(exe.outputs)
+      cmap = []
+      for i in op_outs:
+        names = set(self.t[i]["name"].split(";")) | {self.t[i]["name"]}
+        found = [l for l in left if l.name in names and _fits(self.t[i]["shape"], l)]
+        if len(found) != 1: raise ValueError(f"{self.path.name}: tensor {self.t[i]['name'][:60]!r} matches {len(found)} program outputs")
+        left.remove(found[0])
+        cmap.append(exe.outputs.index(found[0]))
+      clayers = [exe.outputs[k] for k in cmap]
+      self.chips[rank] = (op_outs, cmap, clayers)
+      chip_ranks.add(rank)
+    # Preserve single-op attributes (first op) for backwards compatibility.
+    first_rank, (_, first_ins, first_outs, _) = chips[0]
+    self.chip_rank = first_rank
+    self.chip_outs, self.chip_map, self.chip_layers = self.chips[first_rank]
+    self.chip_in = first_ins[0]
+    self.host_ops = [o[0] for r, o in enumerate(self.g.ops) if r not in chip_ranks]
     self.ops = {"CAST": self._cast, "QUANTIZE": self._quantize, "DEQUANTIZE": self._dequantize, "RESHAPE": self._reshape,
                 "CONCATENATION": self._concat, "ARG_MAX": self._arg_max, "FLOOR_DIV": self._floor_div, "MUL": self._arith,
                 "SUB": self._arith, "ADD": self._arith, "SQRT": self._sqrt, "DIV": self._div, "PACK": self._pack,
@@ -220,16 +230,16 @@ class Host:
     signed_in, signed_out = self.t[self.g.ops[r][1][0]]["type"] is np.int8, self.t[outs[0]]["type"] is np.int8
     table = np.exp((-in_scale * (255 - np.arange(256, dtype=np.float32))).astype(np.float32))   # table[255 - k] = exp(-scale * k)
     rows = a.data.reshape(-1, a.data.shape[-1]).astype(np.int64) - (128 if signed_in else 0)
-    out = np.empty(rows.shape, np.int64)
-    for k, row in enumerate(rows):
-      e = table[255 - int(row.max()) + row]                    # the entry of the maximum is 1
-      total = np.float32(0)
-      for v in e: total = np.float32(total + v)
-      p = e * np.float32(1.0 / (float(total) * out_scale))
-      q = np.round(p).astype(np.int64) + self._q(outs[0])[1] + (0 if signed_out else 0)
-      if self.t[outs[0]]["type"] is np.uint8: q = (p + np.float32(0.5)).astype(np.int64)
-      out[k] = q
-    return [Val(out.clip(0, 255).astype(np.uint8).reshape(a.data.shape), self._q(outs[0])[1], out_scale)]
+    idx = 255 - rows.max(axis=1, keepdims=True) + rows
+    e = table[idx]                                              # the entry of each row's maximum is 1.0
+    totals = e.sum(axis=1, keepdims=True, dtype=np.float32)
+    p = e * (np.float32(1.0) / (totals * np.float32(out_scale)))
+    out_zp = self._q(outs[0])[1]
+    if self.t[outs[0]]["type"] is np.uint8:
+      q = (p + np.float32(0.5)).astype(np.int64)
+    else:
+      q = np.round(p).astype(np.int64) + out_zp
+    return [Val(q.clip(0, 255).astype(np.uint8).reshape(a.data.shape), out_zp, out_scale)]
   def _div(self, r, ins, outs): return [Val(ins[0].data.astype(np.float32) / ins[1].data.astype(np.float32))]
 
   def _pack(self, r, ins, outs):
@@ -287,8 +297,10 @@ class Host:
       top, left = max((out_h - 1) * sh + eh - H, 0) // 2, max((out_w - 1) * sw + ew - W, 0) // 2
     else:                        # VALID
       out_h, out_w, top, left = (H - eh) // sh + 1, (W - ew) // sw + 1, 0, 0
-    xc, wc = x.centered().astype(np.float64), w.centered().astype(np.float64)
-    acc = np.zeros((N * out_h * out_w, O), np.float64)
+    # float32 holds integer products/sums exactly up to 2^24 (255*255*256 < 2^24); use float64 above that.
+    acc_dt = np.float32 if CI * KH * KW <= 256 else np.float64
+    xc, wc = x.centered().astype(acc_dt), w.centered().astype(acc_dt)
+    acc = np.zeros((N * out_h * out_w, O), acc_dt)
     for ky in range(KH):
       for kx in range(KW):
         patch = xc[:, top + ky * dh:top + ky * dh + (out_h - 1) * sh + 1:sh, left + kx * dw:left + kx * dw + (out_w - 1) * sw + 1:sw, :]
@@ -342,10 +354,12 @@ class Host:
                 Val(shaped(image, i)) if self.t[i]["type"] in (np.int8, np.uint8) else Val(shaped(image, i).astype(self.t[i]["type"] or np.float32))
     for rank, (code, ins, outs, _) in enumerate(self.g.ops):
       args = [vals[i] if i in vals else self.const(i) for i in ins if i >= 0]
-      if rank == self.chip_rank:
-        raw = chip(np.ascontiguousarray(args[0].data).tobytes())
-        for k, i in enumerate(self.chip_outs):
-          vals[i] = Val(shaped(raw[self.chip_map[k]], i), self.chip_layers[k].zero_point, self.chip_layers[k].scale)
+      if rank in self.chips:
+        c_outs, c_map, c_layers = self.chips[rank]
+        chip_fn = chip[rank] if isinstance(chip, dict) else chip
+        raw = chip_fn(np.ascontiguousarray(args[0].data).tobytes())
+        for k, i in enumerate(c_outs):
+          vals[i] = Val(shaped(raw[c_map[k]], i), c_layers[k].zero_point, c_layers[k].scale)
       else:
         fn = self.ops.get(code)
         if fn is None: raise NotImplementedError(f"{self.path.name}: operator {code} runs on neither the stick nor here")

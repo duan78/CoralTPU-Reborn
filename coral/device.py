@@ -25,20 +25,28 @@ def setbits(v:int, lo:int, n:int, x:int) -> int: return (v & ~(((1 << n) - 1) <<
 _S = paths.state_dir()                                         # the package's folder when it can be written, else the user's (coral/paths.py)
 LOCK, HUNG = _S / ".coral.lock", _S / ".coral.hung"
 
-def mark_hung(why:str):
+def _lock_paths(index:int=0):
+  suffix = "" if index == 0 else f".{index}"
+  return _S / f".coral{suffix}.lock", _S / f".coral{suffix}.hung"
+
+def mark_hung(why:str, index:int=0):
   """a transfer failed: the device may be hung. The next EdgeTPU() re-initializes the chip and runs a canary program
   (coral/recover.py); if the firmware doesn't answer or the canary fails, it refuses until a person replugs the stick"""
-  HUNG.write_text(f"{time.strftime('%Y-%m-%d %H:%M:%S')} pid {os.getpid()}: {why}\n")
+  _, hung_path = _lock_paths(index)
+  hung_path.write_text(f"{time.strftime('%Y-%m-%d %H:%M:%S')} pid {os.getpid()}: {why}\n")
 
 class EdgeTPU:
-  def __init__(self, clock:str|None=None):
-    # one process at a time: two drivers on the same endpoints hang it. After a failed transfer: no USB port reset (it makes a
+  def __init__(self, clock:str|None=None, index:int|None=None):
+    # one process at a time per stick: two drivers on the same endpoints hang it. After a failed transfer: no USB port reset (it makes a
     # wedged stick vanish until it is replugged), only a chip re-initialization that a canary program has to confirm
-    self.lock = self.usb = self.batch = None
+    self.lock = self.usb = self.batch = self._ahead_batch = None
     self.cached_token = None
+    self.index = int(os.getenv("CORAL_DEVICE_INDEX", "0")) if index is None else int(index)
+    if self.index < 0: raise ValueError(f"device index must be >= 0, got {self.index}")
+    lock_path, hung_path = _lock_paths(self.index)
     if clock is None: clock = os.getenv("CORAL_CLOCK", "high")
     if clock not in CLOCKS: raise ValueError(f"unknown clock {clock!r}: expected one of {sorted(CLOCKS)}")
-    self.lock = open(LOCK, "a+")
+    self.lock = open(lock_path, "a+")
     try:
       try:
         if os.name == "nt":
@@ -50,17 +58,20 @@ class EdgeTPU:
         try: self.lock.close()
         except OSError: pass
         self.lock = None
-        raise RuntimeError(f"the Coral is in use by another process ({LOCK.read_text().strip()})") from None
+        raise RuntimeError(f"the Coral (index {self.index}) is in use by another process ({lock_path.read_text().strip()})") from None
       self.lock.seek(0)
       self.lock.truncate()
       self.lock.write(f"pid {os.getpid()}")
       self.lock.flush()
-      hung = HUNG.read_text().strip() if HUNG.exists() else None
+      hung = hung_path.read_text().strip() if hung_path.exists() else None
       ensure_firmware()
       self.clock = clock
       for attempt in range(50):   # another process (e.g. libedgetpu) may just have released or reset the device
         try:
-          self.usb = USBDevice(APP_VID, APP_PID)
+          try: self.usb = USBDevice(APP_VID, APP_PID, index=self.index)
+          except TypeError:
+            if self.index != 0: raise
+            self.usb = USBDevice(APP_VID, APP_PID)
           self.usb.claim(0)
           break
         except RuntimeError:
@@ -68,16 +79,16 @@ class EdgeTPU:
           time.sleep(0.1)
       try: self.usb.ctrl_in(0xC0, 1, REGS["scu_ctrl_0"] & 0xffff, REGS["scu_ctrl_0"] >> 16, 4, timeout=500)
       except RuntimeError:
-        mark_hung("no answer to a control transfer at open")
-        raise RuntimeError(f"the Coral does not answer: replug it, then delete {HUNG} (no USB reset: it makes a wedged stick vanish)") from None
+        mark_hung("no answer to a control transfer at open", self.index)
+        raise RuntimeError(f"the Coral does not answer: replug it, then delete {hung_path} (no USB reset: it makes a wedged stick vanish)") from None
       self.open(clock)
       from coral.usbdev import AsyncBatch
       self.batch = AsyncBatch(self.usb, 512)
       if hung is not None:            # the last program stalled, but the firmware answers: re-initialize, and only a canary clears it
         from coral.recover import recover
-        if not recover(self): raise RuntimeError(f"the Coral is hung ({hung}) and did not recover: replug it, then delete {HUNG}")
+        if not recover(self): raise RuntimeError(f"the Coral is hung ({hung}) and did not recover: replug it, then delete {hung_path}")
         print(f"edgetpu: recovered after a stalled program ({hung}), canary bit-exact")
-        HUNG.unlink()
+        hung_path.unlink()
     except BaseException:
       self.close()
       raise
@@ -179,6 +190,9 @@ class EdgeTPU:
     return tag & 0xF, offset, length
 
   def close(self):
+    if getattr(self, "_ahead_batch", None) is not None:
+      if hasattr(self._ahead_batch, "close"): self._ahead_batch.close()
+      self._ahead_batch = None
     if getattr(self, "batch", None) is not None:
       if hasattr(self.batch, "close"): self.batch.close()
       self.batch = None

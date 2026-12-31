@@ -23,10 +23,33 @@ def find(vid:int, pid:int) -> bool:
   if h: libusb.libusb_close(h)
   return bool(h)
 
+def _open_by_index(vid:int, pid:int, index:int):
+  if index == 0:
+    return libusb.libusb_open_device_with_vid_pid(usb_ctx(), vid, pid)
+  devs = ctypes.POINTER(ctypes.POINTER(libusb.struct_libusb_device))()
+  count = libusb.libusb_get_device_list(usb_ctx(), ctypes.byref(devs))
+  if count < 0: raise RuntimeError(f"libusb_get_device_list failed: {count}")
+  matches = []
+  try:
+    desc = libusb.struct_libusb_device_descriptor()
+    for i in range(count):
+      if libusb.libusb_get_device_descriptor(devs[i], ctypes.byref(desc)) == 0:
+        if desc.idVendor == vid and desc.idProduct == pid:
+          matches.append(devs[i])
+    if index >= len(matches):
+      return None
+    handle = ctypes.POINTER(libusb.struct_libusb_device_handle)()
+    rc = libusb.libusb_open(matches[index], ctypes.byref(handle))
+    if rc < 0:
+      raise RuntimeError(f"libusb_open index {index}: {ctypes.string_at(libusb.libusb_strerror(rc)).decode()}")
+    return handle
+  finally:
+    libusb.libusb_free_device_list(devs, 1)
+
 class USBDevice:
-  def __init__(self, vid:int, pid:int):
-    self.handle = libusb.libusb_open_device_with_vid_pid(usb_ctx(), vid, pid)
-    if not self.handle: raise RuntimeError(f"usb device {vid:04x}:{pid:04x} not found")
+  def __init__(self, vid:int, pid:int, index:int=0):
+    self.handle = _open_by_index(vid, pid, index)
+    if not self.handle: raise RuntimeError(f"usb device {vid:04x}:{pid:04x} (index {index}) not found")
     self.buf = (ctypes.c_ubyte * (1 << 16))()
     self.xfer = ctypes.c_int32(0)
     self.claimed: set[int] = set()
@@ -99,8 +122,9 @@ if not WIN:
   _lib.libusb_handle_events_completed.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_int)]
 
 class _Pending:
-  """a batch begun with AsyncBatch.begin(): its requests are submitted and go on by themselves; end() waits for them"""
-  __slots__ = ("ops", "got", "expected", "counted", "active", "deadline", "keep")
+  """a batch begun with AsyncBatch.begin(): its requests are submitted and go on by themselves; end() waits for them.
+  Keeps received IN pieces in completion order per pipe so short packets followed by queued INs are reassembled safely."""
+  __slots__ = ("ops", "got", "expected", "counted", "active", "deadline", "keep", "recv", "want", "seq", "pipes")
   def __init__(self, ops:list[tuple[int, bytes|int]], timeout:int):
     n = len(ops)
     self.ops = ops
@@ -108,6 +132,7 @@ class _Pending:
     self.active: set[int] = set()
     self.deadline = time.perf_counter() + timeout / 1000
     self.keep: list = []
+    self.recv, self.want, self.seq, self.pipes = {}, {}, {}, {}
 
 class AsyncBatch:
   """reusable set of transfer structs; run([(ep, data_or_len), ...]) -> list of received bytes (None for OUTs).
@@ -192,6 +217,10 @@ class AsyncBatch:
     """submits a batch (its INs first, then its OUTs) and returns at once: the requests go on by themselves until end()"""
     assert len(ops) <= len(self.xfers), f"{len(ops)} transfers for {len(self.xfers)} requests"
     p = _Pending(ops, timeout)
+    for i, (ep, d) in enumerate(ops):
+      if ep & 0x80:
+        p.want[ep] = p.want.get(ep, 0) + d
+        p.pipes.setdefault(ep, []).append(i)
     self.pending.value = 0
     for i in range(len(ops)): self.done_flags[i] = False
     try:
@@ -228,22 +257,32 @@ class AsyncBatch:
           if not (ep & 0x80):
             if t.actual_length != p.expected[i]: raise RuntimeError(f"transfer on ep {ep:#x} short write {t.actual_length}/{p.expected[i]}")
             continue
-          p.got[i] += t.actual_length
+          actual = t.actual_length
+          p.recv[ep] = p.recv.get(ep, 0) + actual
+          if actual: p.seq.setdefault(ep, []).append(ctypes.string_at(ctypes.addressof(self.bufs[i]) + p.got[i], actual))
+          p.got[i] += actual
           if p.got[i] < d:
-            if t.actual_length == 0: raise RuntimeError(f"transfer on ep {ep:#x} received zero-length packet ({p.got[i]}/{d})")
-            if any(ops[j][0] == ep for j in p.active):
-              raise RuntimeError(f"transfer on ep {ep:#x} ended short ({p.got[i]}/{d}) while another IN on the same pipe is queued")
+            if actual == 0: raise RuntimeError(f"transfer on ep {ep:#x} received zero-length packet ({p.got[i]}/{d})")
+            if p.recv[ep] >= p.want[ep]:
+              raise RuntimeError(f"transfer on ep {ep:#x}: {p.recv[ep]} bytes came, {p.want[ep]} expected")
             if time.perf_counter() >= p.deadline: raise RuntimeError(f"transfer on ep {ep:#x} failed: timed out")
             self._submit(p, i)
             continue
     except BaseException:
       self._cancel(p)
       raise
-    out = []
+    out: list[bytes|None] = [None] * len(ops)
     for i, (ep, d) in enumerate(ops):
       t = self.xfers[i].contents
       if t.status != 0: raise RuntimeError(f"transfer on ep {ep:#x} failed with status {t.status}")
-      out.append(ctypes.string_at(self.bufs[i], p.got[i]) if ep & 0x80 else None)
+    for ep, idx in p.pipes.items():
+      pieces = p.seq.get(ep, [])
+      if len(pieces) == len(idx) and all(p.got[i] == ops[i][1] for i in idx):
+        for i, piece in zip(idx, pieces): out[i] = piece
+      else:
+        stream, pos = b"".join(pieces), 0
+        for i in idx:
+          out[i], pos = stream[pos:pos + ops[i][1]], pos + ops[i][1]
     p.keep.clear()
     return out
 
