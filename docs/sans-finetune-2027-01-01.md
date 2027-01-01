@@ -43,7 +43,12 @@ un `Program.run_batch()` (cf. audit perf, P2).
    le resize parallèle des threads de `batch_classify.py` (corrigé, voir
    ci-dessous) couvre déjà ce cas.
 2. **Formes conv Mp=2/4/8** : élimine l'anomalie B=2 et améliore B=4.
-   Travail de codegen avec tests bit-à-bit (`bench/paths_agree.py`).
+   Cause racine mesurée le 2027-01-01 : `GRIDS` (`coral/codegen/conv.py:15`)
+   ne définit que 16/32/64/128/256 — `fused.programs(2|4|8)` échoue en
+   `KeyError` dans `set_limit`/`ConvGeom`. Il faut ajouter des grilles
+   (1×2, 2×2, 2×4) et valider le layout tuile/anneau 256 octets, puis
+   bit-à-bit (`bench/paths_agree.py`) + réel. Travail de codegen, plusieurs
+   heures, risque de régression sur les formes existantes.
 3. ~~**B=64+** : `argmax_from=64` active l'argmax chip~~ — testé : B=64 en
    régime établi ~1 918 tok/s contre 1 565 pour B=32. Le seuil ne dégrade
    pas (le premier passage est gonflé par la génération de programmes).
