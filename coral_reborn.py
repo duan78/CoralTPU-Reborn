@@ -134,7 +134,7 @@ class Program:
   """an *_edgetpu.tflite whose inference is one Edge TPU program (bench/anatomy.py tells): run it on the stick.
   `tpu`: an Edge TPU already open, shared with other models. The stick takes one driver and each EdgeTPU() resets the chip, so
   a service that alternates models opens it once and hands it here; the clock is then the one it was opened with"""
-  def __init__(self, path, clock:str="high", tpu=None):
+  def __init__(self, path, clock:str="max", tpu=None):
     from coral.device import EdgeTPU
     from coral.executable import load_edgetpu_tflite
     from coral.runtime import Model
@@ -261,7 +261,7 @@ class Detector(Program):
   """an SSD compiled with `format=edgetpu` and the tflite detection postprocess: the stick returns the encoded boxes and the
   class scores; decode() and nms() do here, in numpy, what TFLite_Detection_PostProcess did in the interpreter (its parameters
   are read from the model)"""
-  def __init__(self, path, clock:str="high", score:float=0.3, tpu=None):
+  def __init__(self, path, clock:str="max", score:float=0.3, tpu=None):
     super().__init__(path, clock, tpu)
     g, pp = self.graph, next(o for o in self.graph.ops if o[0] == "TFLite_Detection_PostProcess")
     o = g.options(pp[3])
@@ -310,7 +310,7 @@ class Detector(Program):
 
 class Classifier(Program):
   """a quantized image classifier whose Edge TPU program ends in the scores: imagenet labels are offset by one (background)"""
-  def __init__(self, path, clock:str="high", tpu=None):
+  def __init__(self, path, clock:str="max", tpu=None):
     super().__init__(path, clock, tpu)
     self.out = self.out_hints[0].name
 
@@ -326,7 +326,7 @@ class Yolo(Program):
   """an Ultralytics YOLO (detect) compiled for the Edge TPU: one chip program whose output is [1, 4 + classes, anchors]: cx, cy, w, h as
   fractions of the input's size, then the class probabilities (sigmoid already on the chip). The image goes in letterboxed
   (its shape kept, grey borders), the boxes come out in the pixels of the original image"""
-  def __init__(self, path, clock:str="high", tpu=None):
+  def __init__(self, path, clock:str="max", tpu=None):
     super().__init__(path, clock, tpu)
     l = self.outputs[0]
     self.out, self.classes = l.name, l.shape[1][1] - 3   # the chip output: cx, cy, w, h, then one channel per class
