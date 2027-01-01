@@ -62,3 +62,21 @@ documenté.
 Levier suivant plus sûr : `FusedLayers` pour TinyStories-15M (fine-tune QAT
 avec `.layers`/`.res.json`) — gain batch via le résiduel sur le chip, sans
 toucher au décodage greedy.
+
+## Test empirique (2027-01-01, `bench/p1_argmax_probe.py`)
+
+Sonde sur le chip réel, processus frais, activation réelle d'un `Chip.step` :
+
+- Le bloc argmax n'est **planifié que pour `Mp > 1`** (`coral/fused.py:101`
+  exclut `kind == "argmax"` quand `Mp == 1`) : le solo M=1 est exclu par
+  construction, pas seulement par prudence.
+- En batch (M=16) : **32,7 ms/appel** en régime établi (2,0 ms/row),
+  contre **4,01 ms/étape** pour la projection hôte à B=8. ~8× plus lent.
+- **Désaccord greedy** sur l'échantillon testé : le bloc renvoie le token
+  30536, la projection hôte 8099. (Calibration des quants du bloc vs
+  `qm`/`qb` du solo non alignée — un autre travail avant même la vitesse.)
+- Cohabitation OK : un `Chip.step` après le bloc est identique (1,3 ms).
+
+Conclusion : le P1 tel quel est **abandonné avec preuve** — ni plus rapide,
+ni fidèle. Le solo reste sur la projection hôte ; le prochain levier réel
+est `FusedLayers` (fine-tune), pas la classification sur le chip.
