@@ -44,7 +44,7 @@ class EdgeTPU:
     self.index = int(os.getenv("CORAL_DEVICE_INDEX", "0")) if index is None else int(index)
     if self.index < 0: raise ValueError(f"device index must be >= 0, got {self.index}")
     lock_path, hung_path = _lock_paths(self.index)
-    if clock is None: clock = os.getenv("CORAL_CLOCK", "high")
+    if clock is None: clock = os.getenv("CORAL_CLOCK", "max")
     if clock not in CLOCKS: raise ValueError(f"unknown clock {clock!r}: expected one of {sorted(CLOCKS)}")
     self.lock = open(lock_path, "a+")
     try:

@@ -25,10 +25,14 @@ chargement/mémoire/horloge. Base : `docs/benchmark-2027-01-01.md`,
 Profile 20 classify : 0,043 s / 0,048 s dans `usbdev.end()` (transfert + chip).
 Python (argsort, buffers, `run_bytes`) < 10 %. `load_image` (PIL/LANCZOS) est
 hors mesure des exemples ; à comptabiliser si l'on mesure bout-en-bout.
-**Clock `high` (250 MHz) : 3,84 ms contre 2,33 ms en `max`** : l'overhead USB
-domine à basse fréquence. Choix efficacité : `high` ne coûte que ~65 % de
-vitesse ; pour du streaming en continu, `max` reste imbattable en débit par
-watt (le chip est actif dans les deux cas, seul le transfert change).
+- `Clock high` (250 MHz) : 3,84 ms contre 2,33 ms en `max` : l'overhead USB
+  domine à basse fréquence. **Décision (2027-01-01) : objectif = max tok/s, pas
+  l'économie d'énergie — 500 MHz partout.** Les classes `coral_reborn` et le
+  défaut `CORAL_CLOCK` partaient en `high` : corrigés, défaut `max` partout.
+  500 MHz est le plafond du diviseur `scu_ctrl_3[29:28]` (2 bits, 0 = le plus
+  rapide, bit 30 AXI déjà au max) ; aucun registre PLL n'est exposé dans
+  `coral/regs.py`, donc pas de voie sûre au-delà (overclock PLL non documenté,
+  risque de thermal shutdown / hang).
 
 ### 2. LLM solo — plafond de bande passante hôte
 - `step()` Python : ~0,85 ms/token, quasi tout la projection finale
@@ -100,7 +104,6 @@ Scripts morts supprimés, `cv2` en extra `[video]`, limites documentées.
 ## Recommandations immédiates (sans code)
 - Toujours mesurer en processus frais ; le partage vision/LLM dans un processus
   divise le solo par ~2,3 (205 vs 473 tok/s).
-- `clock=max` pour le débit ; `high` acceptable si l'énergie prime et que
-  3,84 ms suffisent.
+- 500 MHz partout (défaut désormais `max` dans `coral_reborn` et `CORAL_CLOCK`).
 - Ne jamais supprimer `tinycoral/models/*.pickle.z` : 34,3 s de génération
   économisés par chargement.
