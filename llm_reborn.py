@@ -768,7 +768,7 @@ class TinyLM:
   """a llama2.c checkpoint on the stick. path: "chip" (the whole model in one program per token, one prompt at a time, only for
   CHIP_SHAPE), "fused", "matmuls", or "auto": chip for one prompt when the checkpoint has its shape, fused otherwise (matmuls
   when the layers are too heavy for the chip). One per process"""
-  def __init__(self, model:str="tinystories15m", tokenizer:str|None=None, clock:str="max", path:str="auto", argmax_from:int=64, ranges:dict|None=None,
+  def __init__(self, model:str="tinystories15m", tokenizer:str|None=None, clock:str="max", path:str="auto", argmax_from:int=1 << 30, ranges:dict|None=None,
                calib_text:str|pathlib.Path|None=None, name:str|None=None, lean:bool=True, tokens:bool=True, layers:bool|None=None,
                keep:bool=True):
     """ranges: calibration ranges to use instead of this checkpoint's own (bench/llm_vs_upstream.py compares with tinycoral's).
@@ -831,7 +831,8 @@ class TinyLM:
     """(forward, token ids out?) for B prompts. Lean: the numpy path at every size (FusedNumpy, one program a layer when the
     checkpoint asks for it), which keeps the guide and the token list. Otherwise one tinygrad model per batch size, each with its
     own KV cache, as tinycoral's examples do, and from argmax_from rows the argmax is done on the chip (token ids out, no
-    guide there)"""
+    guide there). The default disables it: measured 2027-01-01, the on-chip argmax path is no faster than FusedNumpy in
+    steady state (1874 vs 1868 tok/s at B=64) and slower on the first batch; pass argmax_from=64 to re-enable it."""
     if B not in self._batches:
       from tinygrad import nn, TinyJit
       ids = self.path != "matmuls" and B >= self.argmax_from and not self.lean     # 1 December 2026: from 64 rows the page refused to answer (an int array given -inf with a token list) and the guide was ignored

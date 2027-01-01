@@ -49,6 +49,11 @@ un `Program.run_batch()` (cf. audit perf, P2).
    (1×2, 2×2, 2×4) et valider le layout tuile/anneau 256 octets, puis
    bit-à-bit (`bench/paths_agree.py`) + réel. Travail de codegen, plusieurs
    heures, risque de régression sur les formes existantes.
+   **Preuve d'impossibilité en forme conv** (vérifiée le 2027-01-01) :
+   `ConvGeom.hp = H // 4` et `wp = W // 4` — les grilles doivent être des
+   multiples de 4×4 sur le réseau de 16 tuiles. Mp<16 ne peut pas exister
+   en forme conv ; il faudrait une autre forme (FC batchée), pas une
+   grille de plus. L'anomalie B=2 est donc structurelle, pas un réglage.
 3. ~~**B=64+** : `argmax_from=64` active l'argmax chip~~ — testé : B=64 en
    régime établi ~1 918 tok/s contre 1 565 pour B=32. Le seuil ne dégrade
    pas (le premier passage est gonflé par la génération de programmes).
@@ -62,6 +67,13 @@ un `Program.run_batch()` (cf. audit perf, P2).
   appels chip se sérialisent, la préparation hôte reste parallèle
   (vérifié : 4/4 images, bonnes classes). Sans le verrou, deux transferts
   USB simultanés sur la même clé risquent de la bloquer.
+- `argmax_from` désactivé par défaut (`1 << 30`) : mesuré sur le chip,
+  l'argmax chip n'apporte rien en régime établi (B=64 : 1 868 vs 1 874
+  tok/s agrégés, chemin FusedNumpy), coûte au premier passage et à
+  B=128, et fait basculer sur le chemin tinygrad qui perd guide et token
+  list. B=128 régresse d'ailleurs sous B=64 (1 140–1 820 contre
+  1 792–1 987 tok/s agrégés) : **B=64 est le point optimal mesuré**.
+  Réactiver avec `argmax_from=64`.
 
 ## Non-pistes (testées/rejetées)
 - `keep=False`, `tokens=False`, sans prefetch : tous plus lents que les
