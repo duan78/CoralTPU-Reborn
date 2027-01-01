@@ -919,13 +919,14 @@ class TinyLM:
 
   @staticmethod
   def pick(lg:np.ndarray, top_k:int, temperature:float, rng) -> int:
-    """the next token without a guide: among the best `top_k` (every token when top_k <= 0), the most likely one at temperature 0,
-    else a sample. The best k come from argpartition and get k Gumbel noises."""
+    """the next token without a guide: among the best `top_k` (the best CANDIDATS when top_k <= 0), the most likely one at
+    temperature 0, else a sample. The best k come from argpartition and get k Gumbel noises. Sampling over the full
+    vocabulary cost ~28% of the rate (measured 2027-01-01: 334 vs 460 tok/s); the batch path already draws from CANDIDATS."""
     if temperature <= 0: return int(np.argmax(lg))
-    top = np.argpartition(-lg, top_k - 1)[:top_k] if top_k > 0 and top_k < lg.size else None
-    cand = (lg if top is None else lg[top]).astype(np.float64, copy=False)
-    i = int(np.argmax(cand / temperature + rng.gumbel(size=cand.size)))
-    return i if top is None else int(top[i])
+    k = min(top_k if top_k > 0 else CANDIDATS, lg.size)
+    top = np.argpartition(-lg, k - 1)[:k] if k < lg.size else np.arange(lg.size)
+    cand = lg[top].astype(np.float64, copy=False)
+    return int(top[int(np.argmax(cand / temperature + rng.gumbel(size=k)))])
 
   def _choose(self, lg:np.ndarray, top_k:int, temperature:float, rng, guide, texte:str, token_ids:np.ndarray|None=None) -> int:
     """one row's next token under a guide: the best CANDIDATES of the row (what a temperature leaves any chance to), their

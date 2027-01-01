@@ -1,0 +1,59 @@
+# Sans fine-tune : ce qui reste à tester/réaliser — 2027-01-01
+
+Poursuite de `docs/exp-perf-2027-01-01.md` : leviers sans entraînement,
+testés sur le chip réel. Deux gains livrés, deux blocages prouvés.
+
+## Livré
+
+### Sampling limité à `CANDIDATS` (solo)
+`TinyLM.pick()` échantillonnait sur les 32 000 logits quand `top_k <= 0`
+(Gumbel + argmax sur tout le vocabulaire) : **334 tok/s** à température 0,8
+contre 460 en greedy. Le batch limitait déjà à `CANDIDATS = 256`.
+Correction : le solo tire maintenant parmi les 256 meilleurs (argpartition).
+Mesuré : **428–434 tok/s** (+29 %), greedy inchangé, 98→100 tests OK.
+Distribution tronquée à top-256, comme `_choose` et le batch — comportement
+documenté dans le docstring.
+
+### `load_image(..., resample=...)`
+Le resize LANCZOS force 25,6 ms sur une source 2000×2000 (chip : 2,38 ms).
+BILINEAR fait 9,5 ms mais a changé la top-1 sur 1 image sur 6 (`pets.jpg`,
+faible confiance) : **défaut conservé (LANCZOS)**, paramètre opt-in ajouté,
+2 tests unitaires.
+
+## Blocages prouvés (ne pas retenter sans nouveau travail)
+
+### Batch B=2 : structurel
+`coral/codegen/fused.py:plan()` ne connaît que deux formes : Mp=1
+(FULLY_CONNECTED) et Mp≥16 (conv, place réservée pour Mp=256). Le bucket
+`coral/programs.py:29` (`next(m for m in GRIDS if M <= m)`) envoie donc
+tout M>1 vers 16 rangées. B=2 (203 tok/s) est pire que B=1 (341 tok/s).
+Corriger = ajouter des formes conv Mp=2/4/8 au codegen : projet, pas réglage.
+
+### `batch_classify.py` : threads sur une seule clé
+L'exemple lance `ThreadPoolExecutor` sur un `Classifier` unique : le driver
+verrouille une clé par processus, les threads partagent le même `EdgeTPU`
+et se disputent les transferts. À ne pas utiliser en l'état ; la voie
+propre est le pipelinage (resize de l'image N+1 pendant le chip de N) ou
+un `Program.run_batch()` (cf. audit perf, P2).
+
+## Restant, sans fine-tune (par ROI)
+
+1. **Pipeliner resize + chip en vision** : sur sources grandes, le resize
+   (9,5–25,6 ms) domine le chip (2,38 ms). Thread de pré-resize pendant
+   l'inférence : gain de débit mesurable, pas de risque de précision.
+2. **Formes conv Mp=2/4/8** : élimine l'anomalie B=2 et améliore B=4.
+   Travail de codegen avec tests bit-à-bit (`bench/paths_agree.py`).
+3. **B=64+** : `argmax_from=64` active l'argmax chip (mesuré : le bloc
+   argmax seul est lent, 32,7 ms à M=16 — vérifier que le seuil 64 ne
+   dégrade pas ; sinon le relever ou le désactiver).
+4. **Serveurs** (`examples/llm_server.py`) : auditer le hot path HTTP
+   (sérialisation, santé) — non mesuré à ce jour.
+5. **Vision `run_batch`** : exposer `AsyncBatch` dans `coral_reborn`.
+
+## Non-pistes (testées/rejetées)
+- `keep=False`, `tokens=False`, sans prefetch : tous plus lents que les
+  défauts (cf. `docs/exp-perf-2027-01-01.md`).
+- Projection finale sur le chip : P1 abandonné avec preuve
+  (`docs/audit-p1-projection-chip-2027-01-01.md`).
+- Overclock > 500 MHz : plafond du diviseur, aucun registre PLL exposé.
+- Firmware plus récent : identique à l'upstream depuis 2020.
