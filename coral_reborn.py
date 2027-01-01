@@ -385,11 +385,13 @@ class Yolo(Program):
     return found[:max_detections]
 
 
-def load_image(path, size:tuple[int, int]) -> np.ndarray:
-  """an image file as the uint8 rgb array [H, W, 3] a compiled vision model takes; size is (H, W) as Program.shape[:2]"""
+def load_image(path, size:tuple[int, int], resample=None) -> np.ndarray:
+  """an image file as the uint8 rgb array [H, W, 3] a compiled vision model takes; size is (H, W) as Program.shape[:2].
+  resample: PIL resampling filter (default LANCZOS, as always). BILINEAR resizes a 2000x2000 source 2.7x faster
+  (9.5 vs 25.6 ms measured 2027-01-01) but changed the top-1 class on 1 of 6 test images: opt-in only."""
   from PIL import Image
   h, w = size
-  with Image.open(path) as im: return np.asarray(im.convert("RGB").resize((w, h), Image.LANCZOS), np.uint8)
+  with Image.open(path) as im: return np.asarray(im.convert("RGB").resize((w, h), Image.LANCZOS if resample is None else resample), np.uint8)
 
 
 def draw(image_path, detections:list[Detection], labels:list[str], score_digits:int=2):
