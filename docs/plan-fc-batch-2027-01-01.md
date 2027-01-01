@@ -54,7 +54,31 @@ plus de simulateur hôte). Sans eux, ne rien envoyer sur la clé :
 4. Règle historique : programmes anciens et nouveaux jamais entrelacés
    appel par appel ; mesurer les stories avant de lancer le variant.
 
-## Hors périmètre
+## Évaluation de `fc.py` (2027-01-01)
+
+Lecture complète de `coral/codegen/fc.py` : le côté compute/sortie est
+déjà paramétré par tuile (`Place.c(t)`, offsets `Y + 64*P*t`), il se
+réplique naturellement. **L'étage d'entrée est centralisé** : un seul DMA
+d'infeed, un scatter ring, un gather mesh vers la tuile 0, un broadcast
+ring vers les tuiles de calcul (`input_block`, `gather`, `broadcast`).
+Une FC batchée exige B étages d'entrée indépendants (B segments d'infeed,
+B gathers, B broadcasts vers des groupes de tuiles disjoints), pas une
+réplication de `gen_fc` : le gather a une logique de relais fine-tunée
+pour une seule source. C'est un nouvel étage, pas un paramètre.
+
+Et il n'y a **aucun validateur hôte des flux d'instructions** : les
+tests d'acceptance (`test_codegen*`) n'ont jamais existé dans ce dépôt
+et `MOCKCORAL=1` substitue des références numpy sans jamais générer de
+programme. Seule validation possible : le plus petit programme batché
+(N=64, K=8, B=2) seul sur le chip, comparé à `fc_reference`, puis
+`paths_agree.py`. Plusieurs semaines de codegen prudent, gain 10–20 %.
+
+## Mesure complémentaire (2027-01-01)
+
+`lean=False` (chemin tinygrad) pour petits batchs : B=2 → 87 tok/s,
+B=4 → 187, B=8 → 275 agrégés — 2 à 2,5× plus lent que FusedNumpy paddé
+(200 / 380 / 700). FusedNumpy est le bon chemin ; le levier reste la
+forme batchée dans `gen_layer_set`, pas un changement de chemin.
 
 - Grilles conv Mp<16 : impossible par construction (voir ci-dessus).
 - Programmes multi-positions pour le prefill : même classe de chantier,
