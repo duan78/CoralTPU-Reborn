@@ -5,20 +5,29 @@ import pathlib
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
+import threading
 
 HERE = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 import coral_reborn as cr
 from coral import model_files
 
+_chip_lock = threading.Lock()  # one stick per process: chip calls serialize, host prep runs in parallel
+
 MODEL, LABELS = "mobilenet_v2_1.0_224_quant_edgetpu.tflite", "imagenet_labels.txt"
 
 def classify_single_image(image_path, clf, labels):
-    """Classify a single image and return results"""
+    """Classify one image: the resize runs in parallel, the chip call does not.
+
+    One stick per process: two `clf.classify()` calls on the same EdgeTPU
+    race on the USB transfers and hang the stick. A lock around the chip
+    call keeps the parallelism where it helps (host prep) and serializes
+    only the 2.3 ms of chip time."""
     try:
         image = cr.load_image(image_path, clf.shape[:2])
         st = time.perf_counter()
-        best = clf.classify(image)
+        with _chip_lock:
+            best = clf.classify(image)
         ms = (time.perf_counter() - st) * 1e3
         
         results = []
