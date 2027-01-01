@@ -38,17 +38,25 @@ un `Program.run_batch()` (cf. audit perf, P2).
 
 ## Restant, sans fine-tune (par ROI)
 
-1. **Pipeliner resize + chip en vision** : sur sources grandes, le resize
-   (9,5–25,6 ms) domine le chip (2,38 ms). Thread de pré-resize pendant
-   l'inférence : gain de débit mesurable, pas de risque de précision.
+1. ~~**Pipeliner resize + chip en vision**~~ — testé le 2027-01-01 : 34,4 → 30,2
+   ms/image sur sources 2000×2000 (12 %, GIL). Pas de feature à en faire ;
+   le resize parallèle des threads de `batch_classify.py` (corrigé, voir
+   ci-dessous) couvre déjà ce cas.
 2. **Formes conv Mp=2/4/8** : élimine l'anomalie B=2 et améliore B=4.
    Travail de codegen avec tests bit-à-bit (`bench/paths_agree.py`).
-3. **B=64+** : `argmax_from=64` active l'argmax chip (mesuré : le bloc
-   argmax seul est lent, 32,7 ms à M=16 — vérifier que le seuil 64 ne
-   dégrade pas ; sinon le relever ou le désactiver).
+3. ~~**B=64+** : `argmax_from=64` active l'argmax chip~~ — testé : B=64 en
+   régime établi ~1 918 tok/s contre 1 565 pour B=32. Le seuil ne dégrade
+   pas (le premier passage est gonflé par la génération de programmes).
 4. **Serveurs** (`examples/llm_server.py`) : auditer le hot path HTTP
    (sérialisation, santé) — non mesuré à ce jour.
 5. **Vision `run_batch`** : exposer `AsyncBatch` dans `coral_reborn`.
+
+## Corrigé le 2027-01-01
+
+- `examples/batch_classify.py` : verrou autour de `clf.classify()` — les
+  appels chip se sérialisent, la préparation hôte reste parallèle
+  (vérifié : 4/4 images, bonnes classes). Sans le verrou, deux transferts
+  USB simultanés sur la même clé risquent de la bloquer.
 
 ## Non-pistes (testées/rejetées)
 - `keep=False`, `tokens=False`, sans prefetch : tous plus lents que les
