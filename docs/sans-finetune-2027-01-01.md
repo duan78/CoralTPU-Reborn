@@ -63,6 +63,13 @@ un `Program.run_batch()` (cf. audit perf, P2).
 
 ## Corrigé le 2027-01-01
 
+- **Prefill partagé en batch** : 4 prompts longs identiques = 822 ms
+  (prefill + 10 tokens) contre 1 302 ms pour 4 prompts distincts (-37 %,
+  copie de la rangée 0 vers les autres, `llm_reborn.py:385`). Batcher des
+  prompts à préfixe commun profite du partage ; le prefill reste sinon
+  séquentiel, une position par programme complet (~1,9 ms/position).
+  Chunking multi-positions = programmes multi-positions (codegen), même
+  classe de chantier que les grilles Mp<16.
 - `examples/batch_classify.py` : verrou autour de `clf.classify()` — les
   appels chip se sérialisent, la préparation hôte reste parallèle
   (vérifié : 4/4 images, bonnes classes). Sans le verrou, deux transferts
